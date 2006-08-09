@@ -3,7 +3,7 @@
 #include "_vmem.h"
 
 #define RAM_SIZE (24*1024*1024)
-
+#define EFB_SIZE (2*1024*1024)
 bool mem_init();
 void mem_reset();
 void mem_term();

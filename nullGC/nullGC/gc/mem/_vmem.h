@@ -48,3 +48,7 @@ u32 fastcall _vmem_ReadMem32(u32 Address);
 void fastcall _vmem_WriteMem8(u32 Address,u32 data);
 void fastcall _vmem_WriteMem16(u32 Address,u32 data);
 void fastcall _vmem_WriteMem32(u32 Address,u32 data);
+
+
+//_vmem extentions
+u32* _vmem_get_ptr32(u32 addr);

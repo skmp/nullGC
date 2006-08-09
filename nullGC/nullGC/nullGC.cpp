@@ -18,7 +18,7 @@ u32 THREADCALL thread_main (void* param)
 	gc_start();
 	gc_waitend();
 
-	//log("gc thead exited");
+	log("gc thead exited");
 
 	gc_term();
 

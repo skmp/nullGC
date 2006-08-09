@@ -33,6 +33,7 @@ void int_cpu_reset(u32 reset_vector)
 void int_cpu_thread_init()
 {
 	log("cpu thread init");
+	build_opcode_decode();
 }
 
 void int_cpu_thread_term()
@@ -51,33 +52,8 @@ void int_cpu_thread_run()
 	{
 		u32 op=ReadMem32(pc);
 		//execute the opcode
-		switch(op>>26)
-		{
-
-		case 15:
-			exec(addis);
-			break;
-
-		case 31:
-			exec(oplut31);
-			break;
-		
-		case 32:
-			exec(lwz);
-			break;
-
-		case 18:
-			exec(bx);
-			break;
-
-		case 25:
-			exec(oris);
-			break;
-
-		default:
-			printf("Not implemented opcode 0x%X @ 0x%x",op,pc);
-			log("");
-		}
+		opPtr[op>>26](op);
+		//next opcode kthx
 		pc+=4;
 	}
 }

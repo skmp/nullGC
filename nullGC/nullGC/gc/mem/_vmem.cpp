@@ -1,3 +1,5 @@
+//This is based/adapted from nullDC _vmem.
+//It has some exentions and works for 32b big endian fully aligned memory :)
 //new memory mapping code ..."_vmem" ... Don't ask where i got the name , it somehow poped on my head :p
 //
 #include "_vmem.h"
@@ -322,7 +324,7 @@ u32 fastcall _vmem_ReadMem32_bench(u32 addresss)
 }
 void _vmem_Benchmark()
 {
-#define Bench_count  20000
+#define Bench_count  2000000
 	u32 hanld=_vmem_register_handler(0,0,_vmem_ReadMem32_bench,0,0,0);
 	_vmem_map_handler(hanld,0,9);
 
@@ -396,4 +398,20 @@ void _vmem_reset()
 void _vmem_term()
 {
 
+}
+
+//_vmem extentions -- these dont exist on nullDC's _vmem
+//reads 32b from a area known to be mapped as block
+u32 naked fastcall _vmem_ReadBlock32(u32 addr)
+{
+	//read comments on 8 bit ver ;)
+	__asm
+	{
+	mov eax,ecx;
+	and ecx,0xFFFF;
+	shr eax,16;
+	mov eax,[_vmem_MemInfo+eax*4];
+	mov eax,[eax+edx];	//will crash if non on mem block 
+	ret;
+	}
 }

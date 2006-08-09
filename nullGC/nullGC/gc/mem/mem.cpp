@@ -2,6 +2,7 @@
 
 
 VArray ram;
+VArray efb;
 
 //do default memmap ;)
 void mem_map_defualt()
@@ -38,6 +39,8 @@ void mem_map_defualt()
 bool mem_init()
 {
 	fverify(ram.Init(RAM_SIZE));
+	fverify(efb.Init(EFB_SIZE));
+	
 	_vmem_reset();
 	return true;
 }
@@ -45,13 +48,16 @@ bool mem_init()
 void mem_reset()
 {
 	ram.Zero();
+	efb.Zero();
 	_vmem_reset();
 	mem_map_defualt();
 }
 
 void mem_term()
 {
+	_vmem_term();
 	ram.Term();
+	efb.Term();
 }
 
 //preswaping ?

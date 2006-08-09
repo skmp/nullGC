@@ -1,10 +1,17 @@
 #pragma once
 #include "types.h"
 
-#define cpu_op(opname) void fastcall cpu_opcode_##opname(u32 op)
+typedef void fastcall opcode_handlerFP(u32 op);
 
-cpu_op(addis);
-cpu_op(lwz);
-cpu_op(oplut31);
-cpu_op(oris);
-cpu_op(bx);
+struct cpu_opcode_entry
+{
+	u32 function;
+	opcode_handlerFP* handler;
+	u32 opcode_mask;
+	u32 opcode_key;
+	char* Dissasm;
+};
+
+extern opcode_handlerFP* opPtr[64];
+
+void build_opcode_decode();
