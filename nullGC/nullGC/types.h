@@ -31,6 +31,8 @@
 
 using namespace std;
 
+
+
 //used for asm-olny functions
 #define naked   __declspec( naked )
 
@@ -66,3 +68,5 @@ using namespace std;
 
 #define fastcall __fastcall
 #define verify(x) if((x)==false){ printf("Verify Failed  : " #x "\n in %s -> %s : %d \n",__FUNCTION__,__FILE__,__LINE__); dbgbreak;}
+
+#include "stdclass.h"

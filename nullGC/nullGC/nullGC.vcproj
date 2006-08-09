@@ -208,6 +208,14 @@
 			>
 		</File>
 		<File
+			RelativePath=".\stdclass.cpp"
+			>
+		</File>
+		<File
+			RelativePath=".\stdclass.h"
+			>
+		</File>
+		<File
 			RelativePath=".\types.h"
 			>
 		</File>
