@@ -3,7 +3,7 @@
 
 typedef bool cpu_initFP();
 typedef void cpu_termFP();
-typedef void cpu_resetFP();
+typedef void cpu_resetFP(u32 reset_vector);
 
 typedef void cpu_thread_initFP();
 typedef void cpu_thread_termFP();

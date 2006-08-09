@@ -12,10 +12,10 @@ bool gc_init()
 	return true;
 }
 
-void gc_reset()
+void gc_reset(u32 reset_vector)
 {
 	mem_reset();
-	cpu->reset();
+	cpu->reset(reset_vector);
 }
 
 void gc_term()

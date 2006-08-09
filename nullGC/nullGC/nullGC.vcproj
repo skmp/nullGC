@@ -244,6 +244,14 @@
 						RelativePath=".\gc\gekko\gekko_int.h"
 						>
 					</File>
+					<File
+						RelativePath=".\gc\gekko\regs.cpp"
+						>
+					</File>
+					<File
+						RelativePath=".\gc\gekko\regs.h"
+						>
+					</File>
 				</Filter>
 			</Filter>
 		</Filter>

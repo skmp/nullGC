@@ -11,14 +11,14 @@ u32 THREADCALL thread_main (void* param)
 
 	fverify(gc_init());
 
-	gc_reset();
+	gc_reset(0x80003100);
 
 	fverify(LoadDol("optipong.dol"));
 
 	gc_start();
 	gc_waitend();
 
-	printf("gc thead ended ;)\n");
+	log("gc thead exited");
 
 	gc_term();
 

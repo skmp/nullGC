@@ -3,7 +3,7 @@
 //init emulation
 bool gc_init();
 //reset emulation
-void gc_reset();
+void gc_reset(u32 reset_vector);
 //terminate emulation
 void gc_term();
 //start emulation thread
