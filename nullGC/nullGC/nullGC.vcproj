@@ -176,6 +176,22 @@
 		<Filter
 			Name="gc"
 			>
+			<File
+				RelativePath=".\gc\cpu_if.cpp"
+				>
+			</File>
+			<File
+				RelativePath=".\gc\cpu_if.h"
+				>
+			</File>
+			<File
+				RelativePath=".\gc\gc.cpp"
+				>
+			</File>
+			<File
+				RelativePath=".\gc\gc.h"
+				>
+			</File>
 			<Filter
 				Name="mem"
 				>
@@ -199,6 +215,36 @@
 			<Filter
 				Name="gekko"
 				>
+				<Filter
+					Name="interpreter"
+					>
+					<File
+						RelativePath=".\gc\gekko\gekko_int.cpp"
+						>
+						<FileConfiguration
+							Name="Debug|Win32"
+							>
+							<Tool
+								Name="VCCLCompilerTool"
+								ObjectFile="$(IntDir)\$(InputName)1.obj"
+								XMLDocumentationFileName="$(IntDir)\$(InputName)1.xdc"
+							/>
+						</FileConfiguration>
+						<FileConfiguration
+							Name="Release|Win32"
+							>
+							<Tool
+								Name="VCCLCompilerTool"
+								ObjectFile="$(IntDir)\$(InputName)1.obj"
+								XMLDocumentationFileName="$(IntDir)\$(InputName)1.xdc"
+							/>
+						</FileConfiguration>
+					</File>
+					<File
+						RelativePath=".\gc\gekko\gekko_int.h"
+						>
+					</File>
+				</Filter>
 			</Filter>
 		</Filter>
 		<File
