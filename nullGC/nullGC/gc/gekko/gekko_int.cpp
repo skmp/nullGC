@@ -1,5 +1,7 @@
 #include "gekko_int.h"
 #include "regs.h"
+#include "cpu_ops.h"
+
 #include "gc\mem\mem.h"
 
 
@@ -39,6 +41,7 @@ void int_cpu_thread_term()
 }
 
 bool b_cpu_run=true;
+#define exec(opname) cpu_opcode_##opname(op)
 
 void int_cpu_thread_run()
 {
@@ -46,8 +49,35 @@ void int_cpu_thread_run()
 
 	while(b_cpu_run)
 	{
-		u32 opcode=ReadMem32(pc);
+		u32 op=ReadMem32(pc);
 		//execute the opcode
+		switch(op>>26)
+		{
+
+		case 15:
+			exec(addis);
+			break;
+
+		case 31:
+			exec(oplut31);
+			break;
+		
+		case 32:
+			exec(lwz);
+			break;
+
+		case 18:
+			exec(bx);
+			break;
+
+		case 25:
+			exec(oris);
+			break;
+
+		default:
+			printf("Not implemented opcode 0x%X @ 0x%x",op,pc);
+			log("");
+		}
 		pc+=4;
 	}
 }

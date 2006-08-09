@@ -49,6 +49,7 @@
 				WarningLevel="4"
 				Detect64BitPortabilityProblems="false"
 				DebugInformationFormat="4"
+				CallingConvention="1"
 			/>
 			<Tool
 				Name="VCManagedResourceCompilerTool"
@@ -124,6 +125,7 @@
 				WarningLevel="4"
 				Detect64BitPortabilityProblems="false"
 				DebugInformationFormat="3"
+				CallingConvention="1"
 			/>
 			<Tool
 				Name="VCManagedResourceCompilerTool"
@@ -218,6 +220,14 @@
 				<Filter
 					Name="interpreter"
 					>
+					<File
+						RelativePath=".\gc\gekko\cpu_ops.cpp"
+						>
+					</File>
+					<File
+						RelativePath=".\gc\gekko\cpu_ops.h"
+						>
+					</File>
 					<File
 						RelativePath=".\gc\gekko\gekko_int.cpp"
 						>

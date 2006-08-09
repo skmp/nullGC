@@ -71,4 +71,7 @@ using namespace std;
 #define fverify verify
 
 #define log(xx) printf(xx " (from "__FUNCTION__ ")\n");
+#define log1(xx,yy) printf(xx " (from "__FUNCTION__ ")\n",yy);
+#define log2(xx,yy,zz) printf(xx " (from "__FUNCTION__ ")\n",yy,zz);
+#define log3(xx,yy,gg) printf(xx " (from "__FUNCTION__ ")\n",yy,zz,gg);
 #include "stdclass.h"

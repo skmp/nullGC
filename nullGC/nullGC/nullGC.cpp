@@ -18,7 +18,7 @@ u32 THREADCALL thread_main (void* param)
 	gc_start();
 	gc_waitend();
 
-	log("gc thead exited");
+	//log("gc thead exited");
 
 	gc_term();
 
@@ -26,7 +26,7 @@ u32 THREADCALL thread_main (void* param)
 }
 
 //entry point , creates main thread :)
-int main(int argc, char** argv[])
+int __cdecl main(int argc, char** argv[])
 {
 
 	cThread thread(thread_main,0);

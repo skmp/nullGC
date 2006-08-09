@@ -38,12 +38,14 @@ void mem_map_defualt()
 bool mem_init()
 {
 	fverify(ram.Init(RAM_SIZE));
+	_vmem_reset();
 	return true;
 }
 
 void mem_reset()
 {
 	ram.Zero();
+	_vmem_reset();
 	mem_map_defualt();
 }
 
