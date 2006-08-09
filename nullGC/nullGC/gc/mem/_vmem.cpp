@@ -107,6 +107,7 @@ u32 naked fastcall _vmem_ReadMem8(u32 Address)
 	jnz direct;
 	jmp _vmem_ReadMisc8;
 direct:
+	xor edx,3;		//swap bytes
 	movzx eax,byte ptr [eax+edx];	//note : upper bits dont matter , so i do 32b read here ;) (to get read of partial register stalls)
 	ret;
 	}
@@ -126,7 +127,8 @@ u32 naked fastcall _vmem_ReadMem16(u32 Address)
 	jnz direct;
 	jmp _vmem_ReadMisc16;
 direct:
-	movzx eax,word ptr[eax+edx];	//note : upper bits dont matter , so i do 32b read here ;) (to get read of partial register stalls)
+	xor edx,2;		//swap words
+	movzx eax,word ptr[eax+edx];	//mov or movzx ? who knows :p	
 	ret;
 	}
 }
@@ -171,6 +173,7 @@ void naked fastcall _vmem_WriteMem8(u32 Address,u32 data)
 	jmp _vmem_WriteMisc8;
 direct:
 	and ecx,0xFFFF;//lower 16b of address
+	xor ecx,3;		//swap bytes
 	//or eax,edx;	//get ptr to the value we want
 	//mov eax,[eax]
 	mov [eax+ecx],dl;
@@ -191,6 +194,7 @@ void naked fastcall _vmem_WriteMem16(u32 Address,u32 data)
 	jmp _vmem_WriteMisc16;
 direct:
 	and ecx,0xFFFF;
+	xor ecx,2;		//swap words
 	mov [eax+ecx],dx;
 	ret;
 	}

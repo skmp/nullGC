@@ -88,7 +88,7 @@ cThread::cThread(ThreadEntryFP* function,void* prm)
 	void** t=(void**)malloc(sizeof(void*)*2);
 	t[0]=function;
 	t[1]=prm;
-	hThread=CreateThread(NULL,NULL,(LPTHREAD_START_ROUTINE)_tep_seh,prm,CREATE_SUSPENDED,NULL);
+	hThread=CreateThread(NULL,NULL,(LPTHREAD_START_ROUTINE)_tep_seh,t,CREATE_SUSPENDED,NULL);
 }
 cThread::~cThread()
 {
@@ -260,10 +260,11 @@ void FindAllFiles(FileFoundCB* callback,char* dir,void* param)
 
 
 
-void VArray::Init(u32 sz)
+bool VArray::Init(u32 sz)
 {
 	size=sz;
 	data=(u8*)VirtualAlloc(0 , size,MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
+	return data!=0;
 }
 void VArray::Term()
 {
@@ -304,7 +305,7 @@ u32 THREADCALL _tep_seh(void* param)
 	u32 rv=0;
 	__try
 	{
-		rv = ((ThreadEntryFP*)param)(((void**)param)[1]);
+		rv = ((ThreadEntryFP**)param)[0](((void**)param)[1]);
 	}
 	__except( ExeptionHandler( GetExceptionCode(), (GetExceptionInformation())->ExceptionRecord ) )
 	{

@@ -68,5 +68,6 @@ using namespace std;
 
 #define fastcall __fastcall
 #define verify(x) if((x)==false){ printf("Verify Failed  : " #x "\n in %s -> %s : %d \n",__FUNCTION__,__FILE__,__LINE__); dbgbreak;}
+#define fverify verify
 
 #include "stdclass.h"

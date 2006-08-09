@@ -80,7 +80,7 @@ public:
 
 	u8* data;
 	u32 size;
-	void Init(u32 sz);
+	bool Init(u32 sz);
 	void Term();
 	void LockRegion(u32 offset,u32 size);
 	void UnLockRegion(u32 offset,u32 size);
