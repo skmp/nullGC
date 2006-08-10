@@ -12,4 +12,5 @@ struct cpu_opcode_entry
 	char* Dissasm;
 };
 
-extern opcode_handlerFP* opPtr[64];
+#define opcd(opname) cpu_opcode_##opname
+extern opcode_handlerFP* opcd(opPtr)[64];

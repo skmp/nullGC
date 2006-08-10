@@ -3,7 +3,6 @@
 #include "gc\mem\mem.h"
 
 #define cpu_op(opname) void fastcall cpu_opcode_##opname(u32 op)
-#define opcd(opname) cpu_opcode_##opname
 
 
 //complex ehh ?

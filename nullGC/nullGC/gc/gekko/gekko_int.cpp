@@ -54,7 +54,7 @@ void int_cpu_thread_run()
 	{
 		u32 op=ReadMem32(pc);
 		//execute the opcode
-		opPtr[op>>26](op);
+		cpu_opcode_opPtr[op>>26](op);
 		//next opcode kthx
 		pc+=4;
 	}
