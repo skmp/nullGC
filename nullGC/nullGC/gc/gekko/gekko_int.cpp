@@ -28,6 +28,9 @@ void int_cpu_reset(u32 reset_vector)
 	xer=0;
 	cnt=0;
 	fpscr=0;
+
+	//stack pointer (?)
+	gpr[1]=0x81600000;
 }
 
 void int_cpu_thread_init()

@@ -1,5 +1,6 @@
 #include "gc.h"
 #include "cpu_if.h"
+#include "gc/bootrom/fake.h"
 
 #include "gc/mem/mem.h"
 
@@ -16,6 +17,7 @@ void gc_reset(u32 reset_vector)
 {
 	mem_reset();
 	cpu->reset(reset_vector);
+	bootrom_fakeboot();
 }
 
 void gc_term()
