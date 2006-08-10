@@ -13,5 +13,3 @@ struct cpu_opcode_entry
 };
 
 extern opcode_handlerFP* opPtr[64];
-
-void build_opcode_decode();

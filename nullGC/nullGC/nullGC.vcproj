@@ -221,6 +221,10 @@
 					Name="interpreter"
 					>
 					<File
+						RelativePath=".\gc\gekko\cpu_opcode_decoder.h"
+						>
+					</File>
+					<File
 						RelativePath=".\gc\gekko\cpu_ops.cpp"
 						>
 					</File>

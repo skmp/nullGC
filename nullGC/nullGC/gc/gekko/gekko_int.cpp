@@ -33,7 +33,6 @@ void int_cpu_reset(u32 reset_vector)
 void int_cpu_thread_init()
 {
 	log("cpu thread init");
-	build_opcode_decode();
 }
 
 void int_cpu_thread_term()
