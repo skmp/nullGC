@@ -62,6 +62,7 @@
 			/>
 			<Tool
 				Name="VCLinkerTool"
+				AdditionalDependencies="sdl.lib"
 				OutputFile="$(SolutionDir)\WorkDir\$(ProjectName)_$(PlatformName)_$(ConfigurationName).exe"
 				LinkIncremental="2"
 				GenerateDebugInformation="true"
@@ -138,6 +139,7 @@
 			/>
 			<Tool
 				Name="VCLinkerTool"
+				AdditionalDependencies="sdl.lib"
 				OutputFile="$(SolutionDir)\WorkDir\$(ProjectName)_$(PlatformName)_$(ConfigurationName).exe"
 				LinkIncremental="1"
 				GenerateDebugInformation="true"
@@ -233,6 +235,10 @@
 						>
 					</File>
 					<File
+						RelativePath=".\cpu_spr.cpp"
+						>
+					</File>
+					<File
 						RelativePath=".\gc\gekko\gekko_int.cpp"
 						>
 						<FileConfiguration
@@ -266,6 +272,10 @@
 						RelativePath=".\gc\gekko\regs.h"
 						>
 					</File>
+					<File
+						RelativePath=".\spr.h"
+						>
+					</File>
 				</Filter>
 			</Filter>
 			<Filter
@@ -279,6 +289,10 @@
 					RelativePath=".\gc\bootrom\fake.h"
 					>
 				</File>
+			</Filter>
+			<Filter
+				Name="vi"
+				>
 			</Filter>
 		</Filter>
 		<File

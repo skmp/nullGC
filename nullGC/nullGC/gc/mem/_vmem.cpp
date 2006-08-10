@@ -226,31 +226,31 @@ direct:
 //defualt read handlers
 u32 fastcall _vmem_ReadMem8_not_mapped(u32 addresss)
 {
-	printf("Read8 from 0x%X, not mapped [_vmem default handler]\n",addresss);
+	//printf("Read8 from 0x%X, not mapped [_vmem default handler]\n",addresss);
 	return 0xD3;
 }
 u32 fastcall _vmem_ReadMem16_not_mapped(u32 addresss)
 {
-	printf("Read16 from 0x%X, not mapped [_vmem default handler]\n",addresss);
+	//printf("Read16 from 0x%X, not mapped [_vmem default handler]\n",addresss);
 	return 0xC0D3;
 }
 u32 fastcall _vmem_ReadMem32_not_mapped(u32 addresss)
 {
-	printf("Read32 from 0x%X, not mapped [_vmem default handler]\n",addresss);
+	//printf("Read32 from 0x%X, not mapped [_vmem default handler]\n",addresss);
 	return 0xDEADC0D3;
 }
 //defualt write handers
 void fastcall _vmem_WriteMem8_not_mapped(u32 addresss,u32 data)
 {
-	printf("Write8 to 0x%X=0x%X, not mapped [_vmem default handler]\n",addresss,data);
+	//printf("Write8 to 0x%X=0x%X, not mapped [_vmem default handler]\n",addresss,data);
 }
 void fastcall _vmem_WriteMem16_not_mapped(u32 addresss,u32 data)
 {
-	printf("Write16 to 0x%X=0x%X, not mapped [_vmem default handler]\n",addresss,data);
+	//printf("Write16 to 0x%X=0x%X, not mapped [_vmem default handler]\n",addresss,data);
 }
 void fastcall _vmem_WriteMem32_not_mapped(u32 addresss,u32 data)
 {
-	printf("Write32 to 0x%X=0x%X, not mapped [_vmem default handler]\n",addresss,data);
+	//printf("Write32 to 0x%X=0x%X, not mapped [_vmem default handler]\n",addresss,data);
 }
 //code to register handlers
 //0 is considered error :)
