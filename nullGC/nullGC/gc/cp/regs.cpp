@@ -1,13 +1,13 @@
 #include "regs.h"
 
 template<u32 sz>
-u32 CP_Read(u32 addr)
+u32 fastcall CP_Read(u32 addr)
 {
 	printf("Unkown CP Read from 0x%X [%d]\n",addr,sz);
 	return 0;
 }
 template<u32 sz>
-void CP_Write(u32 addr,u32 data)
+void fastcall CP_Write(u32 addr,u32 data)
 {
 	printf("Unkown CP Write to 0x%X=0x%X [%d]\n",addr,data,sz);
 }

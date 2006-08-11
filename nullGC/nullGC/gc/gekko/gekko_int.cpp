@@ -3,8 +3,15 @@
 #include "cpu_ops.h"
 #include "spr.h"
 
-#include "gc\mem\mem.h"
+#include "gc/vi/vi.h"
+#include "gc/mem/mem.h"
 
+#define exec(opname) cpu_opcode_##opname(op)
+
+#define CPU_TIMESLICE (1000)
+#define CPU_BIAS (8)
+
+u32 cpu_cycles;
 
 u32 RotMask[32][32];
 bool int_cpu_init()
@@ -57,29 +64,75 @@ void int_cpu_thread_term()
 }
 
 bool b_cpu_run=true;
-#define exec(opname) cpu_opcode_##opname(op)
 
+
+
+//update system , check for interrupts
+//returns true if interrupted (ie , old pc != new pc)
+bool UpdateSystem(u32 cycles)
+{
+	UpdateVI(cycles);
+	return false;
+}
+
+//l33t asm c0d3 [yeshrly i need sleep]
 void int_cpu_thread_run()
 {
 	log("cpu thread run");
 
-	u32 opcnt=0;
-	while(b_cpu_run)
+	__asm
 	{
-		u32 op=ReadMem32(pc);
-		//execute the opcode
-		cpu_opcode_opPtr[op>>26](op);
-		//next opcode kthx
-		pc+=4;
-		opcnt++;
-		if (opcnt > 500000)
+		//save used registers
+		//[none]
+
+		//main cpu loop
+		i_main_loop:
 		{
-			opcnt=0;
-			void DrawFB(u32* ptr);
-			extern VArray ram;
-			DrawFB((u32*)&ram.data[0x00500000]);
+			//inner cpu loop
+			i_timeslice_loop:
+			{
+				//count cycles
+				add cpu_cycles,CPU_BIAS;
+
+				//get opcode
+				mov ecx,pc;
+				call IReadMem32;
+
+				//save a copy of the opcode (handler param #1 ;fastcall)
+				mov ecx,eax;
+				//decode & execute handler
+				shr eax,26;
+				call cpu_opcode_opPtr[eax*4];
+				
+				//next opcode plz
+				add pc,4;
+
+				//continue running while timeslice < CPU_Timeslice
+				cmp cpu_cycles,CPU_TIMESLICE;
+				jb i_timeslice_loop;
+			}
+
+			//eax will be used later
+			xor eax,eax;
+			
+			//fastcall ; ecx is param 1
+			mov ecx,cpu_cycles;
+
+			//zero out cpu_cycles
+			mov cpu_cycles,eax;	
+
+			//yay update !
+			call UpdateSystem;	
+
+			//still running ?
+			cmp b_cpu_run,0;
+			jne i_main_loop;
 		}
+
+		//restore used registers
+		//[none]
 	}
+
 }
 
 

@@ -18,3 +18,4 @@ bool LoadDol(char* filename);
 #define WriteMem16 _vmem_WriteMem16
 #define WriteMem32 _vmem_WriteMem32
 
+#define IReadMem32 ReadMem32

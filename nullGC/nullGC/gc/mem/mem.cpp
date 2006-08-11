@@ -13,24 +13,24 @@ VArray ram;
 VArray efb;
 
 template<u32 sz>
-u32 MI_Read(u32 addr)
+u32 fastcall MI_Read(u32 addr)
 {
 	return 0;
 }
 
 template<u32 sz>
-void MI_Write(u32 addr,u32 data)
+void fastcall MI_Write(u32 addr,u32 data)
 {
 }
 
 template<u32 sz>
-u32 GX_FIFO_Read(u32 addr)
+u32 fastcall GX_FIFO_Read(u32 addr)
 {
 	return 0;
 }
 
 template<u32 sz>
-void GX_FIFO_Write(u32 addr,u32 data)
+void fastcall GX_FIFO_Write(u32 addr,u32 data)
 {
 }
 

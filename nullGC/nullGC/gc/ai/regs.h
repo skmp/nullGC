@@ -2,6 +2,6 @@
 #include "types.h"
 
 template<u32 sz>
-u32 AI_Read(u32 addr);
+u32 fastcall AI_Read(u32 addr);
 template<u32 sz>
-void AI_Write(u32 addr,u32 data);
+void fastcall AI_Write(u32 addr,u32 data);

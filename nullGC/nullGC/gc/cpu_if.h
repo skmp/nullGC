@@ -23,3 +23,5 @@ extern cpu_if* cpu;
 
 cpu_if* GetInterpreter();
 cpu_if* GetDynarec();
+
+#define GEKKO_CLOCK (486*1000*1000)
