@@ -1,8 +1,167 @@
 #include "mem.h"
-
+#include "gc/cp/regs.h"
+#include "gc/ai/regs.h"
+#include "gc/di/regs.h"
+#include "gc/exi/regs.h"
+#include "gc/streamif/regs.h"
+#include "gc/si/regs.h"
+#include "gc/pi/regs.h"
+#include "gc/pe/regs.h"
+#include "gc/vi/regs.h"
 
 VArray ram;
 VArray efb;
+
+template<u32 sz>
+u32 MI_Read(u32 addr)
+{
+	return 0;
+}
+
+template<u32 sz>
+void MI_Write(u32 addr,u32 data)
+{
+}
+
+template<u32 sz>
+u32 GX_FIFO_Read(u32 addr)
+{
+	return 0;
+}
+
+template<u32 sz>
+void GX_FIFO_Write(u32 addr,u32 data)
+{
+}
+
+
+
+template<u32 sz>
+u32 ReadMem_regs(u32 addr)
+{
+	switch(addr & 0xF000)
+	{
+		//0xCC000000     CP - Command Processor 
+	case 0x0000:
+		return CP_Read<sz>(addr);
+
+		//0xCC001000     PE - Pixel Engine 
+	case 0x1000:
+		return PE_Read<sz>(addr);
+
+		//0xCC002000     VI - Video Interface 
+	case 0x2000:
+		return VI_Read<sz>(addr);
+
+		//0xCC003000     PI - Processor Interface (Interrupt Interface) 
+	case 0x3000:
+		return PI_Read<sz>(addr);
+
+		//0xCC004000     MI - Memory Interface 
+	case 0x4000:
+		return MI_Read<sz>(addr);
+
+		//0xCC005000     AI - Audio Interface
+	case 0x5000:
+		return AI_Read<sz>(addr);
+
+		//0xCC006000     DI - DVD Interface
+		//0xCC006400     SI - Serial Interface
+		//0xCC006800     EXI - External Interface 
+		//0xCC006C00     Streaming Interface 
+	case 0x6000:
+		switch(addr & 0xC00)
+		{
+		case 0x000:
+			return DI_Read<sz>(addr);
+
+		case 0x400:
+			return SI_Read<sz>(addr);
+
+		case 0x800:
+			return EXI_Read<sz>(addr);
+
+		case 0xC00:
+			return StreamIf_Read<sz>(addr);
+		}
+		break;
+
+		//0xCC008000     GX FIFO (Graphic display lists) 
+	case 0x8000:
+		return GX_FIFO_Read<sz>(addr);	//is that even possible ?
+	}
+
+	printf("unmapped reg read 0x%X [%d]\n",addr,sz);
+	return 0;
+}
+
+template<u32 sz>
+void WriteMem_regs(u32 addr,u32 data)
+{
+	switch(addr & 0xF000)
+	{
+		//0xCC000000     CP - Command Processor 
+	case 0x0000:
+		CP_Write<sz>(addr,data);
+		return;
+
+		//0xCC001000     PE - Pixel Engine 
+	case 0x1000:
+		PE_Write<sz>(addr,data);
+		return;
+
+		//0xCC002000     VI - Video Interface 
+	case 0x2000:
+		VI_Write<sz>(addr,data);
+		return;
+
+		//0xCC003000     PI - Processor Interface (Interrupt Interface) 
+	case 0x3000:
+		PI_Write<sz>(addr,data);
+		return;
+
+		//0xCC004000     MI - Memory Interface 
+	case 0x4000:
+		MI_Write<sz>(addr,data);
+		return;
+
+		//0xCC005000     AI - Audio Interface
+	case 0x5000:
+		AI_Write<sz>(addr,data);
+		return;
+
+		//0xCC006000     DI - DVD Interface
+		//0xCC006400     SI - Serial Interface
+		//0xCC006800     EXI - External Interface 
+		//0xCC006C00     Streaming Interface 
+	case 0x6000:
+		switch(addr & 0xC00)
+		{
+		case 0x000:
+			DI_Write<sz>(addr,data);
+			return;
+
+		case 0x400:
+			SI_Write<sz>(addr,data);
+			return;
+
+		case 0x800:
+			EXI_Write<sz>(addr,data);
+			return;
+
+		case 0xC00:
+			StreamIf_Write<sz>(addr,data);
+			return;
+		}
+		break;
+
+		//0xCC008000     GX FIFO (Graphic display lists) 
+	case 0x8000:
+		GX_FIFO_Write<sz>(addr,data);
+		return;
+	}
+	printf("unmapped reg  write 0x%X= 0x%X [%d]\n",addr,data,sz);
+}
 
 //do default memmap ;)
 void mem_map_defualt()
@@ -19,17 +178,8 @@ void mem_map_defualt()
 	//0xc8000000   2MB Embedded Framebuffer (EFB) 
 
 	//0xCC000000     Hardware registers 
-	//0xCC000000     CP - Command Processor 
-	//0xCC001000     PE - Pixel Engine 
-	//0xCC002000     VI - Video Interface 
-	//0xCC003000     PI - Processor Interface (Interrupt Interface) 
-	//0xCC004000     MI - Memory Interface 
-	//0xCC005000     AI - Audio Interface 
-	//0xCC006000     DI - DVD Interface 
-	//0xCC006400     SI - Serial Interface 
-	//0xCC006800     EXI - External Interface 
-	//0xCC006C00     Streaming Interface 
-	//0xCC008000     GX FIFO (Graphic display lists) 
+	_vmem_handler reg_rw =  _vmem_register_handler_Template(ReadMem_regs,WriteMem_regs);
+	_vmem_map_handler(reg_rw,0xCC00,0xCC00);
 
 	//0xe0000000 0xe0003fff 16k L2 Cache 
 	//0xfff00000   1MB IPL (mapped here at bootup) 
@@ -60,7 +210,7 @@ void mem_term()
 	efb.Term();
 }
 
-//preswaping ?
+//preswaping ? yeah ;)
 bool LoadDol(char* filename)
 {
 	u32 addr=0x3000;

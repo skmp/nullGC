@@ -27,6 +27,7 @@ extern floatreg fpr[32];
 extern u32 cnt;
 extern u32 fpscr;
 extern u32 pc;
+extern u32 msr;
 
 void set_cr(u32 nv);
 u32 get_cr();

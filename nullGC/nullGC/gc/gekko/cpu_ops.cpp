@@ -204,18 +204,21 @@ INLINE void fastcall cr_cr1()
 	//ireg.CR = ( ireg.CR & 0xF0FFFFFF ) | FPSCR_FX | FPSCR_FEX | FPSCR_VX | FPSCR_OX;
 }
 
-INLINE void fastcall xer_SoOv( u64 z )
+INLINE void fastcall xer_SoOv( u32 ov,u32 nv )
 {
-	/*
-	if( ( X > 0x80000000 ) && !( X & ( 1 << 31 ) ) ) 
+	ov^=nv;
+	if( (ov>>31)!=0 ) 
 	{
-	XER |= BIT_1;		// Set Overflow Bit
-	XER |= BIT_0;		// Set Summary Bit
+		// Set Overflow Bit
+		xer.ov=1;
+		// Set Summary Bit
+		xer.so=1;
 	}else
 	{
-	XER &= ~BIT_1;	// Reset Overflow Bit
+		// Reset Overflow Bit
+		xer.ov=0;
 	}
-	*/
+	
 }
 
 INLINE void fastcall xer_carry(u32 _a, u32 _b, u32 _c)
@@ -233,8 +236,6 @@ INLINE void fastcall xer_carry(u32 _a, u32 _b, u32 _c)
 
 	xer.ca=0;
 }
-
-
 
 
 
@@ -294,36 +295,37 @@ INLINE bool fastcall branch_cond(u32 BO,u32 cc)
 	}
 
 	log ("Mut not come here");
+	return false;
 }
-#define cr_bits(xx) &cr[xx].bit3,\
-					&cr[xx].bit3,\
-	                &cr[xx].bit3,\
+#define cr_bits(xx) &cr[xx].bit0,\
+					&cr[xx].bit1,\
+	                &cr[xx].bit2,\
 	                &cr[xx].bit3
 u8* cr_rev_index[32]=
 {
-	//bit 31-28
-	cr_bits(7),
+	//bit 0-3
+	cr_bits(0),
 	
-	//bit 27-24
-	cr_bits(6),
-
-	//bit 23-20
-	cr_bits(5),
-
-	//bit 19-16
-	cr_bits(4),
-
-	//bit 15-12
-	cr_bits(3),
-
-	//bit 11-8
-	cr_bits(2),
-
-	//bit 7-4
+	//bit 4-7
 	cr_bits(1),
 
-	//bit 3-0
-	cr_bits(0)
+	//bit 8-11
+	cr_bits(2),
+
+	//bit 12-15
+	cr_bits(3),
+
+	//bit 16-19
+	cr_bits(4),
+
+	//bit 20-23
+	cr_bits(5),
+
+	//bit 24-27
+	cr_bits(6),
+
+	//bit 28-31
+	cr_bits(7)
 };
 
 cpu_op(i_nimp)
@@ -558,7 +560,7 @@ cpu_op(subfic)
 	//i_nimp("subfic", op);
 	//TODO : Check this
 	xer_carry(~ra , (simm16 + 1), 0);
-	rd = ~ra + simm16 + 1;
+	rd = simm16 -ra;
 }
 
 //cmpli 0 0 1 0 1 0 crfD 0 L A UIMM
@@ -598,7 +600,7 @@ cpu_op(addi)
 }
 
 //addis 0 0 1 1 1 1 D A SIMM
-cpu_op(addis)
+cpu_op(addis)	//checked
 {
 	//TODO : check
 	rd=ra0+(simm16<<16);
@@ -632,7 +634,7 @@ cpu_op(sc)
 }
 
 //bx 0 1 0 0 1 0 LI AA LK
-cpu_op(bx)
+cpu_op(bx)//checked
 {
 	//TODO : Check this
 	//i_nimp("bx", op);
@@ -786,8 +788,9 @@ cpu_op(ori)
 	ra = rs | uimm16;
 }
 
+//rA <- (rS) | (UIMM || (16)0)
 //oris 0 1 1 0 0 1 S A UIMM
-cpu_op(oris)
+cpu_op(oris)	//checked
 {
 	//TODO : check
 	//i_nimp("oris", op);
@@ -868,7 +871,7 @@ cpu_op(lwzx)
 	//i_nimp("lwzx", op);
 	//TODO : Check this
 	//read to rd , DWORD[ra+rb]
-	rmem32ubi(rd,ra,rb);
+	rmem32ubi(rd,ra0,rb);
 }
 
 //slwx 0 1 1 1 1 1 S A B 0 0 0 0 0 1 1 0 0 0 Rc
@@ -900,13 +903,14 @@ cpu_op(subfx)
 {
 	//i_nimp("subfx", op);
 	//TODO : Check
-	rd = ~ra + rb + 1;
+	u32 ov= rb;
+	rd = rb - ra;
+
+	if(ofOE) 
+		xer_SoOv( ov,rd );
 
 	if(ofRc) 
 		cr_cr0( rd );
-
-	if(ofOE) 
-		xer_SoOv( rd );
 }
 
 //dcbst 0 1 1 1 1 1 0 0 0 0 0 A B 0 0 0 0 1 1 0 1 1 0 0
@@ -930,13 +934,20 @@ cpu_op(andcx)
 //mulhwx 0 1 1 1 1 1 D A B 0 0 0 1 0 0 1 0 1 1 Rc
 cpu_op(mulhwx)
 {
-	i_nimp("mulhwx", op);
+	//i_nimp("mulhwx", op);
+	s64 temp = (s64)ra * (s64)rb;
+	//RRD = (u32)( temp >> 32 );
+	rd=(u32) (temp>>32);
+	if(ofRc)
+		cr_cr0( rd );
 }
 
 //mfmsr 0 1 1 1 1 1 D 0 0 0 0 0 0 0 0 0 0 0 0 0 1 0 1 0 0 1 1 0
 cpu_op(mfmsr)
 {
-	i_nimp("mfmsr", op);
+	//i_nimp("mfmsr", op);
+	//TODO : Check
+	rd=msr;
 }
 
 //dcbf 0 1 1 1 1 1 0 0 0 0 0 A B 0 0 0 1 0 1 0 1 1 0 0
@@ -954,7 +965,15 @@ cpu_op(lbzx)
 //negx 0 1 1 1 1 1 D A 0 0 0 0 0 OE 0 0 1 1 0 1 0 0 0 Rc
 cpu_op(negx)
 {
-	i_nimp("negx", op);
+	//i_nimp("negx", op);
+	u32 ov = ra;
+	rd=-ra;
+	
+	if(ofOE) 
+		xer_SoOv( ov,rd );
+
+	if(ofRc) 
+		cr_cr0( rd );
 }
 
 //lbzux 0 1 1 1 1 1 D A B 0 0 0 1 1 1 0 1 1 1 0
@@ -990,7 +1009,9 @@ cpu_op(mtcrf)
 //mtmsr 0 1 1 1 1 1 S 0 0 0 0 0 0 0 0 0 0 0 0 1 0 0 1 0 0 1 0 0
 cpu_op(mtmsr)
 {
-	i_nimp("mtmsr", op);
+	//i_nimp("mtmsr", op);
+	//TODO : Check
+	msr=rs;
 }
 
 //stwcx. 0 1 1 1 1 1 S A B 0 0 1 0 0 1 0 1 1 0 1
@@ -1004,7 +1025,7 @@ cpu_op(stwx)
 {
 	//i_nimp("stwx", op);
 	//TODO : Check this
-	wmem32ubi(ra,rb,rs);
+	wmem32ubi(ra0,rb,rs);
 }
 
 //stwux 0 1 1 1 1 1 S A B 0 0 1 0 1 1 0 1 1 1 0
@@ -1078,10 +1099,12 @@ cpu_op(addx)
 {
 	//i_nimp("addx", op);
 	//TODO : Check this
-	rd = ra + rb;
 
+	u32 ov=ra;
+	rd=ra+rb;
+	
 	if(ofOE) 
-		xer_SoOv(rd);
+		xer_SoOv(ov,rd);
 
 	if(ofRc) 
 		cr_cr0(rd);
@@ -1126,11 +1149,14 @@ cpu_op(lhzux)
 //xorx 0 1 1 1 1 1 S A B 0 1 0 0 1 1 1 1 0 0 Rc
 cpu_op(xorx)
 {
-	i_nimp("xorx", op);
+	//i_nimp("xorx", op);
+	ra = rs ^ rb;
+	if(ofRc)
+		cr_cr0( ra );
 }
 
 //mfspr 0 1 1 1 1 1 D spr 0 1 0 1 0 1 0 0 1 1 0
-cpu_op(mfspr)
+cpu_op(mfspr)//checked
 {
 	//log("Not implemented");
 	//i_nimp("mfspr", op);
@@ -1150,6 +1176,8 @@ cpu_op(mfspr)
 
 		case SPR_XER:
 			rd=get_xer();
+			log("XER read");
+			break;
 
 		default:
 			rd = spr[reg];
@@ -1220,7 +1248,7 @@ cpu_op(divwux)
 }
 
 //mtspr 0 1 1 1 1 1 S spr 0 1 1 1 0 1 0 0 1 1 0
-cpu_op(mtspr)
+cpu_op(mtspr)	//checked
 {
 	//i_nimp("mtspr", op);
 	//log("Not implemented");
@@ -1242,6 +1270,7 @@ cpu_op(mtspr)
 
 		case SPR_XER:
 			set_xer(rs);
+			log("XER write");
 			break;
 
 		case SPR_DMAL:
@@ -1411,7 +1440,8 @@ cpu_op(srawix)
 	u32 ra_temp;
 	if( sh == 0 ) 
 	{ 
-		ra_temp = rs; xer.ca=0; 
+		ra_temp = rs; 
+		xer.ca=0; 
 	}
     else
     {
@@ -1491,11 +1521,11 @@ cpu_op(dcbz)
 }
 
 //lwz 1 0 0 0 0 0 D A d
-cpu_op(lwz)
+cpu_op(lwz)//checked
 {
 	//TODO : check
 	//i_nimp("lwz", op);
-	rmem32ubi(rd,ra0,simm16);
+	rmem32ubi(rd,ra0,d);
 }
 
 //lwzu 1 0 0 0 0 1 D A d
@@ -1519,11 +1549,11 @@ cpu_op(lbzu)
 }
 
 //stw 1 0 0 1 0 0 S A d
-cpu_op(stw)
+cpu_op(stw)//checked
 {
 	//i_nimp("stw", op);
 	//TODO : check
-	wmem32ubi(ra,d,rs);
+	wmem32ubi(ra0,d,rs);
 }
 
 //stwu 1 0 0 1 0 1 S A d
@@ -1581,7 +1611,9 @@ cpu_op(lhau)
 //sth 1 0 1 1 0 0 S A d
 cpu_op(sth)
 {
-	i_nimp("sth", op);
+	//i_nimp("sth", op);
+	//TODO : CHECK
+	wmem16ubi(ra0,simm16,rs);
 }
 
 //sthu 1 0 1 1 0 1 S A d

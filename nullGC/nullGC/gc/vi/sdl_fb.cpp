@@ -78,7 +78,7 @@ void DrawFB(u32* ptr)
 	{
 		Uint32 nt=SDL_GetTicks();
 
-		sprintf(temp,"fps : %d\n",vblk*1000/(nt-lt));
+		sprintf(temp,"fps : %d",vblk*1000/(nt-lt));
 		
 		SDL_WM_SetCaption(temp,0);
 		lt=SDL_GetTicks();

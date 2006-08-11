@@ -4,6 +4,7 @@ u32 gpr[32];
 floatreg fpr[32];
 
 u32 cnt;
+u32 msr;
 u32 fpscr;
 u32 pc;
 
