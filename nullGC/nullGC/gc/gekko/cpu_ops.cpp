@@ -83,15 +83,19 @@ void i_nimp(char* text,u32 op)
 	getchar();
 	//b_cpu_run=false;
 }
+
+//after testing , msvc can inline asm functions , but their parameters will be on stack (buh) ie , x here
+//naked funtions wont be inlined
 INLINE void fastcall cr_cr0( u32 x )
 {
+//#define ASM_CR_SET
 #ifdef ASM_CR_SET
 	__asm
 	{
 		cmp x,0;
 		sete cr[0].bit2;
-		setlt cr[0].bit0;
-		setgt cr[0].bit1;
+		setl cr[0].bit0;
+		setg cr[0].bit1;
 	}
 
 	/*
@@ -947,7 +951,7 @@ cpu_op(mfmsr)
 {
 	//i_nimp("mfmsr", op);
 	//TODO : Check
-	rd=msr;
+	rd=msr.full;
 }
 
 //dcbf 0 1 1 1 1 1 0 0 0 0 0 A B 0 0 0 1 0 1 0 1 1 0 0
@@ -1011,7 +1015,7 @@ cpu_op(mtmsr)
 {
 	//i_nimp("mtmsr", op);
 	//TODO : Check
-	msr=rs;
+	msr.full=rs;
 }
 
 //stwcx. 0 1 1 1 1 1 S A B 0 0 1 0 0 1 0 1 1 0 1

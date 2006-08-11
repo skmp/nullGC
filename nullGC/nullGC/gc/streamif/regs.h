@@ -1,5 +1,6 @@
 #pragma once
 #include "types.h"
+#include "regs.h"
 
 template<u32 sz>
 u32 fastcall StreamIf_Read(u32 addr);

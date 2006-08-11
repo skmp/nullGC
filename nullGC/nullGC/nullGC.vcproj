@@ -354,6 +354,14 @@
 				Name="CP"
 				>
 				<File
+					RelativePath=".\gc\cp\cp.cpp"
+					>
+				</File>
+				<File
+					RelativePath=".\gc\cp\cp.h"
+					>
+				</File>
+				<File
 					RelativePath=".\gc\cp\regs.cpp"
 					>
 					<FileConfiguration
@@ -383,6 +391,14 @@
 			<Filter
 				Name="PE"
 				>
+				<File
+					RelativePath=".\gc\pe\pe.cpp"
+					>
+				</File>
+				<File
+					RelativePath=".\gc\pe\pe.h"
+					>
+				</File>
 				<File
 					RelativePath=".\gc\pe\regs.cpp"
 					>
@@ -414,6 +430,32 @@
 				Name="PI"
 				>
 				<File
+					RelativePath=".\gc\pi\pi.cpp"
+					>
+					<FileConfiguration
+						Name="Debug|Win32"
+						>
+						<Tool
+							Name="VCCLCompilerTool"
+							ObjectFile="$(IntDir)\$(InputName)1.obj"
+							XMLDocumentationFileName="$(IntDir)\$(InputName)1.xdc"
+						/>
+					</FileConfiguration>
+					<FileConfiguration
+						Name="Release|Win32"
+						>
+						<Tool
+							Name="VCCLCompilerTool"
+							ObjectFile="$(IntDir)\$(InputName)1.obj"
+							XMLDocumentationFileName="$(IntDir)\$(InputName)1.xdc"
+						/>
+					</FileConfiguration>
+				</File>
+				<File
+					RelativePath=".\gc\pi\pi.h"
+					>
+				</File>
+				<File
 					RelativePath=".\gc\pi\regs.cpp"
 					>
 					<FileConfiguration
@@ -444,6 +486,14 @@
 				Name="AI"
 				>
 				<File
+					RelativePath=".\gc\ai\ai.cpp"
+					>
+				</File>
+				<File
+					RelativePath=".\gc\ai\ai.h"
+					>
+				</File>
+				<File
 					RelativePath=".\gc\ai\regs.cpp"
 					>
 					<FileConfiguration
@@ -473,6 +523,14 @@
 			<Filter
 				Name="DI"
 				>
+				<File
+					RelativePath=".\gc\di\di.cpp"
+					>
+				</File>
+				<File
+					RelativePath=".\gc\di\di.h"
+					>
+				</File>
 				<File
 					RelativePath=".\gc\di\regs.cpp"
 					>
@@ -529,10 +587,44 @@
 					RelativePath=".\gc\si\regs.h"
 					>
 				</File>
+				<File
+					RelativePath=".\gc\si\si.cpp"
+					>
+				</File>
+				<File
+					RelativePath=".\gc\si\si.h"
+					>
+				</File>
 			</Filter>
 			<Filter
 				Name="EXI"
 				>
+				<File
+					RelativePath=".\gc\exi\exi.cpp"
+					>
+					<FileConfiguration
+						Name="Debug|Win32"
+						>
+						<Tool
+							Name="VCCLCompilerTool"
+							ObjectFile="$(IntDir)\$(InputName)1.obj"
+							XMLDocumentationFileName="$(IntDir)\$(InputName)1.xdc"
+						/>
+					</FileConfiguration>
+					<FileConfiguration
+						Name="Release|Win32"
+						>
+						<Tool
+							Name="VCCLCompilerTool"
+							ObjectFile="$(IntDir)\$(InputName)1.obj"
+							XMLDocumentationFileName="$(IntDir)\$(InputName)1.xdc"
+						/>
+					</FileConfiguration>
+				</File>
+				<File
+					RelativePath=".\gc\exi\exi.h"
+					>
+				</File>
 				<File
 					RelativePath=".\gc\exi\regs.cpp"
 					>
@@ -587,6 +679,14 @@
 				</File>
 				<File
 					RelativePath=".\gc\streamif\regs.h"
+					>
+				</File>
+				<File
+					RelativePath=".\gc\streamif\stream_if.cpp"
+					>
+				</File>
+				<File
+					RelativePath=".\gc\streamif\stream_if.h"
 					>
 				</File>
 			</Filter>

@@ -75,3 +75,31 @@ using namespace std;
 #define log2(xx,yy,zz) printf(xx " (from "__FUNCTION__ ")\n",yy,zz);
 #define log3(xx,yy,gg) printf(xx " (from "__FUNCTION__ ")\n",yy,zz,gg);
 #include "stdclass.h"
+
+#define read_from_arr_ret(arr,index,sz)\
+	if (sz==1)\
+	{\
+		return ((arr)[(index)^3]);\
+	}\
+	if (sz==2)\
+	{\
+		return *(u16*)&((arr)[(index)^2]);\
+	}\
+	if (sz==4)\
+	{\
+		return *(u32*)&((arr)[(index)]);\
+	}
+
+#define write_to_arr(arr,index,sz,data)\
+	if (sz==1)\
+	{\
+		((arr)[(index)^3])=(u8)data;\
+	}\
+	if (sz==2)\
+	{\
+		(*(u16*)&((arr)[(index)^2]))=(u16)data;\
+	}\
+	if (sz==4)\
+	{\
+		(*(u32*)&((arr)[(index)]))=data;\
+	}

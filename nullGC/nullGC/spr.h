@@ -17,10 +17,9 @@ extern u32 spr[1024];
 #define SPR_SRR1	27
 #define SRR1	spr[SPR_SRR1] // SPR 27
 #define SPR_TBL	284
-//#define TBL		ireg.spr[I_TBL] // SPR 284
+#define TBL		spr[SPR_TBL] // SPR 284
 #define SPR_TBU	285
-//#define TBU		ireg.spr[I_TBU] // SPR 285
-
+#define TBU		spr[SPR_TBL] // SPR 285
 #define SPR_HID0	1008
 #define HID0	spr[SPR_HID0] // SPR 1008
 #define SPR_HID1	1009
@@ -45,7 +44,7 @@ extern u32 spr[1024];
 #define DBAT0U  (spr[536])
 #define DBAT0L  (spr[537])
 #define DBAT1U  (spr[538])
-#define DBAT1L  (ireg.spr[539])
+#define DBAT1L  (spr[539])
 #define DBAT2U  (spr[540])
 #define DBAT2L  (spr[541])
 #define DBAT3U  (spr[542])

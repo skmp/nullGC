@@ -12,6 +12,7 @@
 VArray ram;
 VArray efb;
 
+//guess memory interface belongs to mem.cpp
 template<u32 sz>
 u32 fastcall MI_Read(u32 addr)
 {
@@ -23,18 +24,21 @@ void fastcall MI_Write(u32 addr,u32 data)
 {
 }
 
+//let's get a read from gx fifo , and then think about implementing it ...
+//to start with , are reads possible even? :p
 template<u32 sz>
 u32 fastcall GX_FIFO_Read(u32 addr)
 {
+	log ("Z0mg time to implement gx fifo");
 	return 0;
 }
 
+//let's get a write to gx fifo , and then think about implementing it ...
 template<u32 sz>
 void fastcall GX_FIFO_Write(u32 addr,u32 data)
 {
+	log ("Z0mg time to implement gx fifo");
 }
-
-
 
 template<u32 sz>
 u32 ReadMem_regs(u32 addr)

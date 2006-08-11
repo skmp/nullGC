@@ -65,14 +65,36 @@ void int_cpu_thread_term()
 
 bool b_cpu_run=true;
 
+//exeptions can be either re execution type (errors; tlb miss; more)
+//or normal (external/internal interrupts)
+bool fastcall check_interrupts()
+{
+	return false;
+}
+void fastcall UpdateTimers(u32 cycles)
+{
+	__asm
+	{
+		add spr[SPR_TBL*4],ecx;
+		adc spr[SPR_TBU*4],0;
 
+		sub spr[SPR_DEC*4],ecx;
+		js underflow;
+		ret;
 
+underflow: //-> raise interrupt
+		//mov ecx,0;
+		//jmp ROFL;
+		ret;
+	}
+}
 //update system , check for interrupts
 //returns true if interrupted (ie , old pc != new pc)
-bool UpdateSystem(u32 cycles)
+bool fastcall UpdateSystem(u32 cycles)
 {
+	UpdateTimers(cycles);
 	UpdateVI(cycles);
-	return false;
+	return check_interrupts();
 }
 
 //l33t asm c0d3 [yeshrly i need sleep]

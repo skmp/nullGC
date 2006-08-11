@@ -27,7 +27,40 @@ extern floatreg fpr[32];
 extern u32 cnt;
 extern u32 fpscr;
 extern u32 pc;
-extern u32 msr;
+struct msr_type
+{
+	//0000 0000 0000 0 POW 0 ILE EE PR FP ME FE0 SE BE FE1 0 IP IR DR 00 RI LE
+	union
+	{
+		struct
+		{
+			u32 resf1:4;//0000   
+			u32 resf2:4;//0000
+			u32 resf3:4;//0000
+			u32 resb1:1;//0
+			u32 POW:1;//POW
+			u32 resb2:1;//0
+			u32 ILE:1;//ILE 
+			u32 EE:1;//EE 
+			u32 PR:1;//PR  
+			u32 FP:1;//FP  
+			u32 ME:1;//ME  
+			u32 FE0:1;//FE0  
+			u32 SE:1;//SE  
+			u32 BE:1;//BE  
+			u32 FE1:1;//FE1  
+			u32 resb3:1;//0  
+			u32 IP:1;//IP  
+			u32 IR:1;//IR  
+			u32 DR:1;//DR  
+			u32 resf4:2;//00  
+			u32 RI:1;//RI  
+			u32 LE:1;//LE
+		};
+		u32 full;
+	};
+};
+extern msr_type msr;
 
 void set_cr(u32 nv);
 u32 get_cr();

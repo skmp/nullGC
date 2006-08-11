@@ -14,3 +14,17 @@ void fastcall UpdateVI(u32 cycles)
 		DrawFB((u32*)&ram.data[0x00500000]);
 	}
 }
+
+bool vi_init()
+{
+	memset(vi_regs,0,sizeof(vi_regs));
+	return true;
+}
+
+void vi_reset()
+{
+}
+
+void vi_term()
+{
+}
