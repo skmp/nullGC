@@ -13,7 +13,7 @@ u32 THREADCALL thread_main (void* param)
 
 	gc_reset(0x80003100);
 
-	fverify(LoadDol("wireee.dol"));//speedpong.dol//optipong.dol//fire.dol//wireee.dol
+	fverify(LoadDol("optipong.dol"));//speedpong.dol//optipong.dol//fire.dol//wireee.dol
 
 	gc_start();
 	gc_waitend();

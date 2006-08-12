@@ -14,12 +14,32 @@ u32 pc;
 //i keep 8 dwords for its nibbles for speed
 cr_struct cr[8];
 
+//the asm code here is just to prove its possible :p
 void set_cr(u32 nv)
 {
+#define ASM_CR
+#ifdef ASM_CR
+#define set_cr_bits(base) __asm shl eax,1 __asm setc cr[base*4].bit0 __asm shl eax,1 __asm setc cr[base*4].bit1	__asm shl eax,1 __asm setc cr[base*4].bit2 __asm shl eax,1 __asm setc cr[base*4].bit3
+	__asm
+	{
+		mov eax,nv;
+		set_cr_bits(0);
+		set_cr_bits(1);
+		set_cr_bits(2);
+		set_cr_bits(3);
+		set_cr_bits(4);
+		set_cr_bits(5);
+		set_cr_bits(6);
+		set_cr_bits(7);
+	}
+#undef set_cr_bits
+#else
 	for (u32 i=0;i<32;i++)
 	{
-		cr_bit(i)=(nv>>(31-i))&1;
+		cr_bit(i)=(u8)(nv>>31);
+		nv<<=1;	//top bit is next bit needed
 	}
+#endif
 }
 u32 get_cr()
 {
@@ -36,10 +56,10 @@ u32 get_cr()
 xer_struct xer;
 void set_xer(u32 nv)
 {
-	xer.so			= (nv>>31) & 1;
-	xer.ov			= (nv>>30) & 1;
-	xer.ca			= (nv>>29) & 1;
-	xer.byte_count	= (nv>>0) & 0x7F;
+	xer.so			= (u8)((nv>>31) & 1);
+	xer.ov			= (u8)((nv>>30) & 1);
+	xer.ca			= (u8)((nv>>29) & 1);
+	xer.byte_count	= (u8)((nv>>0) & 0x7F);
 }
 
 u32 get_xer()

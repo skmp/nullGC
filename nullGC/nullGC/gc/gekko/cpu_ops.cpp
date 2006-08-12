@@ -10,6 +10,7 @@
 
 //opcode fields
 #define ofA ( OPCODE_FIELD(11,5) )
+#define ofC ( OPCODE_FIELD(21,5) )
 #define ofB ( OPCODE_FIELD(16,5) )
 #define ofD ( OPCODE_FIELD(6,5) )
 #define ofS ofD
@@ -195,6 +196,7 @@ INLINE void fastcall cr_sint( s32 x, s32 y, u32 b )
 
 INLINE void fastcall cr_float( f64 x, f64 y, u32 b )
 {
+	log ("Not implemented/not working");
 	/*
 	u8 shift = 4 * ( B & 7 );
 	ireg.CR = ( ireg.CR & ~( 0xF0000000 >> shift ) );
@@ -207,13 +209,20 @@ INLINE void fastcall cr_float( f64 x, f64 y, u32 b )
 	*/
 }
 
-INLINE void fastcall cr_cr1()
+INLINE void fastcall cr_cr1(f64 x)
 {
+	log ("Not implemented/not working");
+	//ireg.CR = ( ireg.CR & 0xF0FFFFFF ) | FPSCR_FX | FPSCR_FEX | FPSCR_VX | FPSCR_OX;
+}
+INLINE void fastcall cr_cr1(f32 x)
+{
+	log ("Not implemented/not working");
 	//ireg.CR = ( ireg.CR & 0xF0FFFFFF ) | FPSCR_FX | FPSCR_FEX | FPSCR_VX | FPSCR_OX;
 }
 
 INLINE void fastcall xer_SoOv( u32 ov,u32 nv )
 {
+	log ("Not implemented/not working");
 	ov^=nv;
 	if( (ov>>31)!=0 ) 
 	{
@@ -569,7 +578,11 @@ cpu_op(addic)
 //addic. 0 0 1 1 0 1 D A SIMM
 cpu_op(addic_dot)
 {
-	i_nimp("addic.", op);
+	//i_nimp("addic.", op);
+	s16 si = simm16;
+	xer_carry(ra, si, 0);
+	rd = ra + si;
+	cr_cr0(rd);
 }
 
 //addi 0 0 1 1 1 0 D A SIMM
@@ -831,7 +844,8 @@ cpu_op(xori)
 //xoris 0 1 1 0 1 1 S A UIMM
 cpu_op(xoris)
 {
-	i_nimp("xoris", op);
+	//i_nimp("xoris", op);
+	ra=rs ^ (uimm16<<16);
 }
 
 //andi. 0 1 1 1 0 0 S A UIMM
@@ -986,7 +1000,16 @@ cpu_op(dcbf)
 //lbzx 0 1 1 1 1 1 D A B 0 0 0 1 0 1 0 1 1 1 0
 cpu_op(lbzx)
 {
-	i_nimp("lbzx", op);
+	//i_nimp("lbzx", op);
+	//if rA = 0
+	//then b ¬ 0
+	//else b ¬ (rA)
+	//EA ¬ b + (rB)
+	u32 ea=ra0+d;
+
+	//rD ¬ (24)0 || MEM(EA, 1)
+	u32 D=ofD;
+	rmem8u(gpr[D],ea);
 }
 
 //negx 0 1 1 1 1 1 D A 0 0 0 0 0 OE 0 0 1 1 0 1 0 0 0 Rc
@@ -1080,7 +1103,17 @@ cpu_op(subfzex)
 //addzex 0 1 1 1 1 1 D A 0 0 0 0 0 OE 0 1 1 0 0 1 0 1 0 Rc
 cpu_op(addzex)
 {
-	i_nimp("addzex", op);
+	//i_nimp("addzex", op);
+	u8 ca = xer.ca;
+	xer_carry(ra, ca, 0);
+	
+	rd = ra + ca;
+
+	if (ofOE)
+		xer_SoOv(0,ra);
+
+	if(ofRc)
+		cr_cr0(rd);
 }
 
 //mtsr 0 1 1 1 1 1 S 0 SR 0 0 0 0 0 0 0 1 1 0 1 0 0 1 0 0
@@ -1110,7 +1143,14 @@ cpu_op(addmex)
 //mullwx 0 1 1 1 1 1 D A B OE 0 1 1 1 0 1 0 1 1 Rc
 cpu_op(mullwx)
 {
-	i_nimp("mullwx", op);
+	//i_nimp("mullwx", op);
+	rd = (u32)( (s32)ra * (s32)rb );
+
+	if (ofOE)
+		xer_SoOv(0,rd);
+
+	if(ofRc) 
+		cr_cr0( rd );
 }
 
 //mtsrin 0 1 1 1 1 1 S 0 0 0 0 0 B 0 0 1 1 1 1 0 0 1 0 0
@@ -1311,7 +1351,16 @@ cpu_op(nandx)
 //divwx 0 1 1 1 1 1 D A B OE 1 1 1 1 0 1 0 1 1 Rc
 cpu_op(divwx)
 {
-	i_nimp("divwx", op);
+	//i_nimp("divwx", op);
+	s32 rra = (s32)ra, rrb = (s32)((rb)?(rb):1);
+	
+	rd = (u32)(s32)(rra / rrb);
+
+	if (ofOE)
+		xer_SoOv(0,rd);
+
+	if(ofRc)
+		cr_cr0(rd);
 }
 
 //mcrxr 0 1 1 1 1 1 crfD 0 0 0 0 0 0 0 0 0 0 0 0 1 0 0 0 0 0 0 0 0 0 0
@@ -1408,7 +1457,15 @@ cpu_op(stwbrx)
 //stfsx 0 1 1 1 1 1 S A B 1 0 1 0 0 1 0 1 1 1 0
 cpu_op(stfsx)
 {
-	i_nimp("stfsx", op);
+	//i_nimp("stfsx", op);
+	u32 S=ofS;
+	u32 A=ofA;
+	u32 B=ofB;
+
+	f32 data =(f32) fpr[S].sd;
+
+	u32 ea=ra0+rs;
+	wmem32u(ea,*(u32 *)&data);
 }
 
 //stfsux 0 1 1 1 1 1 S A B 1 0 1 0 1 1 0 1 1 1 0
@@ -1654,7 +1711,20 @@ cpu_op(stmw)
 //lfs 1 1 0 0 0 0 D A d
 cpu_op(lfs)
 {
-	i_nimp("lfs", op);
+	//i_nimp("lfs", op);
+	u32 ea=ra0+d;
+	u32 D=ofD;
+
+	if (HID2.PSE==0)
+	{
+		rmem32u(fpr[D].ps0_hex,ea);
+		fpr[D].sd=(double)fpr[D].ps0;
+	}
+	else
+	{
+		rmem32u(fpr[D].ps0_hex,ea);
+		fpr[D].ps1_hex=fpr[D].ps0_hex;
+	}
 }
 
 //lfsu 1 1 0 0 0 1 D A d
@@ -1726,7 +1796,26 @@ cpu_op(psq_lu)
 //fdivsx 1 1 1 0 1 1 D A B 0 0 0 0 0 1 0 0 1 0 Rc
 cpu_op(fdivsx)
 {
-	i_nimp("fdivsx", op);
+	//i_nimp("fdivsx", op);
+	u32 D=ofD;
+	u32 A=ofA;
+	u32 B=ofB;
+
+	//if HID2[PSE] = 0
+	if (HID2.PSE==0)
+	{
+		fpr[D].sd=(f32)(fpr[A].sd/fpr[B].sd);
+
+		if (ofRc)
+			cr_cr1(fpr[D].sd);
+	}
+	else
+	{
+		fpr[D].ps0=fpr[D].ps1=(f32)(fpr[A].sd/fpr[B].sd);
+
+		if (ofRc)
+			cr_cr1(fpr[D].ps0);
+	}
 }
 
 //fsubsx 1 1 1 0 1 1 D A B 0 0 0 0 0 1 0 1 0 0 Rc
@@ -1750,7 +1839,29 @@ cpu_op(fresx)
 //fmulsx 1 1 1 0 1 1 D A 0 0 0 0 0 C 1 1 0 0 1 Rc
 cpu_op(fmulsx)
 {
-	i_nimp("fmulsx", op);
+	//i_nimp("fmulsx", op);
+
+	u32 D=ofD;
+	u32 A=ofA;
+	u32 C=ofC;
+
+	//if HID2[PSE] = 0
+	if (HID2.PSE==0)
+	{
+		//	then frD ¬ frA * frC
+		fpr[D].sd=(f32) (fpr[A].sd*fpr[C].sd);
+		if (ofRc)
+			cr_cr1(fpr[D].sd);
+	}
+	else
+	{
+		fpr[D].ps0=(f32) (fpr[A].sd*fpr[C].sd);
+		fpr[D].ps1=fpr[D].ps0;
+		//else frD(ps0) ¬ frA(ps0) * frC(ps0)
+		//frD(ps1) ¬ frD(ps0)
+		if (ofRc)
+			cr_cr1(fpr[D].ps0);
+	}
 }
 
 //fmsubsx 1 1 1 0 1 1 D A B C 1 1 1 0 0 Rc
@@ -1798,7 +1909,23 @@ cpu_op(fcmpu)
 //frspx 1 1 1 1 1 1 D 0 0 0 0 0 B 0 0 0 0 0 0 1 1 0 0 Rc
 cpu_op(frspx)
 {
-	i_nimp("frspx", op);
+	//i_nimp("frspx", op);
+	u32 D=ofD;
+	u32 B=ofB;
+	
+	if (HID2.PSE==0)
+	{
+		fpr[D].sd=(f32)fpr[B].sd;
+		if (ofRc)
+			cr_cr1( fpr[D].sd);
+	}
+	else
+	{
+		fpr[D].ps0=(f32)fpr[B].sd;
+		//fpr[D].ps1 is undefined .. should i rand() it ?
+		if (ofRc)
+			cr_cr1( fpr[D].ps0);
+	}
 }
 
 //fctiwx 1 1 1 1 1 1 D 0 0 0 0 0 B 0 0 0 0 0 0 1 1 1 0 Rc
@@ -1810,7 +1937,14 @@ cpu_op(fctiwx)
 //fctiwzx 1 1 1 1 1 1 D 0 0 0 0 0 B 0 0 0 0 0 0 1 1 1 1 Rc
 cpu_op(fctiwzx)
 {
-	i_nimp("fctiwzx", op);
+	//i_nimp("fctiwzx", op);
+	//?
+	u32 D=ofD;
+	u32 B=ofD;
+	fpr[D].ps0_hex=(u32)fpr[B].sd;
+
+	if (ofRc)
+		cr_cr1(fpr[D].ps0);//wrong
 }
 
 //fdivx 1 1 1 1 1 1 D A B 0 0 0 0 0 1 0 0 1 0 Rc
@@ -1822,7 +1956,14 @@ cpu_op(fdivx)
 //fsubx 1 1 1 1 1 1 D A B 0 0 0 0 0 1 0 1 0 0 Rc
 cpu_op(fsubx)
 {
-	i_nimp("fsubx", op);
+	//i_nimp("fsubx", op);
+	u32 D=ofD;
+	u32 A=ofA;
+	u32 B=ofB;
+	fpr[D].sd=fpr[A].sd-fpr[B].sd;
+
+	if (ofRc)
+		cr_cr1(fpr[D].sd);
 }
 
 //faddx 1 1 1 1 1 1 D A B 0 0 0 0 0 1 0 1 0 1 Rc
@@ -1852,13 +1993,34 @@ cpu_op(frsqrtex)
 //fmsubx 1 1 1 1 1 1 D A B C 1 1 1 0 0 Rc
 cpu_op(fmsubx)
 {
-	i_nimp("fmsubx", op);
+	//i_nimp("fmsubx", op);
+	//frD ¬ [frA * frC] – frB
+	u32 D=ofD;
+	u32 A=ofA;
+	u32 C=ofC;
+	u32 B=ofB;
+
+	fpr[D].sd = (fpr[A].sd  *fpr[C].sd ) - fpr[B].sd;
+
+	if (ofRc)
+		cr_cr1(fpr[D].sd);
+	
 }
 
 //fmaddx 1 1 1 1 1 1 D A B C 1 1 1 0 1 Rc
 cpu_op(fmaddx)
 {
-	i_nimp("fmaddx", op);
+	//i_nimp("fmaddx", op);
+	//frD ¬ (frA * frC) + frB
+	u32 D=ofD;
+	u32 A=ofA;
+	u32 C=ofC;
+	u32 B=ofB;
+
+	fpr[D].sd = (fpr[A].sd  *fpr[C].sd ) + fpr[B].sd;
+
+	if (ofRc)
+		cr_cr1(fpr[D].sd);
 }
 
 //fnmsubx 1 1 1 1 1 1 D A B C 1 1 1 1 0 Rc
@@ -1906,7 +2068,26 @@ cpu_op(mtfsb0x)
 //fmrx 1 1 1 1 1 1 D 0 0 0 0 0 B 0 0 0 1 0 0 1 0 0 0 Rc
 cpu_op(fmrx)
 {
-	i_nimp("fmrx", op);
+	//i_nimp("fmrx", op);
+	u32 D=ofD;
+	
+	u32 B=ofB;
+
+	//if HID2[PSE] = 0
+	if (HID2.PSE==0)
+	{
+		fpr[D].sd= fpr[B].sd;
+
+		if (ofRc)
+			cr_cr1(fpr[D].sd);
+	}
+	else
+	{
+		fpr[D].ps0=fpr[B].ps0;
+		
+		if (ofRc)
+			cr_cr1(fpr[D].ps0);
+	}
 }
 
 //mtfsfix 1 1 1 1 1 1 crfD 0 0 0 0 0 0 0 IMM 0 0 0 1 0 0 0 0 1 1 0 Rc

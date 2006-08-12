@@ -111,7 +111,7 @@ void logshit()
 {
 	if (t==0)
 	{
-		t=fopen("c:\logshit.txt","rb");
+		t=fopen("c:/logshit.txt","rb");
 	}
 	u32 l;
 	fread(&l,1,4,t);
@@ -138,6 +138,8 @@ void int_cpu_thread_run()
 {
 	log("cpu thread run");
 
+	set_cr(0x12345678);
+	printf("0x%X",get_cr());
 	__asm
 	{
 		//save used registers
