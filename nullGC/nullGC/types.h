@@ -103,3 +103,7 @@ using namespace std;
 	{\
 		(*(u32*)&((arr)[(index)]))=data;\
 	}
+
+#define reg_8(arr,indx) (*(u16*)&arr[(indx)^3])
+#define reg_16(arr,indx) (*(u16*)&arr[(indx)^2])
+#define reg_32(arr,indx) (*(u32*)&arr[indx])

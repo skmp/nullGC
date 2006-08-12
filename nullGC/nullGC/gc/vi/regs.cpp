@@ -7,7 +7,24 @@ u8 vi_regs[0x1000];
 template<u32 sz>
 u32 fastcall VI_Read(u32 addr)
 {
-	printf("Unkown VI Read from 0x%X [%d]\n",addr,sz);
+	switch (addr)
+	{
+	case VI_VTR_addr:
+	case VI_DCR_addr:
+	case VI_TFBL_addr:
+	case VI_BFBL_addr:
+	case VI_DPV_addr:
+	case VI_DPH_addr:			
+	case VI_DI0_addr:	
+	case VI_DI1_addr:	
+	case VI_DI2_addr:	
+	case VI_DI3_addr:
+		break;
+	default :
+		printf("Unkown VI Read from 0x%X [%d]\n",addr,sz);
+		break;
+	}
+	
 	read_from_arr_ret(vi_regs,addr&0xFFF,sz);
 	return 0;
 }

@@ -65,27 +65,36 @@ void int_cpu_thread_term()
 
 bool b_cpu_run=true;
 
+void cpu_exception (u32 new_pc)
+{
+	//MSR |= MSR_RI;
+	msr.RI=1;
+	
+	SRR0 = pc + 4;
+	SRR1 = msr.full;
+	
+	msr.EE=0;
+	pc = new_pc;
+}
 //exeptions can be either re execution type (errors; tlb miss; more)
 //or normal (external/internal interrupts)
 bool fastcall check_interrupts()
 {
 	return false;
 }
+
 void fastcall UpdateTimers(u32 cycles)
 {
-	__asm
+	//lame ? yes , works ? yes ;)
+	u64* t=(u64*)&TBL;
+	*t+=cycles;
+
+	if (DEC>cycles)
+		DEC-=cycles;
+	else
 	{
-		add spr[SPR_TBL*4],ecx;
-		adc spr[SPR_TBU*4],0;
-
-		sub spr[SPR_DEC*4],ecx;
-		js underflow;
-		ret;
-
-underflow: //-> raise interrupt
-		//mov ecx,0;
-		//jmp ROFL;
-		ret;
+		DEC-=cycles;
+		//request interrupt
 	}
 }
 //update system , check for interrupts
@@ -96,7 +105,34 @@ bool fastcall UpdateSystem(u32 cycles)
 	UpdateVI(cycles);
 	return check_interrupts();
 }
+FILE* t;
+u32 opcnt=0;
+void logshit()
+{
+	if (t==0)
+	{
+		t=fopen("c:\logshit.txt","rb");
+	}
+	u32 l;
+	fread(&l,1,4,t);
+	if (pc!=l)
+	{
+		__asm int 3;
+	}
 
+	fread(&l,1,4,t);
+	if (get_cr()!=l)
+	{
+		__asm int 3;
+	}
+
+	fread(&l,1,4,t);
+	if (get_xer()!=l)
+	{
+		__asm int 3;
+	}
+	opcnt++;
+}
 //l33t asm c0d3 [yeshrly i need sleep]
 void int_cpu_thread_run()
 {
@@ -126,6 +162,7 @@ void int_cpu_thread_run()
 				shr eax,26;
 				call cpu_opcode_opPtr[eax*4];
 				
+				//call logshit;
 				//next opcode plz
 				add pc,4;
 

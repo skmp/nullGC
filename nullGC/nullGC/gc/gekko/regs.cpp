@@ -16,25 +16,17 @@ cr_struct cr[8];
 
 void set_cr(u32 nv)
 {
-	u32 cb=0;
-	for (u32 i=0;i<8;i++)
+	for (u32 i=0;i<32;i++)
 	{
-		cr[i].bit0=(nv>>cb)&1;cb++;
-		cr[i].bit1=(nv>>cb)&1;cb++;
-		cr[i].bit2=(nv>>cb)&1;cb++;
-		cr[i].bit3=(nv>>cb)&1;cb++;
+		cr_bit(i)=(nv>>(31-i))&1;
 	}
 }
 u32 get_cr()
 {
 	u32 rv=0;
-	u32 cb=0;
-	for (u32 i=0;i<8;i++)
+	for (u32 i=0;i<32;i++)
 	{
-		rv|=cr[i].bit0<<cb;cb++;
-		rv|=cr[i].bit1<<cb;cb++;
-		rv|=cr[i].bit2<<cb;cb++;
-		rv|=cr[i].bit3<<cb;cb++;
+		rv|=cr_bit(i)<<(31-i);
 	}
 
 	return rv;
@@ -44,10 +36,46 @@ u32 get_cr()
 xer_struct xer;
 void set_xer(u32 nv)
 {
-	xer.byte_count = nv;
+	xer.so			= (nv>>31) & 1;
+	xer.ov			= (nv>>30) & 1;
+	xer.ca			= (nv>>29) & 1;
+	xer.byte_count	= (nv>>0) & 0x7F;
 }
 
 u32 get_xer()
 {
-	return xer.ca;
+	return (xer.so<<31) | (xer.ov<<30)| (xer.ca<<29) | (xer.byte_count);
 }
+
+
+#define cr_bits(xx) &cr[xx].bit0,\
+					&cr[xx].bit1,\
+	                &cr[xx].bit2,\
+	                &cr[xx].bit3
+u8* cr_rev_index[32]=
+{
+	//bit 0-3
+	cr_bits(0),
+	
+	//bit 4-7
+	cr_bits(1),
+
+	//bit 8-11
+	cr_bits(2),
+
+	//bit 12-15
+	cr_bits(3),
+
+	//bit 16-19
+	cr_bits(4),
+
+	//bit 20-23
+	cr_bits(5),
+
+	//bit 24-27
+	cr_bits(6),
+
+	//bit 28-31
+	cr_bits(7)
+};
+#undef cr_bits
