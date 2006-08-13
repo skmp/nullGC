@@ -41,7 +41,7 @@
 				Name="VCCLCompilerTool"
 				Optimization="0"
 				AdditionalIncludeDirectories="&quot;$(SolutionDir)\nullGC&quot;"
-				PreprocessorDefinitions="WIN32;_DEBUG;_CONSOLE;X86"
+				PreprocessorDefinitions="WIN32;_DEBUG;_CONSOLE;X86;DEBUG"
 				MinimalRebuild="true"
 				BasicRuntimeChecks="3"
 				RuntimeLibrary="3"
@@ -119,8 +119,12 @@
 			/>
 			<Tool
 				Name="VCCLCompilerTool"
+				InlineFunctionExpansion="2"
+				EnableIntrinsicFunctions="true"
+				FavorSizeOrSpeed="1"
+				OmitFramePointers="true"
 				AdditionalIncludeDirectories="&quot;$(SolutionDir)\nullGC&quot;"
-				PreprocessorDefinitions="WIN32;NDEBUG;_CONSOLE;X86"
+				PreprocessorDefinitions="WIN32;NDEBUG;_CONSOLE;X86;RELEASE"
 				RuntimeLibrary="2"
 				UsePrecompiledHeader="0"
 				WarningLevel="4"
@@ -219,6 +223,40 @@
 			<Filter
 				Name="gekko"
 				>
+				<File
+					RelativePath=".\gc\gekko\cpu_spr.cpp"
+					>
+					<FileConfiguration
+						Name="Debug|Win32"
+						>
+						<Tool
+							Name="VCCLCompilerTool"
+							ObjectFile="$(IntDir)\$(InputName)1.obj"
+							XMLDocumentationFileName="$(IntDir)\$(InputName)1.xdc"
+						/>
+					</FileConfiguration>
+					<FileConfiguration
+						Name="Release|Win32"
+						>
+						<Tool
+							Name="VCCLCompilerTool"
+							ObjectFile="$(IntDir)\$(InputName)1.obj"
+							XMLDocumentationFileName="$(IntDir)\$(InputName)1.xdc"
+						/>
+					</FileConfiguration>
+				</File>
+				<File
+					RelativePath=".\gc\gekko\regs.cpp"
+					>
+				</File>
+				<File
+					RelativePath=".\gc\gekko\regs.h"
+					>
+				</File>
+				<File
+					RelativePath=".\gc\gekko\spr.h"
+					>
+				</File>
 				<Filter
 					Name="interpreter"
 					>
@@ -227,15 +265,15 @@
 						>
 					</File>
 					<File
+						RelativePath=".\gc\gekko\cpu_opcode_list.h"
+						>
+					</File>
+					<File
 						RelativePath=".\gc\gekko\cpu_ops.cpp"
 						>
 					</File>
 					<File
 						RelativePath=".\gc\gekko\cpu_ops.h"
-						>
-					</File>
-					<File
-						RelativePath=".\cpu_spr.cpp"
 						>
 					</File>
 					<File
@@ -264,18 +302,76 @@
 						RelativePath=".\gc\gekko\gekko_int.h"
 						>
 					</File>
+				</Filter>
+				<Filter
+					Name="rec_v1"
+					>
 					<File
-						RelativePath=".\gc\gekko\regs.cpp"
+						RelativePath=".\gc\gekko\rec_v1\driver.cpp"
 						>
 					</File>
 					<File
-						RelativePath=".\gc\gekko\regs.h"
+						RelativePath=".\gc\gekko\rec_v1\driver.h"
 						>
 					</File>
 					<File
-						RelativePath=".\spr.h"
+						RelativePath=".\gc\gekko\rec_v1\recompiler.h"
 						>
 					</File>
+					<Filter
+						Name="Analyser"
+						>
+						<File
+							RelativePath=".\gc\gekko\rec_v1\ppc_analyser.cpp"
+							>
+							<FileConfiguration
+								Name="Debug|Win32"
+								>
+								<Tool
+									Name="VCCLCompilerTool"
+									ObjectFile="$(IntDir)\$(InputName)1.obj"
+									XMLDocumentationFileName="$(IntDir)\$(InputName)1.xdc"
+								/>
+							</FileConfiguration>
+							<FileConfiguration
+								Name="Release|Win32"
+								>
+								<Tool
+									Name="VCCLCompilerTool"
+									ObjectFile="$(IntDir)\$(InputName)1.obj"
+									XMLDocumentationFileName="$(IntDir)\$(InputName)1.xdc"
+								/>
+							</FileConfiguration>
+						</File>
+						<File
+							RelativePath=".\gc\gekko\rec_v1\ppc_analyser.h"
+							>
+						</File>
+					</Filter>
+					<Filter
+						Name="Block Classes"
+						>
+						<File
+							RelativePath=".\gc\gekko\rec_v1\BasicBlock.cpp"
+							>
+						</File>
+						<File
+							RelativePath=".\gc\gekko\rec_v1\BasicBlock.h"
+							>
+						</File>
+					</Filter>
+					<Filter
+						Name="Block Manager"
+						>
+						<File
+							RelativePath=".\gc\gekko\rec_v1\blockmanager.cpp"
+							>
+						</File>
+						<File
+							RelativePath=".\gc\gekko\rec_v1\blockmanager.h"
+							>
+						</File>
+					</Filter>
 				</Filter>
 			</Filter>
 			<Filter
@@ -690,6 +786,26 @@
 					>
 				</File>
 			</Filter>
+		</Filter>
+		<Filter
+			Name="il"
+			>
+			<File
+				RelativePath=".\il\il.cpp"
+				>
+			</File>
+			<File
+				RelativePath=".\il\il.h"
+				>
+			</File>
+			<File
+				RelativePath=".\il\il_compiler.cpp"
+				>
+			</File>
+			<File
+				RelativePath=".\il\il_compiler.h"
+				>
+			</File>
 		</Filter>
 		<File
 			RelativePath=".\basic_types.h"

@@ -99,3 +99,9 @@ u8* cr_rev_index[32]=
 	cr_bits(7)
 };
 #undef cr_bits
+
+
+u32 get_cpu_mode_tag()
+{
+	return HID2.PSE;
+}

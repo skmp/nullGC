@@ -239,3 +239,13 @@ bool LoadDol(char* filename)
 
 	return true;
 }
+
+bool IsOnRam(u32 address)
+{
+	return false;
+}
+u32 fastcall GetRamPageFromAddress(u32 RamAddress)
+{
+	verify(IsOnRam(RamAddress));
+	return (RamAddress & RAM_MASK)/PAGE_SIZE;
+}

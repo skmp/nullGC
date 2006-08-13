@@ -7,13 +7,13 @@
 //Main thread for gui-debugger
 u32 THREADCALL thread_main (void* param)
 {
-	gc_set_cpu_core(GC_CPU_INTERPRETER);
+	gc_set_cpu_core(GC_CPU_DYNAREC);
 
 	fverify(gc_init());
 
 	gc_reset(0x80003100);
 
-	fverify(LoadDol("optipong.dol"));//speedpong.dol//optipong.dol//fire.dol//wireee.dol
+	fverify(LoadDol("wireee.dol"));//speedpong.dol//optipong.dol//fire.dol//wireee.dol//intro1.dol
 
 	gc_start();
 	gc_waitend();

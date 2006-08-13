@@ -282,7 +282,7 @@ namespace nullGC_ohv
         }
 
      
-        string ver = "1.1.0";
+        string ver = "1.1.1";
 
         private void button1_Click(object sender, EventArgs e)
         {
@@ -363,7 +363,7 @@ namespace nullGC_ohv
         string f_header(StringBuilder sb, uint funct, uint matched, uint not_matched, uint msiasd)
         {
             string rv = "opcd(cpu_decode" + funct.ToString() + "_" + hexstr(matched) + "_" + hexstr(not_matched) + "_" + hexstr(msiasd) + ")";
-            sb.Append("void " + rv + "(u32 opcode)");
+            sb.Append("cpu_decode_function(" + rv + ")");
             return rv;
         }
         string GenerateSub(List<OpInfo> opcds, uint matched, uint not_matched, uint matvmix,uint funct)
@@ -406,15 +406,15 @@ namespace nullGC_ohv
                     sb.Append("{\r\n");
                     sb.Append("\tif ( (opcode&" + hexstr(opcds[0].mask) + ")==" + hexstr(opcds[0].key) + ")\r\n");
                     sb.Append("\t{\r\n");
-                    
-                    sb.Append("\t\t");
+
+                    sb.Append("\t\tcall_op(");
                     opcds[0].hand_name(sb);
-                    sb.Append("(opcode);\r\n");
+                    sb.Append(");\r\n");
                     
                     sb.Append("\t}\r\n");
                     sb.Append("\telse\r\n");
                     sb.Append("\t{\r\n");
-                    sb.Append("\t\topcd(i_nimp)(opcode);\r\n");
+                    sb.Append("\t\tcall_op(opcd(i_nimp));\r\n");
                     sb.Append("\t}\r\n");
 
                     sb.Append("}\r\n");
@@ -466,7 +466,7 @@ namespace nullGC_ohv
                     StringBuilder sb2 = new StringBuilder();
                     string rv = f_header(sb2, funct, matvmix, not_matched, matvmix);
                     sb2.Append("\r\n{\r\n");
-                    sb2.Append("\topcd(opPtr_" + funct.ToString() + "_" + hexstr(matched) + "_" + hexstr(not_matched) + "_" + hexstr(matvmix) + ")[ ((opcode>>" + start_bit + ") & " + em + ")](opcode);");
+                    sb2.Append("\tcall_op(opcd(opPtr_" + funct.ToString() + "_" + hexstr(matched) + "_" + hexstr(not_matched) + "_" + hexstr(matvmix) + ")[ ((opcode>>" + start_bit + ") & " + em + ")]);");
                     sb2.Append("\r\n}\r\n");
                     AddCode(sb2.ToString());
                     return rv;
@@ -481,9 +481,9 @@ namespace nullGC_ohv
                     sb.Append("\tif ( (opcode&" + hexstr(opcds[0].mask) + ")==" + hexstr(opcds[0].key) + ")\r\n");
                     sb.Append("\t{\r\n");
 
-                    sb.Append("\t\t");
+                    sb.Append("\t\tcall_op(");
                     opcds[0].hand_name(sb);
-                    sb.Append("(opcode);\r\n");
+                    sb.Append(");\r\n");
 
                     sb.Append("\t}\r\n");
                     for (int i = 1; i < opcds.Count; i++)
@@ -491,9 +491,9 @@ namespace nullGC_ohv
                         sb.Append("\telse if ( (opcode&" + hexstr(opcds[i].mask) + ")==" + hexstr(opcds[i].key) + ")\r\n");
                         sb.Append("\t{\r\n");
 
-                        sb.Append("\t\t");
+                        sb.Append("\t\tcall_op(");
                         opcds[i].hand_name(sb);
-                        sb.Append("(opcode);\r\n");
+                        sb.Append(");\r\n");
                         sb.Append("\t}\r\n");
                         
                     }
@@ -508,7 +508,7 @@ namespace nullGC_ohv
                     {
                         sb.Append("\telse\r\n");
                         sb.Append("\t{\r\n");
-                        sb.Append("\t\topcd(i_nimp)(opcode);\r\n");
+                        sb.Append("\t\tcall_op(opcd(i_nimp));\r\n");
                         sb.Append("\t}\r\n");
                     }
 

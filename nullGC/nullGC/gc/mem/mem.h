@@ -3,6 +3,8 @@
 #include "_vmem.h"
 
 #define RAM_SIZE (24*1024*1024)
+#define RAM_MASK ((32*1024*1024)-1)
+
 #define EFB_SIZE (2*1024*1024)
 bool mem_init();
 void mem_reset();
@@ -19,3 +21,9 @@ bool LoadDol(char* filename);
 #define WriteMem32 _vmem_WriteMem32
 
 #define IReadMem32 ReadMem32
+
+bool IsOnRam(u32 address);
+u32 fastcall GetRamPageFromAddress(u32 RamAddress);
+
+extern VArray ram;
+extern VArray efb;

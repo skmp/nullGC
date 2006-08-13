@@ -103,5 +103,9 @@ void gc_waitend()
 //normaly will be able to detect , init , and hot swap cpu cores w/o chainging threads
 void gc_set_cpu_core(u32 core)
 {
-	cpu=GetInterpreter();
+	if (core==GC_CPU_INTERPRETER)
+	{
+		cpu=GetInterpreter();
+	}
+	cpu=GetDynarec();
 }

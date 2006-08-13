@@ -2120,4 +2120,7 @@ cpu_op(mtfsfx)
 	i_nimp("mtfsfx", op);
 }
 
+#define call_op(funct) funct(opcode)
+#define cpu_decode_function(funct) void fastcall funct(u32 opcode)
+
 #include "cpu_opcode_decoder.h"

@@ -86,3 +86,4 @@ struct xer_struct
 extern xer_struct xer;
 extern u8* cr_rev_index[32];
 #define cr_bit(x) (*cr_rev_index[x])
+u32 get_cpu_mode_tag();

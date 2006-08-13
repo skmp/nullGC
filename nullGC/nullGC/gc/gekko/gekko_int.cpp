@@ -204,5 +204,6 @@ cpu_if cpu_interpreter=
 	int_cpu_thread_run,
 	int_cpu_init,
 	int_cpu_term,
-	int_cpu_reset
+	int_cpu_reset,
+	&b_cpu_run
 };
