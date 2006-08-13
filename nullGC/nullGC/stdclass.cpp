@@ -10,7 +10,7 @@
 u32 Array_T_id_count=0;
 
 u32 fastrand_seed=0xDEADCAFE;
-
+ 
 u32 fastrand()
 {
 	fastrand_seed=(fastrand_seed>>9)^(fastrand_seed<<11)^(fastrand_seed>>24);//^1 is there 
