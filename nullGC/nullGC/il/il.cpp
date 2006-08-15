@@ -79,22 +79,22 @@ void set_reg(il_op* op, u32 ri,ppc_reg reg)
 	{
 		if (ri==0)
 		{
-			op->dest=reg;
+			op->dest=(u16)reg;
 			op->flags.rdest=1;
 		}
 		else if (ri==1)
 		{
-			op->reg1=reg;
+			op->reg1=(u16)reg;
 			op->flags.reg1=1;
 		}
 		else if (ri==2)
 		{
-			op->reg2=reg;
+			op->reg2=(u16)reg;
 			op->flags.reg2=1;
 		}
 		else if (ri==3)
 		{
-			op->reg3=reg;
+			op->reg3=(u16)reg;
 			op->flags.reg3=1;
 		}
 		else
@@ -105,21 +105,24 @@ void set_reg(il_op* op, u32 ri,ppc_reg reg)
 }
 void set_il_flags(il_op* op,il_ft flagt)
 {
-	if (flagt=PreserveFlags)
+	if (flagt==PreserveFlags)
 		op->flags.PreserveFlags=1;
 	else
 		op->flags.PreserveFlags=0;
 	
-	if (flagt=SetFlags)
+	if (flagt==SetFlags)
 		op->flags.PreserveFlags=1;
 	else
 		op->flags.PreserveFlags=0;
 }
-/*
-void il_stream::Add(ppc_reg dest,ppc_reg reg1,ppc_reg reg2,il_ft flagt)
+
+void il_stream::add(ppc_reg dest,ppc_reg reg1,u32 imm1,il_ft flagt)
+{
+}
+void il_stream::add(ppc_reg dest,ppc_reg reg1,ppc_reg reg2,il_ft flagt)
 {
 	//add cant preserve flags 
-	verify(il_ft!=PreserveFlags);
+	verify(flagt!=PreserveFlags);
 	verify(dest!=reg_none);
 
 	il_op op;
@@ -132,7 +135,7 @@ void il_stream::Add(ppc_reg dest,ppc_reg reg1,ppc_reg reg2,il_ft flagt)
 void il_stream::SetCC(ppc_reg dest,il_ft flagt)
 {
 	//add cant preserve flags 
-	verify(il_ft!=PreserveFlags);
+	verify(flagt!=PreserveFlags);
 	verify(dest!=reg_none);
 
 	il_op op;
@@ -140,7 +143,7 @@ void il_stream::SetCC(ppc_reg dest,il_ft flagt)
 
 	set_il_flags(&op,flagt);
 }
-*/
+
 void il_stream::Emit(il_op* op)
 {
 	push_back(*op);

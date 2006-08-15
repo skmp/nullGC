@@ -44,18 +44,6 @@ struct il_op
 	size_t un_packfrom(u32* stream);
 };
 
-struct il_stream : private vector<il_op>
-{
-	bool unpack(u32* packed_stream);
-	void pack(u32** packed_stream,u32* size);
-	void Emit(il_op* op);
-	u32 op_count();
-	il_op& operator[](size_type _Pos)
-	{
-		return (*(vector<il_op>*)this)[_Pos];
-	}
-};
-
 enum il_ft
 {
 	SetFlags,
@@ -67,3 +55,26 @@ enum ppc_reg
 {
 	reg_none
 };
+struct il_stream : private vector<il_op>
+{
+	bool unpack(u32* packed_stream);
+	void pack(u32** packed_stream,u32* size);
+	void Emit(il_op* op);
+	u32 op_count();
+	il_op& operator[](size_type _Pos)
+	{
+		return (*(vector<il_op>*)this)[_Pos];
+	}
+
+	//opcodezzz
+	void il_stream::mov(ppc_reg dest,u32 imm1,il_ft flagt)
+	{
+	}
+	void il_stream::mov(ppc_reg dest,ppc_reg reg1,il_ft flagt)
+	{
+	}
+	void il_stream::add(ppc_reg dest,ppc_reg reg1,u32 imm1,il_ft flagt);
+	void il_stream::add(ppc_reg dest,ppc_reg reg1,ppc_reg reg2,il_ft flagt);
+	void il_stream::SetCC(ppc_reg dest,il_ft flagt);
+};
+

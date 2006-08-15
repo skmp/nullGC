@@ -302,6 +302,10 @@
 						RelativePath=".\gc\gekko\gekko_int.h"
 						>
 					</File>
+					<File
+						RelativePath=".\gc\gekko\op_list.h"
+						>
+					</File>
 				</Filter>
 				<Filter
 					Name="rec_v1"

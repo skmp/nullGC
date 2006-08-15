@@ -1,5 +1,7 @@
 #include "ppc_analyser.h"
 #include "gc/mem/mem.h"
+#include "il/il.h"
+#include "gc/gekko/op_list.h"
 
 BasicBlock* curr_BasicBlock;
 #define bb curr_BasicBlock
@@ -10,13 +12,240 @@ BasicBlock* curr_BasicBlock;
 #define call_op(funct) funct(opcode,pc)
 #define cpu_decode_function(funct) void fastcall funct(u32 opcode,u32 pc)
 
+#define opcode_handlerFP dyna_opcode_handlerFP
 typedef void fastcall opcode_handlerFP(u32 op,u32 pc);
 extern opcode_handlerFP* opcd(opPtr)[64];
 
+//complex ehh ?
+#define OPCODE_FIELD(bit,sz) ((op>>(31-(bit+sz-1))) & ((1<<sz)-1))
+
+//opcode fields
+#define ofA ( OPCODE_FIELD(11,5) )
+#define ofC ( OPCODE_FIELD(21,5) )
+#define ofB ( OPCODE_FIELD(16,5) )
+#define ofD ( OPCODE_FIELD(6,5) )
+#define ofS ofD
+//#define ofSIMM16 ( OPCODE_FIELD(16,16) )
+//#define ofUIMM16 ( OPCODE_FIELD(16,16) )
+
+//faster way to get em ...
+#define ofSIMM16 ((s16)op)
+#define ofUIMM16 ((u16)op)
+
+#define ofBO ofD
+#define ofBI ofA
+#define ofBD (uimm16&0xFFFC)
+
+#define ofcrfD ( OPCODE_FIELD(6,3) )
+#define ofcrfS ( OPCODE_FIELD(11,3) )
+
+#define ofcrbD ( OPCODE_FIELD(6,5) )
+#define ofcrbA ( OPCODE_FIELD(11,5) )
+#define ofcrbB ( OPCODE_FIELD(16,5) )
+
+#define ofLI ( OPCODE_FIELD(6,24)<<2 )
+
+#define ofRc ( OPCODE_FIELD(31,1) )
+#define ofOE ( OPCODE_FIELD(21,1) )
+#define ofME ( OPCODE_FIELD(26,5) )
+#define ofMB ( OPCODE_FIELD(21,5) )
+#define ofSH ( OPCODE_FIELD(16,5) )
+
+#define ofLK ( OPCODE_FIELD(31,1) )
+#define ofAA ( OPCODE_FIELD(30,1) )
+
+#define RA0 (A==0?0:gpr[A])
+
+il_stream* ilst;
+
+#define gpr gpr_dt
+#define cBB curBasBlock_123_11
+//x+y
+struct GPR_ADD_Expression
+{
+	ppc_reg		reg_x;
+
+	bool		is_reg_y;
+	ppc_reg		reg_y;
+	u32			imm_y;
+};
+
+//x-y
+struct GPR_SUB_Expression
+{
+	ppc_reg		reg_x;
+
+	bool		is_reg_y;
+	ppc_reg		reg_y;
+	u32			imm_y;
+};
+
+//x^y
+struct GPR_XOR_Expression
+{
+	ppc_reg		reg_x;
+
+	bool		is_reg_y;
+	ppc_reg		reg_y;
+	u32			imm_y;
+};
+
+//x|y
+struct GPR_OR_Expression
+{
+	ppc_reg		reg_x;
+
+	bool		is_reg_y;
+	ppc_reg		reg_y;
+	u32			imm_y;
+};
+
+il_ft flag_state;
+//register struct :D:D (omg wtf..)
+struct gpr_reg
+{
+	public:
+	ppc_reg regid;
+
+	//MOVS
+	void operator=(const u32 constv)
+    {
+		 ilst->mov(regid,constv,flag_state);
+    }
+	void operator=(const s32 constv)
+    {
+		(*this)=(u32)constv;
+    }
+	void operator=(const gpr_reg& reg)
+    {
+		ilst->mov(regid,reg.regid,flag_state);	
+    }
+	void operator=(const GPR_SUB_Expression& expr)
+    {
+		//ilst->mov(regid,reg.regid,flag_state);	
+    }
+
+	//ADD
+	void operator=(const GPR_ADD_Expression& expr)
+    {
+		if (expr.is_reg_y)
+		{
+			ilst->add(regid,expr.reg_x,expr.reg_y,flag_state);
+		}
+		else
+			ilst->add(regid,expr.reg_x,expr.imm_y,flag_state);
+    }
+	GPR_ADD_Expression operator+(gpr_reg& reg_y)
+    {
+		GPR_ADD_Expression rv;
+		rv.reg_x=regid;
+		rv.reg_y=reg_y.regid;
+		rv.is_reg_y=true;
+    }
+	GPR_ADD_Expression operator+(u32 imm_y)
+    {
+		GPR_ADD_Expression rv;
+		rv.reg_x=regid;
+		rv.imm_y=imm_y;
+		rv.is_reg_y=false;
+
+		return rv;
+    }
+	GPR_ADD_Expression operator+(s32 imm_y)
+    {
+		return (*this)+(u32)imm_y;
+    }
+
+	//OR
+	void operator=(const GPR_OR_Expression& expr)
+    {
+		/*
+		if (expr.is_reg_y)
+		{
+			ilst->add(regid,expr.reg_x,expr.reg_y,flag_state);
+		}
+		else
+			ilst->add(regid,expr.reg_x,expr.imm_y,flag_state);*/
+    }
+	GPR_OR_Expression operator | (u32 imm_y)
+    {
+		GPR_OR_Expression rv;
+		rv.reg_x=regid;
+		rv.imm_y=imm_y;
+		rv.is_reg_y=false;
+
+		return rv;
+    }
+	GPR_OR_Expression operator | (gpr_reg& reg_y)
+    {
+		GPR_OR_Expression rv;
+		rv.reg_x=regid;
+		rv.reg_y=reg_y.regid;
+		rv.is_reg_y=true;
+
+		return rv;
+    }
+	//XOR
+	void operator=(const GPR_XOR_Expression& expr)
+    {
+		/*
+		if (expr.is_reg_y)
+		{
+			ilst->add(regid,expr.reg_x,expr.reg_y,flag_state);
+		}
+		else
+			ilst->add(regid,expr.reg_x,expr.imm_y,flag_state);*/
+    }
+	GPR_XOR_Expression operator ^ (u32 imm_y)
+    {
+		GPR_XOR_Expression rv;
+		rv.reg_x=regid;
+		rv.imm_y=imm_y;
+		rv.is_reg_y=false;
+
+		return rv;
+    }
+	GPR_XOR_Expression operator ^ (gpr_reg& reg_y)
+    {
+		GPR_XOR_Expression rv;
+		rv.reg_x=regid;
+		rv.reg_y=reg_y.regid;
+		rv.is_reg_y=true;
+
+		return rv;
+    }
+};
+
+gpr_reg gpr_dt[32];
+
+BasicBlock* cBB;
+
+#define CPU_TIMESLICE (1000)
+#define CPU_BIAS (8)
+
+#define MAX_BLOCK_CYCLES (CPU_TIMESLICE/2)
+
+#define MATCH_OP(op,opid) ((op & cpu_opcode_list[opid].opcode_mask)==cpu_opcode_list[opid].opcode_key)
+
 void ppc_ScanCode_BB(u32 pc , BasicBlock* block)
 {
+	u32 cycle_count=0;
 	block->start=pc;
+	while(cycle_count<MAX_BLOCK_CYCLES)
+	{
+		u32 op=IReadMem32(pc);
+
+		cycle_count+=CPU_BIAS;
+
+		if (MATCH_OP(op,OpcodeIDs::bcctrx_id) || MATCH_OP(op,OpcodeIDs::bclrx_id) || 
+			MATCH_OP(op,OpcodeIDs::bcx_id) || MATCH_OP(op,OpcodeIDs::bx_id) )
+		{
+			break;
+		}
+		pc+=4;
+	}
 	block->end=pc;
+	block->cycles=cycle_count;
 }
 void ppc_AnalyseCode_BB(BasicBlock* block)
 {
@@ -25,6 +254,7 @@ void ppc_AnalyseCode_BB(BasicBlock* block)
 
 	for (u32 pc = start;pc<=end ; pc+=4)
 	{
+		flag_state=Default;
 		u32 opcode = IReadMem32(pc);
 		call_op(opcd(opPtr)[opcode>>26]);
 	}
@@ -297,13 +527,52 @@ cpu_op(addic_dot)
 //addi 0 0 1 1 1 0 D A SIMM
 cpu_op(addi)
 {
-	i_nimp("addi", op);
+	//i_nimp("addi", op);
+	u32 D=ofD;
+	u32 A=ofA;
+
+	s32 simm=ofSIMM16;
+
+	if (A==0)
+	{
+		gpr[D]=simm;
+	}
+	else
+	{
+		gpr[D]=gpr[A]+simm;
+	}
 }
 
 //addis 0 0 1 1 1 1 D A SIMM
 cpu_op(addis)
 {
-	i_nimp("addis", op);
+	//i_nimp("addis", op);
+	u32 D=ofD;
+	u32 A=ofA;
+	s32 simm=(ofSIMM16)<<16;
+
+
+	if (A==0)
+	{
+		gpr[D]=simm;
+	}
+	else
+		gpr[D]=gpr[A]+simm;
+	/*if (A==0)
+	{
+		ilst->mov(gpr[D],(u32)simm,Default);
+	}
+	else
+	{
+		if (simm==0)
+		{
+			ilst->mov(gpr[D],gpr[A],Default);
+		}
+		else
+		{
+			ilst->add(gpr[D],gpr[A],(u32)simm ,Default);
+		}
+	}*/
 }
 
 //bcx 0 1 0 0 0 0 BO BI BD AA LK
@@ -424,24 +693,48 @@ cpu_op(rlwnmx)
 cpu_op(ori)
 {
 	i_nimp("ori", op);
+	u32 A=ofA;
+	u32 S=ofS;
+
+	u32 uimm=ofUIMM16;
+
+	gpr[A] = gpr[S] | ( uimm );
 }
 
 //oris 0 1 1 0 0 1 S A UIMM
 cpu_op(oris)
 {
 	i_nimp("oris", op);
+	u32 A=ofA;
+	u32 S=ofS;
+
+	u32 uimm=ofUIMM16<<16;
+
+	gpr[A] = gpr[S] | ( uimm );
 }
 
 //xori 0 1 1 0 1 0 S A UIMM
 cpu_op(xori)
 {
 	i_nimp("xori", op);
+	u32 A=ofA;
+	u32 S=ofS;
+
+	u32 uimm=ofUIMM16;
+
+	gpr[A] = gpr[S] ^ ( uimm );
 }
 
 //xoris 0 1 1 0 1 1 S A UIMM
 cpu_op(xoris)
 {
 	i_nimp("xoris", op);
+	u32 A=ofA;
+	u32 S=ofS;
+
+	u32 uimm=ofUIMM16<<16;
+
+	gpr[A] = gpr[S] ^ ( uimm );
 }
 
 //andi. 0 1 1 1 0 0 S A UIMM

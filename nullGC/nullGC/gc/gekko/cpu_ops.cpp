@@ -2124,3 +2124,4 @@ cpu_op(mtfsfx)
 #define cpu_decode_function(funct) void fastcall funct(u32 opcode)
 
 #include "cpu_opcode_decoder.h"
+#include "cpu_opcode_list.h"
