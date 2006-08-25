@@ -133,6 +133,9 @@ void logshit()
 	}
 	opcnt++;
 }
+void fastcall UpdateMSR()
+{
+}
 //l33t asm c0d3 [yeshrly i need sleep]
 void int_cpu_thread_run()
 {

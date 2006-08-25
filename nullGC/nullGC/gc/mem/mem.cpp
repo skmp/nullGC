@@ -242,7 +242,12 @@ bool LoadDol(char* filename)
 
 bool IsOnRam(u32 address)
 {
-	return false;
+	if (address<=0x017fffff)
+		return true;
+	else if (address>=0x80000000 && address<=0x817fffff)
+		return true;
+	else
+		return false;
 }
 u32 fastcall GetRamPageFromAddress(u32 RamAddress)
 {

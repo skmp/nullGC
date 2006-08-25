@@ -104,8 +104,7 @@ void gc_waitend()
 void gc_set_cpu_core(u32 core)
 {
 	if (core==GC_CPU_INTERPRETER)
-	{
 		cpu=GetInterpreter();
-	}
-	cpu=GetDynarec();
+	else
+		cpu=GetDynarec();
 }

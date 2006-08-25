@@ -45,7 +45,6 @@ using namespace std;
 #define BLOCK_NONE (&BLOCK_NONE_B)
 CompiledBlockInfo BLOCK_NONE_B;
 
-//BasicBlock* Blockz[RAM_SIZE>>1];
 //
 //helper list class
 int __cdecl compare_BlockLookups(const void * a, const void * b)
@@ -247,7 +246,7 @@ BlockList SuspendedBlocks;
 //block lookup vars
 #define LOOKUP_HASH_SIZE	0x4000
 #define LOOKUP_HASH_MASK	(LOOKUP_HASH_SIZE-1)
-#define GetLookupHash(addr) ((addr>>2)&LOOKUP_HASH_MASK)
+#define GetLookupHash(addr) ((addr>>3)&LOOKUP_HASH_MASK)
 BlockList					BlockLookupLists[LOOKUP_HASH_SIZE];
 
 #ifdef BLOCK_LUT_GUESS

@@ -1,5 +1,6 @@
 #pragma once
 #include "recompiler.h"
+#include "il/il.h"
 #define COMPILED_BASIC_BLOCK 0
 
 #define COMPILED_BLOCK_TYPE_MASK 0xFF
@@ -151,11 +152,6 @@ class BasicBlock: public CodeRegion
 
 	bool IsMemLocked(u32 adr);
 
-	
-	//u32 start;
-	//end pc
-	//u32 end;
-
 	//flags
 	union
 	{
@@ -191,14 +187,12 @@ class BasicBlock: public CodeRegion
 		};
 	}flags;	//compiled block flags :)
 
-	//u32 cycles;
 
-	//shil_stream ilst;
+	il_stream ilst;
 
 	void SetCompiledBlockInfo(CompiledBasicBlock* cBl);
 
 	CompiledBasicBlock* cBB;
-
 
 	u32 F_next_addr;//conition false or jmp
 	u32 T_next_addr;//condition true  or rts guess
