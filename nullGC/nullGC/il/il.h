@@ -66,10 +66,26 @@ enum il_ft
 
 enum ppc_reg
 {
+	
+	
+	reg_msr,
+
+	//temp regs.
+	//these are guaranteed to be allocated on host regs
+	//their contents are not guaranteed to be preserved , and their intial value is undefined
+	reg_tmp0,
+	reg_tmp1,
+
+	//no reg :p
 	reg_none,
-	reg_msr
 };
 typedef void fastcall il_callFP();
+enum ConditionCode
+{
+	cc_allways,
+	cc_x86,
+	cc_crx,
+};
 struct il_stream : private vector<il_op>
 {
 	bool unpack(u32* packed_stream);
@@ -91,14 +107,46 @@ struct il_stream : private vector<il_op>
 	void il_stream::mov(ppc_reg dest,ppc_reg reg1,il_ft flagt)
 	{
 	}
-
+	//Simple math operations
 	void il_stream::add(ppc_reg dest,u32 imm1,il_ft flagt)
 	{
 	}
 	void il_stream::add(ppc_reg dest,ppc_reg reg1,il_ft flagt)
 	{
 	}
-	void il_stream::SetCC(ppc_reg dest,u32 cc,il_ft flagt)
+	void il_stream::sub(ppc_reg dest,u32 imm1,il_ft flagt)
+	{
+	}
+	void il_stream::sub(ppc_reg dest,ppc_reg reg1,il_ft flagt)
+	{
+	}
+	//bitwise operations
+	void il_stream::or(ppc_reg dest,u32 imm1,il_ft flagt)
+	{
+	}
+	void il_stream::or(ppc_reg dest,ppc_reg reg1,il_ft flagt)
+	{
+	}
+	void il_stream::xor(ppc_reg dest,u32 imm1,il_ft flagt)
+	{
+	}
+	void il_stream::xor(ppc_reg dest,ppc_reg reg1,il_ft flagt)
+	{
+	}
+	//conditional operations (condition code , or cr)
+	void il_stream::MovCC(ppc_reg dest,ppc_reg from,ConditionCode cc,il_ft flagt)
+	{
+	}
+	void il_stream::MovCC(ppc_reg dest,u32 from,ConditionCode cc,il_ft flagt)
+	{
+	}
+	void il_stream::SetCC(ppc_reg dest,ConditionCode cc,il_ft flagt)
+	{
+	}
+	void il_stream::JumpCC(ppc_reg jump_address,ConditionCode cc,il_ft flagt)
+	{
+	}
+	void il_stream::JumpCC(u32 jump_address,ConditionCode cc,il_ft flagt)
 	{
 	}
 };

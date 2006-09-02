@@ -111,33 +111,77 @@ struct gpr_reg
 	//MOVS
 	void operator=(const u32 constv)
     {
-		 //ilst->mov(regid,constv,flag_state);
-    }
-	void operator=(const s32 constv)
-    {
-		(*this)=(u32)constv;
+		ilst->mov(regid,constv,flag_state);
     }
 	void operator=(const gpr_reg& reg)
     {
-		//ilst->mov(regid,reg.regid,flag_state);	
+		ilst->mov(regid,reg.regid,flag_state);	
     }
+	//SUB
 	void operator=(const GPR_SUB_Expression& expr)
     {
-		//ilst->mov(regid,reg.regid,flag_state);	
+		//d=d-y -> d-=y
+		//d=x-y -> d=x,d-=y
+		if (expr.reg_x!=regid)
+		{
+			ilst->mov(regid,expr.reg_x,Default);
+		}
+		if (expr.is_reg_y)
+			ilst->sub(regid,expr.reg_y,flag_state);
+		else
+			ilst->sub(regid,expr.imm_y,flag_state);
     }
 
 	//ADD
 	void operator=(const GPR_ADD_Expression& expr)
     {
-		/*
-		if (expr.is_reg_y)
+		//d=d+y -> d+=y
+		//d=x+y -> d=x,d+=y
+		if (expr.reg_x!=regid)
 		{
-			ilst->add(regid,expr.reg_x,expr.reg_y,flag_state);
+			ilst->mov(regid,expr.reg_x,Default);
 		}
+		if (expr.is_reg_y)
+			ilst->add(regid,expr.reg_y,flag_state);
 		else
-			ilst->add(regid,expr.reg_x,expr.imm_y,flag_state);
-		*/
+			ilst->add(regid,expr.imm_y,flag_state);
     }
+	//OR
+	void operator=(const GPR_OR_Expression& expr)
+    {
+		//d=d|y -> d|=y
+		//d=x|y -> d=x,d|=y
+		if (expr.reg_x!=regid)
+		{
+			ilst->mov(regid,expr.reg_x,Default);
+		}
+		if (expr.is_reg_y)
+			ilst->or(regid,expr.reg_y,flag_state);
+		else
+			ilst->or(regid,expr.imm_y,flag_state);
+    }
+	//XOR
+	void operator=(const GPR_XOR_Expression& expr)
+    {
+		//d=d^y -> d^=y
+		//d=x^y -> d=x,d^=y
+		if (expr.reg_x!=regid)
+		{
+			ilst->mov(regid,expr.reg_x,Default);
+		}
+		if (expr.is_reg_y)
+			ilst->xor(regid,expr.reg_y,flag_state);
+		else
+			ilst->xor(regid,expr.imm_y,flag_state);
+    }
+
+	//operator aliases :)
+	//MOV
+	void operator=(const s32 constv)
+    {
+		(*this)=(u32)constv;
+    }
+	//ADD
 	GPR_ADD_Expression operator+(gpr_reg& reg_y)
     {
 		GPR_ADD_Expression rv;
@@ -160,16 +204,6 @@ struct gpr_reg
     }
 
 	//OR
-	void operator=(const GPR_OR_Expression& expr)
-    {
-		/*
-		if (expr.is_reg_y)
-		{
-			ilst->add(regid,expr.reg_x,expr.reg_y,flag_state);
-		}
-		else
-			ilst->add(regid,expr.reg_x,expr.imm_y,flag_state);*/
-    }
 	GPR_OR_Expression operator | (u32 imm_y)
     {
 		GPR_OR_Expression rv;
@@ -189,16 +223,6 @@ struct gpr_reg
 		return rv;
     }
 	//XOR
-	void operator=(const GPR_XOR_Expression& expr)
-    {
-		/*
-		if (expr.is_reg_y)
-		{
-			ilst->add(regid,expr.reg_x,expr.reg_y,flag_state);
-		}
-		else
-			ilst->add(regid,expr.reg_x,expr.imm_y,flag_state);*/
-    }
 	GPR_XOR_Expression operator ^ (u32 imm_y)
     {
 		GPR_XOR_Expression rv;
@@ -1082,8 +1106,8 @@ cpu_op(mfspr)
 
 		default:
 			//rd = spr[reg];
-			printf("%d spr",reg);
-			log("write");
+			printf("%d spr ",reg);
+			log("read");
 			break;
 	}
 	i_nimp("mfspr", op);
@@ -1161,7 +1185,7 @@ cpu_op(mtspr)
 			log ("SPR_DMAL write");
 			break;
 		default:
-			printf("%d spr",reg);
+			printf("%d spr ",reg);
 			log("write");
 			break;
 	}

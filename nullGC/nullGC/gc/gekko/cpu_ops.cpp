@@ -1015,15 +1015,15 @@ cpu_op(lbzx)
 //negx 0 1 1 1 1 1 D A 0 0 0 0 0 OE 0 0 1 1 0 1 0 0 0 Rc
 cpu_op(negx)
 {
-	//i_nimp("negx", op);
-	u32 ov = ra;
+	i_nimp("negx", op);
+	/*u32 ov = ra;
 	rd=-ra;
 	
 	if(ofOE) 
 		xer_SoOv( ov,rd );
 
 	if(ofRc) 
-		cr_cr0( rd );
+		cr_cr0( rd );*/
 }
 
 //lbzux 0 1 1 1 1 1 D A B 0 0 0 1 1 1 0 1 1 1 0
@@ -1457,7 +1457,8 @@ cpu_op(stwbrx)
 //stfsx 0 1 1 1 1 1 S A B 1 0 1 0 0 1 0 1 1 1 0
 cpu_op(stfsx)
 {
-	//i_nimp("stfsx", op);
+	i_nimp("stfsx", op);
+	/*
 	u32 S=ofS;
 	u32 A=ofA;
 	u32 B=ofB;
@@ -1466,6 +1467,7 @@ cpu_op(stfsx)
 
 	u32 ea=ra0+rs;
 	wmem32u(ea,*(u32 *)&data);
+	*/
 }
 
 //stfsux 0 1 1 1 1 1 S A B 1 0 1 0 1 1 0 1 1 1 0
