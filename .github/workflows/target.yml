@@ -38,9 +38,9 @@ jobs:
           submodules: true
       - uses: awalsh128/cache-apt-pkgs-action@v2
         with:
-          packages: ${{ inputs.packages }}
+          #ccache too , else ccache-action apt-installs it every run
+          packages: ccache ${{ inputs.packages }}
           version: 1
-          empty_packages_behavior: ignore
       - if: inputs.target == 'armhf'
         uses: actions/cache@v6
         id: armtc
