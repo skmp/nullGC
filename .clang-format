@@ -1,0 +1,56 @@
+# tuned by min-diff search against drk's 2006 sources (e391d92, nullGC/nullGC/*.cpp/*.h,
+# generated decoder tables excluded): 82.8% of original lines survive a reformat unchanged.
+# for new code only, do not mass-reformat existing files.
+# advisory only : it still re-spaces drk's tight `a=b` / `f(a,b)` / `x+y` style (~1 in 5 lines),
+# so don't run new code through it wholesale , match the surrounding code by hand.
+BasedOnStyle: Microsoft
+UseTab: ForIndentation
+IndentWidth: 4
+TabWidth: 4
+ContinuationIndentWidth: 0
+ColumnLimit: 0
+BreakBeforeBraces: Custom
+BraceWrapping:
+  AfterCaseLabel: false
+  AfterClass: true
+  AfterControlStatement: Always
+  AfterEnum: true
+  AfterExternBlock: true
+  AfterFunction: true
+  AfterNamespace: true
+  AfterStruct: true
+  AfterUnion: true
+  BeforeCatch: true
+  BeforeElse: true
+  BeforeLambdaBody: false
+  BeforeWhile: true
+  IndentBraces: false
+  SplitEmptyFunction: true
+  SplitEmptyRecord: true
+  SplitEmptyNamespace: true
+SpaceBeforeParens: ControlStatements
+SpaceAfterTemplateKeyword: false
+BitFieldColonSpacing: None
+DerivePointerAlignment: true
+AccessModifierOffset: -4
+EmptyLineBeforeAccessModifier: Never
+EmptyLineAfterAccessModifier: Leave
+AllowShortIfStatementsOnASingleLine: WithoutElse
+AllowShortLoopsOnASingleLine: false
+AllowShortEnumsOnASingleLine: false
+AlignAfterOpenBracket: Align
+AlignTrailingComments: false
+SpacesBeforeTrailingComments: 0
+ReflowComments: Never
+Cpp11BracedListStyle: false
+PackConstructorInitializers: CurrentLine
+BreakBinaryOperations: OnePerLine
+SkipMacroDefinitionBody: true
+MaxEmptyLinesToKeep: 3
+KeepEmptyLines:
+  AtEndOfFile: true
+  AtStartOfBlock: false
+  AtStartOfFile: true
+SortIncludes: Never
+LineEnding: DeriveLF
+InsertNewlineAtEOF: false
