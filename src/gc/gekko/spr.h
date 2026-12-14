@@ -1,7 +1,8 @@
 #pragma once
 #include "types.h"
+#include "gc/gc_context.h"
 
-extern u32 spr[1024];
+#define spr (gc_ctx()->spr)
 
 
 #define SPR_XER	1

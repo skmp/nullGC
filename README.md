@@ -54,7 +54,8 @@ nullGC has no descendants. None of its code is known to have gone back into the 
   - `src/gc/gekko/rec_v1/`: the start of a dynarec, with a block manager, basic blocks and an opcode analyser. It is x86-32 MSVC code and is not built (`NGC_DYNAREC`).
   - `src/il/`: an intermediate language for the dynarec, with a stub compiler. Not built either.
   - `src/gc/{ai,cp,di,exi,pe,pi,si,streamif,vi}/`: the hardware register blocks, mostly skeletons.
-  - `src/gc/mem/`: the memory map and virtual memory helpers.
+  - `src/gc/mem/`: guest memory (`gmem.h`), the effective address decode, the MMIO handler table and the write-gather pipe.
+  - `src/gc/gc_context.h`: the emulator context (CPU registers, MMIO register blocks), kept in the same allocation as guest RAM.
   - `src/gc/bootrom/`: a fake boot that sets up Dolphin OS low memory instead of running a boot ROM.
   - `src/platform/`: threads, locks, time and page allocation. POSIX, with a PSL1GHT stub.
   - `src/frontend/sdl/`: the SDL2 window. The core does not include SDL.
@@ -64,6 +65,7 @@ nullGC has no descendants. None of its code is known to have gone back into the 
   - the decoder: a table on the primary opcode, a second table on the extended opcode, then a strict mask + key match
 
   It also checks the description (no overlaps, every key decodes to itself) and fuzzes the decoder against a linear scan. `ovh.py --check` fails if the checked-in files are stale.
+- `tests/`: C++ unit tests, built into `ngc_unit` and run by ctest.
 - `hw-tests/`: small freestanding PowerPC test programs, built into DOLs, that leave a result block in RAM. The expected values come from running the same code under qemu's 750 model.
 - `cmake/toolchains/`: i686, big-endian ppc64, MiSTer (armhf) and PSL1GHT (untested) cross builds.
 
@@ -78,7 +80,7 @@ nullGC has no descendants. None of its code is known to have gone back into the 
 - This is an unfinished, early-stage emulator. Most hardware blocks are empty or minimal. The dynarec and IL were still being designed when work stopped, and the last commit reads "god , im sooo bored".
 - The program to run is given on the command line: `nullGC [--headless] [--max-cycles N] [--test] [--known-fail id,..] file.dol`. The interpreter is the default core. An opcode that is not implemented is logged and stops the CPU.
 - `--test` stops at a `b .`, prints the hw-tests result block and sets the exit code. The smoke tests still fail a few checks because of known CPU bugs, which ctest passes with `--known-fail`.
-- Guest RAM still uses the 2006 layout: aligned big-endian words are stored as host words, with byte and halfword accesses xor-ed on little-endian hosts.
+- Guest RAM sits below one base pointer. On little-endian hosts it is stored byte-reversed, so every big-endian access of any size or alignment is one native load or store, with no byte swaps. Big-endian hosts store it forward. Where the host allows, the whole 512 MB physical space is reserved and only the 24 MB of RAM and the emulator context are committed (`NGC_FASTMEM_WINDOW`).
 - There is no license file.
 
 ## Building

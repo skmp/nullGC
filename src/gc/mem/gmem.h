@@ -1,0 +1,124 @@
+#pragma once
+#include "types.h"
+
+//guest memory , one allocation , one base pointer
+//le hosts : guest physical space is stored byte reversed below mem_base , mem_base=ram_top-4
+//           an N byte be access at pa is one native access at mem_base-pa+(4-N) , no bswaps
+//           (u32 base-pa , u16 base-pa+2 , u8 base-pa+3 , u64 base-pa-4) , unaligned is fine too
+//be hosts : forward , mem_base is the start of ram , access at mem_base+pa
+//the emulator context (gc_context.h) is in the same allocation , above base on le , below on be
+//nothing outside gmem may compute host addresses of guest ram
+
+#define RAM_SIZE (24*1024*1024)
+#define RAM_MASK ((32*1024*1024)-1)
+
+//gc physical space , reserved as one window when the host can (fastmem)
+#define GMEM_WINDOW_SIZE (512*1024*1024)
+
+//bytes reserved for gc_context (gc/gc_context.h , gc_ctx())
+#define GC_CTX_SIZE 0x8000
+
+extern u8* mem_base;
+
+//host pointer to the lowest host byte of guest [pa,pa+n) , pa+n<=RAM_SIZE
+#if HOST_BIG_ENDIAN
+static INLINE u8* gptr(u32 pa,u32 n) { return mem_base+pa; }
+#else
+static INLINE u8* gptr(u32 pa,u32 n) { return mem_base+4-n-pa; }
+#endif
+
+//single accesses , memcpy so its alias/alignment safe (one ldr/str on armv7 , mov on x86)
+static INLINE u8 g_r8(u32 pa) { return *gptr(pa,1); }
+static INLINE u16 g_r16(u32 pa) { u16 v; memcpy(&v,gptr(pa,2),2); return v; }
+static INLINE u32 g_r32(u32 pa) { u32 v; memcpy(&v,gptr(pa,4),4); return v; }
+#if defined(__LP64__) || defined(_WIN64)
+static INLINE u64 g_r64(u32 pa) { u64 v; memcpy(&v,gptr(pa,8),8); return v; }
+#else
+//32 bit hosts , two words straight into the result regs (a u64 memcpy goes through the stack)
+static INLINE u64 g_r64(u32 pa)
+{
+	u32 w0,w1; u8* p=gptr(pa,8);
+	memcpy(&w0,p,4); memcpy(&w1,p+4,4);
+#if HOST_BIG_ENDIAN
+	return ((u64)w0<<32)|w1;
+#else
+	return ((u64)w1<<32)|w0;
+#endif
+}
+#endif
+
+static INLINE void g_w8(u32 pa,u8 v) { *gptr(pa,1)=v; }
+static INLINE void g_w16(u32 pa,u16 v) { memcpy(gptr(pa,2),&v,2); }
+static INLINE void g_w32(u32 pa,u32 v) { memcpy(gptr(pa,4),&v,4); }
+#if defined(__LP64__) || defined(_WIN64)
+static INLINE void g_w64(u32 pa,u64 v) { memcpy(gptr(pa,8),&v,8); }
+#else
+static INLINE void g_w64(u32 pa,u64 v)
+{
+	u32 hi=(u32)(v>>32),lo=(u32)v; u8* p=gptr(pa,8);
+#if HOST_BIG_ENDIAN
+	memcpy(p,&hi,4); memcpy(p+4,&lo,4);
+#else
+	memcpy(p,&lo,4); memcpy(p+4,&hi,4);
+#endif
+}
+#endif
+
+//bulk , src/dst are in guest byte order
+void g_copy_in(u32 pa,const void* src,u32 len);
+void g_copy_out(void* dst,u32 pa,u32 len);
+static INLINE void g_fill(u32 pa,u8 v,u32 len) { memset(gptr(pa,len),v,len); }
+
+//byte stream reader (gx fifo , xfb , ..) , walks a descending host pointer on le hosts
+struct g_stream
+{
+	u8* p;
+#if HOST_BIG_ENDIAN
+	void init(u32 pa) { p=mem_base+pa; }
+	u8* next(u32 n) { u8* rv=p; p+=n; return rv; }
+#else
+	void init(u32 pa) { p=mem_base+4-pa; }
+	u8* next(u32 n) { p-=n; return p; }
+#endif
+	u8 r8() { return *next(1); }
+	u16 r16() { u16 v; memcpy(&v,next(2),2); return v; }
+	u32 r32() { u32 v; memcpy(&v,next(4),4); return v; }
+	u64 r64() { u64 v; memcpy(&v,next(8),8); return v; }
+	void skip(u32 n) { next(n); }
+};
+
+//effective -> physical , 0x0 (physical , msr.dr=0) , 0x8 (cached) , 0xC (uncached) segments
+//0xE0000000+ (L2 , ipl) never aliases ram , ~0 if all n bytes aren't in ram
+static INLINE u32 mem_ram_pa(u32 ea,u32 n)
+{
+	u32 pa=ea&0x1FFFFFFF;
+	if (((0x51>>(ea>>29))&1) && pa<=RAM_SIZE-n)
+		return pa;
+	return 0xFFFFFFFF;
+}
+
+//slow path , everything that isn't ram (mmio , gather pipe , unmapped) , takes any ea
+//one entry per size/direction , dynarec thunks call these
+u8 mem_slow_r8(u32 ea);
+u16 mem_slow_r16(u32 ea);
+u32 mem_slow_r32(u32 ea);
+u64 mem_slow_r64(u32 ea);
+void mem_slow_w8(u32 ea,u8 v);
+void mem_slow_w16(u32 ea,u16 v);
+void mem_slow_w32(u32 ea,u32 v);
+void mem_slow_w64(u32 ea,u64 v);
+
+//interpreter fetch
+static INLINE u32 g_fetch32(u32 ea)
+{
+	u32 pa=mem_ram_pa(ea,4);
+	if (pa!=0xFFFFFFFF)
+		return g_r32(pa);
+	return mem_slow_r32(ea);
+}
+
+//alloc/free the window (or ram+context) , sets mem_base
+bool gmem_init();
+void gmem_term();
+//true if the 512mb window got reserved (else just ram + context)
+bool gmem_has_window();

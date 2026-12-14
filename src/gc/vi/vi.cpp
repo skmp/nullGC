@@ -2,8 +2,6 @@
 #include "gc/cpu_if.h"
 #include "fb_mailbox.h"
 
-extern VArray ram;
-
 u32 vi_cycles=0;
 void UpdateVI(u32 cycles)
 {
@@ -15,7 +13,7 @@ void UpdateVI(u32 cycles)
 		if (VI_DPV==511)
 		{
 			VI_DPV=0;
-			DrawFB((u32*)&ram.data[0x00500000]);
+			DrawFB(0x00500000);
 		}
 	}
 }

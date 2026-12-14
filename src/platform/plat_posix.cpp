@@ -165,4 +165,23 @@ bool plat_page_protect(void* ptr,size_t size,bool writable)
 	size+=(unat)ptr-start;
 	return mprotect((void*)start,size,writable?(PROT_READ|PROT_WRITE):PROT_READ)==0;
 }
+//address space
+void* plat_vmem_reserve(size_t size)
+{
+	void* rv=mmap(0,size,PROT_NONE,MAP_PRIVATE|MAP_ANONYMOUS|MAP_NORESERVE,-1,0);
+	return rv==MAP_FAILED?0:rv;
+}
+bool plat_vmem_commit(void* ptr,size_t size)
+{
+	return mprotect(ptr,size,PROT_READ|PROT_WRITE)==0;
+}
+bool plat_vmem_protect(void* ptr,size_t size,plat_prot prot)
+{
+	int p=prot==PLAT_PROT_RW?(PROT_READ|PROT_WRITE):prot==PLAT_PROT_RO?PROT_READ:PROT_NONE;
+	return mprotect(ptr,size,p)==0;
+}
+void plat_vmem_release(void* ptr,size_t size)
+{
+	munmap(ptr,size);
+}
 #endif

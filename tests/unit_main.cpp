@@ -1,0 +1,52 @@
+//ngc_unit runner , ngc_unit [name..] runs all or the named tests
+#include "unit.h"
+#include "gc/gc.h"
+
+static unit_test* unit_list;
+unit_test::unit_test(const char* n,unit_test_fn* f)
+{
+	name=n;
+	fn=f;
+	next=unit_list;
+	unit_list=this;
+}
+
+static bool wanted(const char* name,int argc,char** argv)
+{
+	if (argc<2)
+		return true;
+	for (int i=1;i<argc;i++)
+		if (strcmp(argv[i],name)==0)
+			return true;
+	return false;
+}
+
+int main(int argc,char** argv)
+{
+	//fails stay visible if a later check crashes
+	setvbuf(stdout,0,_IONBF,0);
+
+	gc_set_cpu_core(GC_CPU_INTERPRETER);
+	if (!gc_init())
+	{
+		printf("ngc_unit: gc_init failed\n");
+		return 1;
+	}
+	gc_reset(0x80003100);
+
+	int fails=0,ran=0;
+	for (unit_test* t=unit_list;t;t=t->next)
+	{
+		if (!wanted(t->name,argc,argv))
+			continue;
+		printf("== %s\n",t->name);
+		int f=t->fn();
+		printf("== %s : %s\n",t->name,f?"FAIL":"ok");
+		fails+=f?1:0;
+		ran++;
+	}
+	gc_term();
+
+	printf("ngc_unit: %d tests , %d failed\n",ran,fails);
+	return (fails || ran==0)?1:0;
+}

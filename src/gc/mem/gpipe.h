@@ -1,0 +1,41 @@
+#pragma once
+#include "types.h"
+#include "gc/gc_context.h"
+
+//cpu write gather pipe , stores to 0xCC008000 (any size) append here
+//every full 32 bytes go to ram at the pi fifo wptr (pi 0x0C base , 0x10 end , 0x14 wptr)
+//the buffer is laid out like ram (reversed on le) , so a burst is one memcpy
+//fill/buf are at fixed [mem_base+CTX_OFS(gp_*)] , a jit can inline gp_append
+
+#define GP_ADDR 0x0C008000
+
+//0xCC008xxx or physical 0x0C008xxx
+static INLINE bool gp_hit(u32 ea) { return (ea&0x0FFFF000)==GP_ADDR && ((ea>>28)==0xC || (ea>>28)==0); }
+
+//pi_regs offsets
+#define GP_PI_BASE 0x0C
+#define GP_PI_END 0x10
+#define GP_PI_WPTR 0x14
+
+//flushes all full bursts
+void gp_burst();
+void gp_reset();
+
+//host pointer to buffer bytes [f,f+n)
+#if HOST_BIG_ENDIAN
+static INLINE u8* gp_ptr(gc_context* c,u32 f,u32 n) { return c->gp_buf+f; }
+#else
+static INLINE u8* gp_ptr(gc_context* c,u32 f,u32 n) { return c->gp_buf+GP_BUF_SIZE-n-f; }
+#endif
+
+template<typename T>
+static INLINE void gp_append(T v)
+{
+	gc_context* c=gc_ctx();
+	u32 f=c->gp_fill;
+	memcpy(gp_ptr(c,f,sizeof(T)),&v,sizeof(T));
+	f+=sizeof(T);
+	c->gp_fill=f;
+	if (f>=GP_BURST)
+		gp_burst();
+}

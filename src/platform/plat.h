@@ -44,3 +44,11 @@ size_t plat_page_size();
 void* plat_page_alloc(size_t size);
 void plat_page_free(void* ptr,size_t size);
 bool plat_page_protect(void* ptr,size_t size,bool writable);
+
+//address space , reserve is PROT_NONE , commit makes it read/write and zeroed
+//hosts w/o it return 0 from reserve (no fastmem window , see gmem.cpp)
+enum plat_prot { PLAT_PROT_NONE , PLAT_PROT_RO , PLAT_PROT_RW };
+void* plat_vmem_reserve(size_t size);
+bool plat_vmem_commit(void* ptr,size_t size);
+bool plat_vmem_protect(void* ptr,size_t size,plat_prot prot);
+void plat_vmem_release(void* ptr,size_t size);

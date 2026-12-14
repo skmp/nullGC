@@ -1,19 +1,8 @@
 #include "regs.h"
 
-u32 gpr[32];
-floatreg fpr[32];
-
-u32 cnt;
-
-msr_type msr;
-u32 fpscr;
-u32 pc;
-
 //status bits are made onto bytes so that  setcc opcodes can be used on em :)
 //their lower bit must be 1 or 0 , upper bits should allways be 0.
 //i keep 8 dwords for its nibbles for speed
-cr_struct cr[8];
-
 void set_cr(u32 nv)
 {
 	for (u32 i=0;i<32;i++)
@@ -34,7 +23,6 @@ u32 get_cr()
 }
 
 //keep btyes
-xer_struct xer;
 void set_xer(u32 nv)
 {
 	xer.so			= (u8)((nv>>31) & 1);
@@ -47,40 +35,6 @@ u32 get_xer()
 {
 	return (xer.so<<31) | (xer.ov<<30)| (xer.ca<<29) | (xer.byte_count);
 }
-
-
-#define cr_bits(xx) &cr[xx].bit0,\
-					&cr[xx].bit1,\
-	                &cr[xx].bit2,\
-	                &cr[xx].bit3
-u8* cr_rev_index[32]=
-{
-	//bit 0-3
-	cr_bits(0),
-	
-	//bit 4-7
-	cr_bits(1),
-
-	//bit 8-11
-	cr_bits(2),
-
-	//bit 12-15
-	cr_bits(3),
-
-	//bit 16-19
-	cr_bits(4),
-
-	//bit 20-23
-	cr_bits(5),
-
-	//bit 24-27
-	cr_bits(6),
-
-	//bit 28-31
-	cr_bits(7)
-};
-#undef cr_bits
-
 
 u32 get_cpu_mode_tag()
 {

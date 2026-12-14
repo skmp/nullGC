@@ -1,7 +1,9 @@
 #pragma once
 #include "types.h"
+#include "gc/gc_context.h"
 
-extern u8 vi_regs[0x1000];
+//in gc_context
+#define vi_regs (gc_ctx()->vi_regs)
 
 #define VI_VTR_addr				0xCC002000
 #define VI_DCR_addr				0xCC002002

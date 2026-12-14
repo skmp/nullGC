@@ -27,6 +27,11 @@ endif()
 option(NGC_DYNAREC "build rec_v1 + il (x86-32 msvc only, does not build yet)" OFF)
 option(NGC_FRONTEND_SDL "SDL2 frontend (nullGC)" ${NGC_SDL_DEFAULT})
 option(NGC_HW_TESTS "build hw-tests/ DOLs, needs a ppc cross gcc" ${NGC_HW_TESTS_DEFAULT})
+set(NGC_FASTMEM_DEFAULT ON)
+if(PSL1GHT OR EMSCRIPTEN)
+	set(NGC_FASTMEM_DEFAULT OFF)
+endif()
+option(NGC_FASTMEM_WINDOW "reserve the 512MB guest physical window (needs mmap PROT_NONE)" ${NGC_FASTMEM_DEFAULT})
 
 add_compile_options(-Wall -fno-strict-aliasing)
 
@@ -48,6 +53,9 @@ target_include_directories(ngc_core PUBLIC src)
 target_link_libraries(ngc_core PUBLIC Threads::Threads)
 if(NGC_DYNAREC)
 	target_compile_definitions(ngc_core PUBLIC NGC_DYNAREC=1)
+endif()
+if(NGC_FASTMEM_WINDOW)
+	target_compile_definitions(ngc_core PUBLIC NGC_FASTMEM_WINDOW=1)
 endif()
 
 add_executable(nullGC_headless src/nullGC.cpp)
@@ -72,6 +80,11 @@ enable_testing()
 
 if(Python3_Interpreter_FOUND)
 	add_test(NAME ovh_check COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/ovh/ovh.py --check)
+endif()
+
+#unit tests , tests/*.cpp -> ngc_unit
+if(NOT CMAKE_CROSSCOMPILING OR CMAKE_CROSSCOMPILING_EMULATOR)
+	add_subdirectory(tests)
 endif()
 
 #decoder fuzz vs linear scan, built w/ the target compiler

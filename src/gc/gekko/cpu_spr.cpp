@@ -1,7 +1,5 @@
 #include "spr.h"
 
-u32 spr[1024];
-
 void spr_reset()
 {
 	memset(spr,0,sizeof(spr));

@@ -70,6 +70,10 @@
 #define wmem8u(rbase,data)			    WriteMem8(rbase,data)
 #define wmem8ubi(rbase,s_offset,data) WriteMem8((rbase)+(s_offset),data)
 
+//64 bit , lfd/stfd/psq later
+#define rmem64u(to,rbase) to=ReadMem64((rbase))
+#define wmem64u(rbase,data)			    WriteMem64(rbase,data)
+
 #define sx(X,n)					((s32)((X) << (32 - (n))) >> (32 - (n)))
 #define sx8(x)					((u32)(s32)(s8)(u8) x)
 #define sx16(x)					((u32)(s32)(s16)(u16) x)
