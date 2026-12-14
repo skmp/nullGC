@@ -1,5 +1,5 @@
-//integer arith/logical/compare, only ops the interpreter has today
-//known phase 2 cpu bugs are marked "bug:", those checks fail on nullGC for now
+//integer arith/logical/compare
+//"was:" marks checks that caught interpreter bugs fixed in phase 2
 #include "test.h"
 
 	TEST_BEGIN
@@ -163,7 +163,7 @@
 	LI32 r12, 0x80000000
 	li r13, 2
 	mulhw r14, r12, r13
-	CHECK 57, r14, 0xFFFFFFFF		//bug: mulhw zero extends
+	CHECK 57, r14, 0xFFFFFFFF		//was: mulhw zero extends
 	LI32 r12, 0x10000
 	mulhw r14, r12, r12
 	CHECK 58, r14, 1
@@ -185,11 +185,11 @@
 	li r12, -1
 	li r14, 0x55
 	addic r14, r12, 1
-	CHECK 62, r14, 0			//bug: addic writes ra
+	CHECK 62, r14, 0			//was: addic writes ra
 	CHECK_CA 63, 1
 	li r12, 10
 	addic r14, r12, 1
-	CHECK 64, r14, 11			//bug: addic writes ra
+	CHECK 64, r14, 11			//was: addic writes ra
 	CHECK_CA 65, 0
 	li r12, 1
 	addic. r14, r12, -1
@@ -208,7 +208,7 @@
 	li r12, 0
 	subfic r14, r12, -1
 	CHECK 73, r14, 0xFFFFFFFF
-	CHECK_CA 74, 1			//bug: subfic simm -1 loses ca
+	CHECK_CA 74, 1			//was: subfic simm -1 loses ca
 	//64 bit add 0x00000001_FFFFFFFF + 0x00000000_00000001 via addic/addze
 	CLR_XER
 	li r12, -1

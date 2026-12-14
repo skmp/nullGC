@@ -1,6 +1,5 @@
-//integer ops the interpreter does not have yet (phase 2), nullGC stops at the first missing one
-//nimp: and andc andi. andis. xori nor nand eqv orc cntlzw slw srw sraw rlwimi rlwnm neg cmpl
-//      addc adde addme subfc subfze mulhwu divwu mfcr mtcrf mcrxr bcctr
+//integer ops added in phase 2 : and andc andi. andis. xori nor nand eqv orc cntlzw slw srw sraw rlwimi rlwnm neg cmpl
+//addc adde addme subfc subfze mulhwu divwu mfcr mtcrf mcrxr bcctr
 #include "test.h"
 
 	TEST_BEGIN
