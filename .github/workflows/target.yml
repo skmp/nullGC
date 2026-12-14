@@ -100,7 +100,7 @@ jobs:
         with:
           name: build-${{ inputs.target }}
       - run: tar -xf build-${{ inputs.target }}.tar
-      - run: ctest --test-dir build -L smoke -j$(nproc) --output-on-failure
+      - run: ctest --test-dir build -L smoke -j$(nproc) --output-on-failure --no-tests=error
 
   test:
     needs: build
@@ -129,4 +129,4 @@ jobs:
           name: build-${{ inputs.target }}
       - run: tar -xf build-${{ inputs.target }}.tar
       #format_check + ovh_check (lint) run in the format job
-      - run: ctest --test-dir build -LE lint -j$(nproc) --output-on-failure
+      - run: ctest --test-dir build -LE lint -j$(nproc) --output-on-failure --no-tests=error

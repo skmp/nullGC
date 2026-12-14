@@ -108,7 +108,7 @@ jobs:
         run: |
           cmake -S hw-tests -B build-hw
           cmake --build build-hw
-          ctest --test-dir build-hw -j$(nproc) --output-on-failure
+          ctest --test-dir build-hw -j$(nproc) --output-on-failure --no-tests=error
 
   #the one check to require , skipped jobs count as passed
   ci-ok:
