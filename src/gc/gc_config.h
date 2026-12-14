@@ -21,6 +21,7 @@ struct gc_config
 	bool rtc_set;//--rtc SECONDS : rtc value (seconds since 2000-01-01) at reset instead of host time
 	u32 rtc;
 	const char* sram_file;//--sram file : sram load/save
+	bool ipl_font_off;//--ipl-font-off : the ipl rom fonts read 0 like the rest of the rom
 
 	//di
 	const char* disc_file;//--disc image : gcm image

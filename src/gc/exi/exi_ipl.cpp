@@ -8,7 +8,9 @@
 //ch0 dev1 , the ipl chip : mask rom , rtc , sram , uart
 //after select the cpu shifts in a 32 bit command : bit 31 write , bits 6-30 the byte address ,
 //then data bytes follow , the address counting up
-//  0x000000-0x1FFFFF  rom (2 mb , font + ipl) : reads 0 , nullGC carries no rom
+//  0x000000-0x1FFFFF  rom (2 mb , ipl + fonts) : nullGC carries no rom , reads 0 except the fonts :
+//    0x1AFF00 sjis font , 0x1FCF00 ansi font , yay0 , our own (tools/iplfont , rendered from open fonts) ,
+//    --ipl-font-off leaves them 0 too
 //  0x800000-0x800003  rtc , seconds since 2000-01-01 (local time) , big endian
 //  0x800004-0x800043  sram , 64 bytes
 //  0x800400-0x8007FF  uart , written bytes are console text , reads 0 (an empty queue)
@@ -18,6 +20,8 @@
 #define ipl (exi.ipl)
 
 #define IPL_ROM_END 0x200000
+#define IPL_FONT_SJIS 0x1AFF00
+#define IPL_FONT_ANSI 0x1FCF00
 #define IPL_RTC 0x800000
 #define IPL_SRAM 0x800004
 #define IPL_SRAM_END (IPL_SRAM + 64)
@@ -88,6 +92,16 @@ static void sram_save()
 
 static u8 rd(u32 a)
 {
+	if (a < IPL_ROM_END)
+	{
+		if (gc_cfg.ipl_font_off)
+			return 0;
+		if (a - IPL_FONT_SJIS < iplfont_sjis_size)
+			return iplfont_sjis[a - IPL_FONT_SJIS];
+		if (a - IPL_FONT_ANSI < iplfont_ansi_size)
+			return iplfont_ansi[a - IPL_FONT_ANSI];
+		return 0;
+	}
 	if (a >= IPL_RTC && a < IPL_SRAM)
 		return (u8)(exi_rtc_now() >> ((IPL_SRAM - 1 - a) * 8));
 	if (a >= IPL_SRAM && a < IPL_SRAM_END)

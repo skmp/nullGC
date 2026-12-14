@@ -61,6 +61,19 @@ file(GLOB_RECURSE NGC_CORE_SRC CONFIGURE_DEPENDS
 list(FILTER NGC_CORE_SRC EXCLUDE REGEX "/gc/gekko/rec_v1/")
 list(APPEND NGC_CORE_SRC src/stdclass.cpp src/stdclass.h src/types.h src/basic_types.h)
 
+#ipl rom fonts (tools/iplfont) , the committed yay0 blobs as c arrays , under the fonts' licenses (NOTICE)
+set(f_note_ansi "DejaVu Sans 2.37 , (c) 2003 Bitstream , Inc. , Bitstream Vera license (tools/iplfont/LICENSE.DejaVu)")
+set(f_note_sjis "Noto Sans JP 2.004 , (c) 2014-2021 Adobe , SIL OFL 1.1 (tools/iplfont/LICENSE.NotoSansJP) , + 1 DejaVu Sans glyph (U+2252 , LICENSE.DejaVu)")
+foreach(f ansi sjis)
+	set(f_bin ${CMAKE_SOURCE_DIR}/src/gc/exi/iplfont_${f}.bin)
+	set(f_cpp ${CMAKE_BINARY_DIR}/gen/iplfont_${f}.cpp)
+	add_custom_command(OUTPUT ${f_cpp}
+		COMMAND ${CMAKE_COMMAND} -DIN=${f_bin} -DOUT=${f_cpp} -DNAME=iplfont_${f} "-DNOTE=font data , not MIT (see NOTICE) : ${f_note_${f}}" -P ${CMAKE_SOURCE_DIR}/cmake/bin2c.cmake
+		DEPENDS ${f_bin} ${CMAKE_SOURCE_DIR}/cmake/bin2c.cmake
+		COMMENT "iplfont_${f}.cpp" VERBATIM)
+	list(APPEND NGC_CORE_SRC ${f_cpp})
+endforeach()
+
 if(NGC_DYNAREC)
 	message(WARNING "NGC_DYNAREC: rec_v1/il are still x86-32 msvc code and will not build")
 	file(GLOB NGC_REC_SRC src/gc/gekko/rec_v1/*.cpp src/il/*.cpp)
@@ -109,6 +122,9 @@ if(Python3_Interpreter_FOUND)
 		add_test(NAME ${n} COMMAND ${Python3_EXECUTABLE} ${r} --check)
 		set_tests_properties(${n} PROPERTIES LABELS "full;lint")
 	endforeach()
+	#ipl fonts : yay0 , the committed blobs (+ fresh renders w/ the pinned pillow and fonts , skipped otherwise)
+	add_test(NAME iplfont_test COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tools/iplfont/test_iplfont.py)
+	set_tests_properties(iplfont_test PROPERTIES LABELS "full;lint")
 endif()
 
 #clang-format check , only w/ the pinned 23.1.5
