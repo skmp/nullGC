@@ -22,7 +22,7 @@ set(T_DIR ${CMAKE_CURRENT_SOURCE_DIR})
 set(T_OUT ${CMAKE_CURRENT_BINARY_DIR})
 
 #smoke: only ops the interpreter has, ext: needs phase 2 ops
-set(T_SMOKE smoke_alu smoke_branch smoke_ldst)
+set(T_SMOKE smoke_alu smoke_branch smoke_ldst smoke_unaligned)
 set(T_EXT ext_int ext_ldst)
 
 set(T_CFLAGS -mcpu=750 -mbig-endian -ffreestanding -nostdlib -fno-pic -fno-builtin -fno-stack-protector
