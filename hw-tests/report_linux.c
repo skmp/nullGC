@@ -41,7 +41,8 @@ static void put_u(unsigned int v)
 	{
 		b[--i] = '0' + v % 10;
 		v /= 10;
-	} while (v);
+	}
+	while (v);
 	put_s(b + i);
 }
 
@@ -70,5 +71,6 @@ void t_report(void)
 		put_s("\n");
 	}
 	sys3(1, (r->magic == T_MAGIC && r->failed == 0) ? 0 : 1, 0, 0);
-	for (;;);
+	for (;;)
+		;
 }

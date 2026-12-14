@@ -9,7 +9,7 @@ union il_op_flags
 
 		u32 rdest:1;
 		u32 reg1:1;
-		
+
 		//imm values of regs
 		u32 imm_rdest:1;
 		u32 imm_reg1:1;
@@ -66,8 +66,6 @@ enum il_ft
 
 enum ppc_reg
 {
-	
-	
 	reg_msr,
 
 	//temp regs.
@@ -89,7 +87,7 @@ enum ConditionCode
 struct il_stream : private vector<il_op>
 {
 	bool unpack(u32* packed_stream);
-	void pack(u32** packed_stream,u32* size);
+	void pack(u32** packed_stream, u32* size);
 	void Emit(il_op* op);
 	u32 op_count();
 	il_op& operator[](size_type _Pos)
@@ -101,52 +99,50 @@ struct il_stream : private vector<il_op>
 	void il_stream::call(il_callFP* function)
 	{
 	}
-	void il_stream::mov(ppc_reg dest,u32 imm1,il_ft flagt)
+	void il_stream::mov(ppc_reg dest, u32 imm1, il_ft flagt)
 	{
 	}
-	void il_stream::mov(ppc_reg dest,ppc_reg reg1,il_ft flagt)
+	void il_stream::mov(ppc_reg dest, ppc_reg reg1, il_ft flagt)
 	{
 	}
 	//Simple math operations
-	void il_stream::add(ppc_reg dest,u32 imm1,il_ft flagt)
+	void il_stream::add(ppc_reg dest, u32 imm1, il_ft flagt)
 	{
 	}
-	void il_stream::add(ppc_reg dest,ppc_reg reg1,il_ft flagt)
+	void il_stream::add(ppc_reg dest, ppc_reg reg1, il_ft flagt)
 	{
 	}
-	void il_stream::sub(ppc_reg dest,u32 imm1,il_ft flagt)
+	void il_stream::sub(ppc_reg dest, u32 imm1, il_ft flagt)
 	{
 	}
-	void il_stream::sub(ppc_reg dest,ppc_reg reg1,il_ft flagt)
+	void il_stream::sub(ppc_reg dest, ppc_reg reg1, il_ft flagt)
 	{
 	}
 	//bitwise operations
-	void il_stream::or(ppc_reg dest,u32 imm1,il_ft flagt)
+	void il_stream:: or (ppc_reg dest, u32 imm1, il_ft flagt)
 	{
 	}
-	void il_stream::or(ppc_reg dest,ppc_reg reg1,il_ft flagt)
+	void il_stream:: or (ppc_reg dest, ppc_reg reg1, il_ft flagt)
 	{
 	}
-	void il_stream::xor(ppc_reg dest,u32 imm1,il_ft flagt)
-	{
-	}
-	void il_stream::xor(ppc_reg dest,ppc_reg reg1,il_ft flagt)
-	{
+	void il_stream:: xor (ppc_reg dest, u32 imm1, il_ft flagt) {
+	} void il_stream:: xor
+	(ppc_reg dest, ppc_reg reg1, il_ft flagt) {
 	}
 	//conditional operations (condition code , or cr)
-	void il_stream::MovCC(ppc_reg dest,ppc_reg from,ConditionCode cc,il_ft flagt)
+	void il_stream::MovCC(ppc_reg dest, ppc_reg from, ConditionCode cc, il_ft flagt)
 	{
 	}
-	void il_stream::MovCC(ppc_reg dest,u32 from,ConditionCode cc,il_ft flagt)
+	void il_stream::MovCC(ppc_reg dest, u32 from, ConditionCode cc, il_ft flagt)
 	{
 	}
-	void il_stream::SetCC(ppc_reg dest,ConditionCode cc,il_ft flagt)
+	void il_stream::SetCC(ppc_reg dest, ConditionCode cc, il_ft flagt)
 	{
 	}
-	void il_stream::JumpCC(ppc_reg jump_address,ConditionCode cc,il_ft flagt)
+	void il_stream::JumpCC(ppc_reg jump_address, ConditionCode cc, il_ft flagt)
 	{
 	}
-	void il_stream::JumpCC(u32 jump_address,ConditionCode cc,il_ft flagt)
+	void il_stream::JumpCC(u32 jump_address, ConditionCode cc, il_ft flagt)
 	{
 	}
 };

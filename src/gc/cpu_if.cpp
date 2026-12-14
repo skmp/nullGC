@@ -1,6 +1,6 @@
-//Cpu interface 
+//Cpu interface
 //not much about it :p
-#include "cpu_if.h" 
+#include "cpu_if.h"
 #include "gekko/gekko_int.h"
 #ifdef NGC_DYNAREC
 #include "gekko/rec_v1/driver.h"

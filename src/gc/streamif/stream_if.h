@@ -1,4 +1,4 @@
-#pragma once 
+#pragma once
 #include "types.h"
 
 bool stream_if_init();

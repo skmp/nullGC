@@ -36,19 +36,19 @@
 #include "il/il_compiler.h"
 
 #define CPU_TIMESLICE	(BLOCKLIST_MAX_CYCLES)
-bool b_rec_cpu_run=true;
+bool b_rec_cpu_run = true;
 
-CompiledBlockInfo*  fastcall CompileBasicBlock(u32 pc)
+CompiledBlockInfo* fastcall CompileBasicBlock(u32 pc)
 {
 	CompiledBlockInfo* cblock;
-	BasicBlock* block=new BasicBlock();
-	
+	BasicBlock* block = new BasicBlock();
+
 	//scan code
-	ppc_ScanCode_BB(pc,block);
-	
+	ppc_ScanCode_BB(pc, block);
+
 	//Fill block lock type info
 	FillLockInfo_BB(block);
-	
+
 	//analyse code [generate il/block type]
 	ppc_AnalyseCode_BB(block);
 
@@ -56,9 +56,9 @@ CompiledBlockInfo*  fastcall CompileBasicBlock(u32 pc)
 	ilc_Compile_BB(block);
 
 	//register to block manager
-	RegisterBlock(cblock=&block->cBB->cbi);
+	RegisterBlock(cblock = &block->cBB->cbi);
 	delete block;
-	
+
 
 	//return pointer
 	return cblock;
@@ -66,8 +66,8 @@ CompiledBlockInfo*  fastcall CompileBasicBlock(u32 pc)
 
 INLINE CompiledBlockInfo* fastcall FindOrRecompileCode(u32 pc)
 {
-	CompiledBlockInfo* cblock=FindBlock(pc);
-	
+	CompiledBlockInfo* cblock = FindBlock(pc);
+
 	if (cblock)
 		return cblock;
 	else
@@ -320,16 +320,16 @@ void rec_cpu_thread_term()
 //returns true if interrupted (ie , old pc != new pc)
 bool fastcall UpdateSystem(u32 cycles);
 
-#pragma warning( disable : 4731) //-> dont warn about ebp edit :)
+#pragma warning(disable:4731)//-> dont warn about ebp edit :)
 void rec_cpu_thread_run()
 {
 	ngc_log("cpu thread run");
-	b_rec_cpu_run=true;
-	do 
+	b_rec_cpu_run = true;
+	do
 	{
 		CompiledBlockInfo* block = FindOrRecompileCode(pc);
 
-		BasicBlockEP* fp=block->Code;
+		BasicBlockEP* fp = block->Code;
 
 		//we can freely use esi,edi,ebx,ebp on dynarec code :)
 		__asm
@@ -342,7 +342,7 @@ void rec_cpu_thread_run()
 
 		fp();
 
-		__asm 
+		__asm
 		{
 			pop ebp
 			pop ebx
@@ -350,12 +350,11 @@ void rec_cpu_thread_run()
 			pop esi;
 		}
 	}
-	while(b_rec_cpu_run);
+	while (b_rec_cpu_run);
 }
-#pragma warning( default : 4731)
+#pragma warning(default:4731)
 
-cpu_if cpu_dynarec=
-{
+cpu_if cpu_dynarec = {
 	rec_cpu_thread_init,
 	rec_cpu_thread_term,
 	rec_cpu_thread_run,

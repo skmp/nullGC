@@ -11,7 +11,7 @@ void gc_start();
 //pause emulation thread
 void gc_pause();
 //unpause emulation thread
-void gc_unpause() ;
+void gc_unpause();
 //wait emulation thread to end
 void gc_waitend();
 //ask the emulation thread to stop , any thread
@@ -21,7 +21,7 @@ bool gc_running();
 //reset only the cpu , to start at the dol entry point
 void gc_reset_cpu(u32 reset_vector);
 //headless tests : stop on 'b .' and/or after max_cycles (0 = no limit) , interpreter only
-void gc_set_test_mode(bool stop_on_self_branch,u64 max_cycles);
+void gc_set_test_mode(bool stop_on_self_branch, u64 max_cycles);
 
 
 //set cpu core :)

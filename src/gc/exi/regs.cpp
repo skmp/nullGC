@@ -3,13 +3,13 @@
 template<u32 sz>
 u32 EXI_Read(u32 addr)
 {
-	printf("Unkown EXI Read from 0x%X [%d]\n",addr,sz);
+	printf("Unkown EXI Read from 0x%X [%d]\n", addr, sz);
 	return 0;
 }
 template<u32 sz>
-void EXI_Write(u32 addr,u32 data)
+void EXI_Write(u32 addr, u32 data)
 {
-	printf("Unkown EXI Write to 0x%X=0x%X [%d]\n",addr,data,sz);
+	printf("Unkown EXI Write to 0x%X=0x%X [%d]\n", addr, data, sz);
 }
 
 #include "mem_funct_template_fix.h"

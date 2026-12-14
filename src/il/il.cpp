@@ -3,15 +3,15 @@
 //il_op
 size_t il_op::pack_to(u32* stream)
 {
-	*stream++=opcode;
-	*stream++=flags.full;
+	*stream++ = opcode;
+	*stream++ = flags.full;
 
 	return 2;
 }
 size_t il_op::un_packfrom(u32* stream)
 {
-	opcode=*stream++;
-	flags.full=*stream++;
+	opcode = *stream++;
+	flags.full = *stream++;
 
 	return 2;
 }
@@ -19,34 +19,34 @@ size_t il_op::un_packfrom(u32* stream)
 //il_stream
 bool il_stream::unpack(u32* packed_stream)
 {
-	verify(*packed_stream++==0x1FEED330);
-	
-	u32 ic=*packed_stream++;
+	verify(*packed_stream++ == 0x1FEED330);
+
+	u32 ic = *packed_stream++;
 	reserve(ic);
-	for (u32 i=0;i<ic;i++)
+	for (u32 i = 0; i < ic; i++)
 	{
 		il_op t;
-		packed_stream+=t.un_packfrom(packed_stream);
+		packed_stream += t.un_packfrom(packed_stream);
 		Emit(&t);
 	}
-	verify(*packed_stream==ic);
+	verify(*packed_stream == ic);
 
 	return true;
 }
-void il_stream::pack(u32** packed_stream,u32* size)
+void il_stream::pack(u32** packed_stream, u32* size)
 {
-	u32* ptr=*packed_stream=(u32*)malloc(op_count()*sizeof(il_op)*2);
-	u32 sz=0;
-	ptr[sz++]=0x1FEED330;
-	ptr[sz++]=op_count();
-	for (u32 i=0;i<op_count();i++)
+	u32* ptr = *packed_stream = (u32*)malloc(op_count() * sizeof(il_op) * 2);
+	u32 sz = 0;
+	ptr[sz++] = 0x1FEED330;
+	ptr[sz++] = op_count();
+	for (u32 i = 0; i < op_count(); i++)
 	{
-		sz+=_Myfirst[i].pack_to(&ptr[sz]);
+		sz += _Myfirst[i].pack_to(&ptr[sz]);
 	}
-	ptr[sz++]=op_count();
-	*size=sz;
+	ptr[sz++] = op_count();
+	*size = sz;
 }
-void set_const(il_op* op, u32 ci,u32 csnt)
+void set_const(il_op* op, u32 ci, u32 csnt)
 {
 	/*if (ci==1)
 	{
@@ -73,7 +73,7 @@ void set_const(il_op* op, u32 ci,u32 csnt)
 		die("ci not valid");
 	}*/
 }
-void set_reg(il_op* op, u32 ri,ppc_reg reg)
+void set_reg(il_op* op, u32 ri, ppc_reg reg)
 {
 	/*if (reg!=reg_none)
 	{
@@ -103,17 +103,17 @@ void set_reg(il_op* op, u32 ri,ppc_reg reg)
 		}
 	}*/
 }
-void set_il_flags(il_op* op,il_ft flagt)
+void set_il_flags(il_op* op, il_ft flagt)
 {
-	if (flagt==PreserveFlags)
-		op->flags.PreserveFlags=1;
+	if (flagt == PreserveFlags)
+		op->flags.PreserveFlags = 1;
 	else
-		op->flags.PreserveFlags=0;
-	
-	if (flagt==SetFlags)
-		op->flags.PreserveFlags=1;
+		op->flags.PreserveFlags = 0;
+
+	if (flagt == SetFlags)
+		op->flags.PreserveFlags = 1;
 	else
-		op->flags.PreserveFlags=0;
+		op->flags.PreserveFlags = 0;
 }
 
 

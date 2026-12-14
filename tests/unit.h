@@ -9,6 +9,6 @@ struct unit_test
 	const char* name;
 	unit_test_fn* fn;
 	unit_test* next;
-	unit_test(const char* n,unit_test_fn* f);
+	unit_test(const char* n, unit_test_fn* f);
 };
-#define UNIT_TEST(name,fn) static unit_test unit_##name(#name,fn)
+#define UNIT_TEST(name, fn) static unit_test unit_##name(#name,fn)

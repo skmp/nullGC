@@ -2,7 +2,7 @@
 
 bool pi_init()
 {
-	memset(pi_regs,0,sizeof(pi_regs));
+	memset(pi_regs, 0, sizeof(pi_regs));
 	return true;
 }
 

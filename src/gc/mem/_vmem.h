@@ -2,14 +2,14 @@
 #include "types.h"
 
 //Typedef's
-//ReadMem 
+//ReadMem
 typedef u32 _vmem_ReadMem8FP(u32 Address);
 typedef u32 _vmem_ReadMem16FP(u32 Address);
 typedef u32 _vmem_ReadMem32FP(u32 Address);
 //WriteMem
-typedef void _vmem_WriteMem8FP(u32 Address,u32 data);
-typedef void _vmem_WriteMem16FP(u32 Address,u32 data);
-typedef void _vmem_WriteMem32FP(u32 Address,u32 data);
+typedef void _vmem_WriteMem8FP(u32 Address, u32 data);
+typedef void _vmem_WriteMem16FP(u32 Address, u32 data);
+typedef void _vmem_WriteMem32FP(u32 Address, u32 data);
 
 //our own handle type :)
 typedef u32 _vmem_handler;
@@ -23,29 +23,29 @@ void _vmem_reset();
 void _vmem_term();
 
 //functions to register and map handlers/memory
-_vmem_handler _vmem_register_handler(_vmem_ReadMem8FP* read8,_vmem_ReadMem16FP* read16,_vmem_ReadMem32FP* read32, _vmem_WriteMem8FP* write8,_vmem_WriteMem16FP* write16,_vmem_WriteMem32FP* write32);
+_vmem_handler _vmem_register_handler(_vmem_ReadMem8FP* read8, _vmem_ReadMem16FP* read16, _vmem_ReadMem32FP* read32, _vmem_WriteMem8FP* write8, _vmem_WriteMem16FP* write16, _vmem_WriteMem32FP* write32);
 
-#define  _vmem_register_handler_Template(read,write) _vmem_register_handler \
+#define _vmem_register_handler_Template(read, write) _vmem_register_handler \
 									(read<1>,read<2>,read<4>,	\
-									write<1>,write<2>,write<4>)	
+									write<1>,write<2>,write<4>)
 
-#define  _vmem_register_handler_Template1(read,write,extra_Tparam) _vmem_register_handler \
+#define _vmem_register_handler_Template1(read, write, extra_Tparam) _vmem_register_handler \
 									(read<1,extra_Tparam>,read<2,extra_Tparam>,read<4,extra_Tparam>,	\
-									write<1,extra_Tparam>,write<2,extra_Tparam>,write<4,extra_Tparam>)	
+									write<1,extra_Tparam>,write<2,extra_Tparam>,write<4,extra_Tparam>)
 
-#define  _vmem_register_handler_Template2(read,write,etp1,etp2) _vmem_register_handler \
+#define _vmem_register_handler_Template2(read, write, etp1, etp2) _vmem_register_handler \
 									(read<1,etp1,etp2>,read<2,etp1,etp2>,read<4,etp1,etp2>,	\
-									write<1,etp1,etp2>,write<2,etp1,etp2>,write<4,etp1,etp2>)	
+									write<1,etp1,etp2>,write<2,etp1,etp2>,write<4,etp1,etp2>)
 
-void _vmem_map_handler(_vmem_handler Handler,u32 start,u32 end);
+void _vmem_map_handler(_vmem_handler Handler, u32 start, u32 end);
 
 //tables , used by the slow path (mem_slow_*) , ram never gets here
 //upper 16b of the ea -> handler index
 extern u16 _vmem_MemInfo[0x10000];
 
-extern _vmem_ReadMem8FP*		_vmem_RF8[0x1000];
-extern _vmem_WriteMem8FP*		_vmem_WF8[0x1000];
-extern _vmem_ReadMem16FP*		_vmem_RF16[0x1000];
-extern _vmem_WriteMem16FP*		_vmem_WF16[0x1000];
-extern _vmem_ReadMem32FP*		_vmem_RF32[0x1000];
-extern _vmem_WriteMem32FP*		_vmem_WF32[0x1000];
+extern _vmem_ReadMem8FP* _vmem_RF8[0x1000];
+extern _vmem_WriteMem8FP* _vmem_WF8[0x1000];
+extern _vmem_ReadMem16FP* _vmem_RF16[0x1000];
+extern _vmem_WriteMem16FP* _vmem_WF16[0x1000];
+extern _vmem_ReadMem32FP* _vmem_RF32[0x1000];
+extern _vmem_WriteMem32FP* _vmem_WF32[0x1000];

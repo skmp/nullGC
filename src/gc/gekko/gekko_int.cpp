@@ -16,19 +16,19 @@ u32 cpu_cycles;
 std::atomic<bool> b_cpu_run(true);
 
 //headless test mode
-bool int_stop_on_self_branch=false;
-u64 int_max_cycles=0;
-u64 int_total_cycles=0;
+bool int_stop_on_self_branch = false;
+u64 int_max_cycles = 0;
+u64 int_total_cycles = 0;
 
 u32 RotMask[32][32];
 bool int_cpu_init()
 {
-	for(u32 mb=0; mb<32; mb++)
+	for (u32 mb = 0; mb < 32; mb++)
 	{
-		for(u32 me=0; me<32; me++)
+		for (u32 me = 0; me < 32; me++)
 		{
-			u32 mask = ( (u32) - 1 >> mb) ^ ( ( me >= 31 ) ? 0 : ( (u32) - 1 ) >> ( me + 1 ) );
-			RotMask[mb][me] = ( mb > me ) ? ~( mask ) : ( mask );
+			u32 mask = ((u32)-1 >> mb) ^ ((me >= 31) ? 0 : ((u32)-1) >> (me + 1));
+			RotMask[mb][me] = (mb > me) ? ~(mask) : (mask);
 		}
 	}
 
@@ -44,19 +44,19 @@ void int_cpu_term()
 void int_cpu_reset(u32 reset_vector)
 {
 	ngc_log("cpu reset");
-	b_cpu_run=true;
-	pc=reset_vector;
-	memset(gpr,0,sizeof(gpr));
-	memset(fpr,0,sizeof(fpr));
+	b_cpu_run = true;
+	pc = reset_vector;
+	memset(gpr, 0, sizeof(gpr));
+	memset(fpr, 0, sizeof(fpr));
 
 	set_cr(0);
-	lr=0;
+	lr = 0;
 	set_xer(0);
-	cnt=0;
-	fpscr=0;
+	cnt = 0;
+	fpscr = 0;
 
 	//stack pointer (?)
-	gpr[1]=0x81600000;
+	gpr[1] = 0x81600000;
 
 	spr_reset();
 }
@@ -71,15 +71,15 @@ void int_cpu_thread_term()
 	ngc_log("cpu thread term");
 }
 
-void cpu_exception (u32 new_pc)
+void cpu_exception(u32 new_pc)
 {
 	//MSR |= MSR_RI;
-	msr.RI=1;
-	
+	msr.RI = 1;
+
 	SRR0 = pc + 4;
 	SRR1 = msr.full;
-	
-	msr.EE=0;
+
+	msr.EE = 0;
 	pc = new_pc;
 }
 //exeptions can be either re execution type (errors; tlb miss; more)
@@ -92,16 +92,16 @@ bool check_interrupts()
 void UpdateTimers(u32 cycles)
 {
 	//lame ? yes , works ? yes ;)
-	u64 t=((u64)spr[SPR_TBU]<<32) | TBL;
-	t+=cycles;
-	TBL=(u32)t;
-	spr[SPR_TBU]=(u32)(t>>32);
+	u64 t = ((u64)spr[SPR_TBU] << 32) | TBL;
+	t += cycles;
+	TBL = (u32)t;
+	spr[SPR_TBU] = (u32)(t >> 32);
 
-	if (DEC>cycles)
-		DEC-=cycles;
+	if (DEC > cycles)
+		DEC -= cycles;
 	else
 	{
-		DEC-=cycles;
+		DEC -= cycles;
 		//request interrupt
 	}
 }
@@ -119,7 +119,7 @@ void UpdateMSR()
 //was l33t asm c0d3 , plain C now
 void int_cpu_end_timeslice()
 {
-	cpu_cycles=CPU_TIMESLICE;
+	cpu_cycles = CPU_TIMESLICE;
 }
 
 void int_cpu_thread_run()
@@ -130,18 +130,18 @@ void int_cpu_thread_run()
 	do
 	{
 		//inner cpu loop
-		while (cpu_cycles<CPU_TIMESLICE)
+		while (cpu_cycles < CPU_TIMESLICE)
 		{
 			//count cycles
-			cpu_cycles+=CPU_BIAS;
+			cpu_cycles += CPU_BIAS;
 
 			//get opcode
-			u32 op=g_fetch32(pc);
+			u32 op = g_fetch32(pc);
 
 			//b . , used by the hw-tests to end
-			if (op==0x48000000 && int_stop_on_self_branch)
+			if (op == 0x48000000 && int_stop_on_self_branch)
 			{
-				b_cpu_run=false;
+				b_cpu_run = false;
 				break;
 			}
 
@@ -149,26 +149,26 @@ void int_cpu_thread_run()
 			cpu_op_table[gekko_decode(op)](op);
 
 			//next opcode plz
-			pc+=4;
+			pc += 4;
 		}
 
-		int_total_cycles+=cpu_cycles;
-		u32 cycles=cpu_cycles;
-		cpu_cycles=0;
+		int_total_cycles += cpu_cycles;
+		u32 cycles = cpu_cycles;
+		cpu_cycles = 0;
 
 		//yay update !
 		UpdateSystem(cycles);
 
-		if (int_max_cycles && int_total_cycles>=int_max_cycles)
-			b_cpu_run=false;
+		if (int_max_cycles && int_total_cycles >= int_max_cycles)
+			b_cpu_run = false;
 
 		//still running ?
-	} while (b_cpu_run);
+	}
+	while (b_cpu_run);
 }
 
 
-cpu_if cpu_interpreter=
-{
+cpu_if cpu_interpreter = {
 	int_cpu_thread_init,
 	int_cpu_thread_term,
 	int_cpu_thread_run,
