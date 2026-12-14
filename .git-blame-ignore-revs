@@ -1,0 +1,4 @@
+# format-only commits, use: git blame --ignore-revs-file .git-blame-ignore-revs
+# (github picks this file up automatically)
+# LF + clang-format the whole tree
+4e2a8f1600017325042d355ab5407e41531a1243
