@@ -229,7 +229,8 @@ if(NOT CMAKE_CROSSCOMPILING OR CMAKE_CROSSCOMPILING_EMULATOR)
 	#before the end is the expected one (a stable spin) and nothing invalid/unimplemented ran ; a crash or non zero exit fails
 	#240p : libogc init (pi/exi/dsp/ar/si) , vi init , si poll setup (0x6430 , ~24M cycles) , then the main thread is silent
 	#while the vi retrace handler runs every field (di1 ack) ; checked at 32M after a full retrace following the si setup.
-	#later (~140M , field 17) gx init ends with a draw done (bp 0x45 = 2 via the gather pipe) and it waits for pe finish (phase 4)
+	#later (~140M , field 17) gx init ends with a draw done (bp 0x45 = 2 via the gather pipe) , the gx consumer raises pe finish
+	#and it goes on drawing frames (draw done + pe isr each frame) ; inline here , hb_240p_menu_threaded runs the gx thread
 	#swiss : loader stub (gc check : the pi bus error on 0x10000000) , rfi to real mode , dsp reset ,
 	#then the lzma unpack (~300M cycles , silent) , checked early in the unpack. past it (~400M+) swiss runs dsp/si/vi init ,
 	#clears its xfb (black fields from ~field 52) and probes si channels every retrace
@@ -243,9 +244,31 @@ if(NOT CMAKE_CROSSCOMPILING OR CMAKE_CROSSCOMPILING_EMULATOR)
 		if(EXISTS ${NGC_HB}/${dol})
 			#PASS_REGULAR_EXPRESSION ignores the exit code , the wrapper prints it
 			add_test(NAME hb_${t} COMMAND sh -c "\"$@\"; r=$?; [ $r = 0 ] || echo \"hb: exit $r\"" sh
-				${CMAKE_CROSSCOMPILING_EMULATOR} $<TARGET_FILE:nullGC_headless> --trace-mmio --halt-on-invalid --max-cycles ${cycles} ${NGC_HB}/${dol})
+				${CMAKE_CROSSCOMPILING_EMULATOR} $<TARGET_FILE:nullGC_headless> --gx-inline --trace-mmio --halt-on-invalid --max-cycles ${cycles} ${NGC_HB}/${dol})
 			set_tests_properties(hb_${t} PROPERTIES LABELS full TIMEOUT 60
 				PASS_REGULAR_EXPRESSION "\n${stop}\ncpu thread term" FAIL_REGULAR_EXPRESSION "hb: exit;not implemented")
 		endif()
 	endforeach()
+	#240p rendered through gx (sw backend) : field 120 is the "presents" fade , the menu is up and still from field 139
+	#(~5 s native , minutes under qemu or a sanitizer) . the threaded run must give the same fields at the same numbers
+	#(the cpu syncs w/ the gx thread at every point it can observe it)
+	if(EXISTS ${NGC_HB}/240p/240pSuite-1.10b.dol)
+		set(t_tmo 60)
+		if(CMAKE_CROSSCOMPILING_EMULATOR OR CMAKE_CXX_FLAGS MATCHES "sanitize")
+			set(t_tmo 600)
+		endif()
+		foreach(m inline threaded)
+			set(n hb_240p_menu)
+			set(a --gx-inline)
+			if(m STREQUAL threaded)
+				set(n hb_240p_menu_threaded)
+				set(a)
+			endif()
+			add_test(NAME ${n} COMMAND ${CMAKE_CROSSCOMPILING_EMULATOR} $<TARGET_FILE:nullGC_headless> ${a}
+				--halt-on-invalid --frame-crc --frames 141 ${NGC_HB}/240p/240pSuite-1.10b.dol)
+			set_tests_properties(${n} PROPERTIES LABELS full TIMEOUT ${t_tmo}
+				PASS_REGULAR_EXPRESSION "vi: field 120 crc 0xDBE4B19D\n(.*\n)*vi: field 139 crc 0x687136A3\n(.*\n)*vi: field 140 crc 0x687136A3\n"
+				FAIL_REGULAR_EXPRESSION "not implemented")
+		endforeach()
+	endif()
 endif()
