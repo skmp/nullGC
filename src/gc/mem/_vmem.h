@@ -3,16 +3,17 @@
 
 //Typedef's
 //ReadMem 
-typedef u32 fastcall _vmem_ReadMem8FP(u32 Address);
-typedef u32 fastcall _vmem_ReadMem16FP(u32 Address);
-typedef u32 fastcall _vmem_ReadMem32FP(u32 Address);
+typedef u32 _vmem_ReadMem8FP(u32 Address);
+typedef u32 _vmem_ReadMem16FP(u32 Address);
+typedef u32 _vmem_ReadMem32FP(u32 Address);
 //WriteMem
-typedef void fastcall _vmem_WriteMem8FP(u32 Address,u32 data);
-typedef void fastcall _vmem_WriteMem16FP(u32 Address,u32 data);
-typedef void fastcall _vmem_WriteMem32FP(u32 Address,u32 data);
+typedef void _vmem_WriteMem8FP(u32 Address,u32 data);
+typedef void _vmem_WriteMem16FP(u32 Address,u32 data);
+typedef void _vmem_WriteMem32FP(u32 Address,u32 data);
 
 //our own handle type :)
 typedef u32 _vmem_handler;
+
 
 //Functions
 
@@ -40,15 +41,68 @@ void _vmem_map_handler(_vmem_handler Handler,u32 start,u32 end);
 void _vmem_map_block(void* base,u32 start,u32 end);
 void _vmem_mirror_mapping(u32 new_region,u32 start,u32 size);
 
+//tables , used by the inline read/write functions
+//upper 16b of the address , <0x10000 is a handler index , else a host pointer to the 64k block
+extern unat _vmem_MemInfo[0x10000];
+
+extern _vmem_ReadMem8FP*		_vmem_RF8[0x1000];
+extern _vmem_WriteMem8FP*		_vmem_WF8[0x1000];
+extern _vmem_ReadMem16FP*		_vmem_RF16[0x1000];
+extern _vmem_WriteMem16FP*		_vmem_WF16[0x1000];
+extern _vmem_ReadMem32FP*		_vmem_RF32[0x1000];
+extern _vmem_WriteMem32FP*		_vmem_WF32[0x1000];
+
 //ReadMem(s)
-u32 fastcall _vmem_ReadMem8(u32 Address);
-u32 fastcall _vmem_ReadMem16(u32 Address);
-u32 fastcall _vmem_ReadMem32(u32 Address);
+static INLINE u32 _vmem_ReadMem8(u32 Address)
+{
+	unat e=_vmem_MemInfo[Address>>16];
+	if (e<0x10000)
+		return _vmem_RF8[e](Address);
+	return ((u8*)e)[(Address&0xFFFF)^PRESWAP8];
+}
+static INLINE u32 _vmem_ReadMem16(u32 Address)
+{
+	unat e=_vmem_MemInfo[Address>>16];
+	if (e<0x10000)
+		return _vmem_RF16[e](Address);
+	u16 rv;
+	memcpy(&rv,(u8*)e+((Address&0xFFFF)^PRESWAP16),2);
+	return rv;
+}
+static INLINE u32 _vmem_ReadMem32(u32 Address)
+{
+	unat e=_vmem_MemInfo[Address>>16];
+	if (e<0x10000)
+		return _vmem_RF32[e](Address);
+	u32 rv;
+	memcpy(&rv,(u8*)e+(Address&0xFFFF),4);
+	return rv;
+}
 //WriteMem(s)
-void fastcall _vmem_WriteMem8(u32 Address,u32 data);
-void fastcall _vmem_WriteMem16(u32 Address,u32 data);
-void fastcall _vmem_WriteMem32(u32 Address,u32 data);
-
-
-//_vmem extentions
-u32* _vmem_get_ptr32(u32 addr);
+static INLINE void _vmem_WriteMem8(u32 Address,u32 data)
+{
+	unat e=_vmem_MemInfo[Address>>16];
+	if (e<0x10000)
+		_vmem_WF8[e](Address,data);
+	else
+		((u8*)e)[(Address&0xFFFF)^PRESWAP8]=(u8)data;
+}
+static INLINE void _vmem_WriteMem16(u32 Address,u32 data)
+{
+	unat e=_vmem_MemInfo[Address>>16];
+	if (e<0x10000)
+		_vmem_WF16[e](Address,data);
+	else
+	{
+		u16 v=(u16)data;
+		memcpy((u8*)e+((Address&0xFFFF)^PRESWAP16),&v,2);
+	}
+}
+static INLINE void _vmem_WriteMem32(u32 Address,u32 data)
+{
+	unat e=_vmem_MemInfo[Address>>16];
+	if (e<0x10000)
+		_vmem_WF32[e](Address,data);
+	else
+		memcpy((u8*)e+(Address&0xFFFF),&data,4);
+}

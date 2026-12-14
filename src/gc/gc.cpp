@@ -99,6 +99,26 @@ void gc_waitend()
 {	
 	gc_thread.WaitToEnd(0xFFFFFFFF);
 }
+void gc_stop()
+{
+	*cpu->cpu_running=false;
+}
+bool gc_running()
+{
+	return *cpu->cpu_running;
+}
+void gc_reset_cpu(u32 reset_vector)
+{
+	cpu->reset(reset_vector);
+}
+
+extern bool int_stop_on_self_branch;
+extern u64 int_max_cycles;
+void gc_set_test_mode(bool stop_on_self_branch,u64 max_cycles)
+{
+	int_stop_on_self_branch=stop_on_self_branch;
+	int_max_cycles=max_cycles;
+}
 
 //normaly will be able to detect , init , and hot swap cpu cores w/o chainging threads
 void gc_set_cpu_core(u32 core)

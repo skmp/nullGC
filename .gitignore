@@ -1,0 +1,11 @@
+#build dirs
+/build*/
+/out/
+/cmake-build-*/
+#hw-tests outputs + downloaded homebrew (also in hw-tests/.gitignore)
+/hw-tests/build*/
+/hw-tests/homebrew/files/
+*.elf
+*.dol
+*.o
+__pycache__/

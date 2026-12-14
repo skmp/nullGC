@@ -1,15 +1,9 @@
 //to get around Template restrictions on .h files we have to create an instance of the functions here
-//this code is never called , but just having it here makes the compiler to generate the functions ;)
-#define templ_instnc(name)\
-	 name##_Read<1>(0);\
-	 name##_Read<2>(0);\
-	 name##_Read<4>(0);\
-	 name##_Write<1>(0,0);\
-	 name##_Write<2>(0,0);\
-	 name##_Write<4>(0,0);
-
+//explicit instantiation , calls from a dummy function got inlined away on gcc
 #define templ_instnc_funct(name)\
-void name##_template_nil()\
-{\
-	templ_instnc(name);\
-}
+	template u32 name##_Read<1>(u32 addr);\
+	template u32 name##_Read<2>(u32 addr);\
+	template u32 name##_Read<4>(u32 addr);\
+	template void name##_Write<1>(u32 addr,u32 data);\
+	template void name##_Write<2>(u32 addr,u32 data);\
+	template void name##_Write<4>(u32 addr,u32 data)

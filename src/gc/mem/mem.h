@@ -10,7 +10,7 @@ bool mem_init();
 void mem_reset();
 void mem_term();
 
-bool LoadDol(char* filename);
+bool LoadDol(const char* filename,u32* entry=0);
 
 #define ReadMem8 _vmem_ReadMem8
 #define ReadMem16 _vmem_ReadMem16
@@ -23,7 +23,7 @@ bool LoadDol(char* filename);
 #define IReadMem32 ReadMem32
 
 bool IsOnRam(u32 address);
-u32 fastcall GetRamPageFromAddress(u32 RamAddress);
+u32 GetRamPageFromAddress(u32 RamAddress);
 
 extern VArray ram;
 extern VArray efb;

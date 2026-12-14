@@ -322,13 +322,13 @@ void ppc_AnalyseCode_BB(BasicBlock* block)
 		call_op(opcd(opPtr)[opcode>>26]);
 	}
 	
-	log("Analyse finished !");
+	ngc_log("Analyse finished !");
 }
 
 void anlz_i_nimp(char* text,u32 op,u32 pc)
 {
 	printf("%s : 0x%X @ 0x%X not implemented\n",text,op,pc);
-	log("press any key to continue");
+	ngc_log("press any key to continue");
 	getchar();
 }
 
@@ -337,7 +337,7 @@ void anlz_i_nimp(char* text,u32 op,u32 pc)
 cpu_op(i_nimp)
 {
 	anlz_i_nimp("Unkwon opcode",op,pc);
-	log("");
+	ngc_log("");
 }
 
 #define i_nimp(txt,op) anlz_i_nimp(txt,op,pc)
@@ -1101,13 +1101,13 @@ cpu_op(mfspr)
 	{
 		case SPR_XER:
 			//rd=get_xer();
-			log("XER read");
+			ngc_log("XER read");
 			break;
 
 		default:
 			//rd = spr[reg];
 			printf("%d spr ",reg);
-			log("read");
+			ngc_log("read");
 			break;
 	}
 	i_nimp("mfspr", op);
@@ -1178,15 +1178,15 @@ cpu_op(mtspr)
 	{
 		case SPR_XER:
 			//set_xer(rs);
-			log("XER write");
+			ngc_log("XER write");
 			break;
 
 		case SPR_DMAL:
-			log ("SPR_DMAL write");
+			ngc_log("SPR_DMAL write");
 			break;
 		default:
 			printf("%d spr ",reg);
-			log("write");
+			ngc_log("write");
 			break;
 	}
 	i_nimp("mtspr", op);

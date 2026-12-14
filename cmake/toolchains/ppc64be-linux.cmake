@@ -1,0 +1,17 @@
+#big-endian 64-bit host test build , run under qemu
+#cmake -B build-ppc64 -DCMAKE_TOOLCHAIN_FILE=cmake/toolchains/ppc64be-linux.cmake
+set(CMAKE_SYSTEM_NAME Linux)
+set(CMAKE_SYSTEM_PROCESSOR ppc64)
+set(CMAKE_C_COMPILER powerpc64-linux-gnu-gcc)
+set(CMAKE_CXX_COMPILER powerpc64-linux-gnu-g++)
+set(NGC_SYSROOT /usr/powerpc64-linux-gnu CACHE PATH "target libs for qemu -L")
+find_program(NGC_QEMU_PPC64 qemu-ppc64-static qemu-ppc64)
+if(NGC_QEMU_PPC64)
+	set(CMAKE_CROSSCOMPILING_EMULATOR ${NGC_QEMU_PPC64} -L ${NGC_SYSROOT})
+endif()
+set(CMAKE_FIND_ROOT_PATH ${NGC_SYSROOT})
+set(CMAKE_FIND_ROOT_PATH_MODE_PROGRAM NEVER)
+set(CMAKE_FIND_ROOT_PATH_MODE_LIBRARY ONLY)
+set(CMAKE_FIND_ROOT_PATH_MODE_INCLUDE ONLY)
+set(CMAKE_FIND_ROOT_PATH_MODE_PACKAGE ONLY)
+set(NGC_FRONTEND_SDL OFF CACHE BOOL "")

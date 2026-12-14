@@ -18,7 +18,7 @@ struct cpu_if
 	cpu_initFP* init;
 	cpu_termFP* term;
 	cpu_resetFP* reset;
-	bool* cpu_running;
+	std::atomic<bool>* cpu_running;
 };
 extern cpu_if* cpu;
 

@@ -1,11 +1,11 @@
 #include "vi.h"
 #include "gc/cpu_if.h"
+#include "fb_mailbox.h"
 
 extern VArray ram;
-void DrawFB(u32* ptr);
 
 u32 vi_cycles=0;
-void fastcall UpdateVI(u32 cycles)
+void UpdateVI(u32 cycles)
 {
 	vi_cycles+=cycles;
 	if (vi_cycles>(GEKKO_CLOCK/60/512))

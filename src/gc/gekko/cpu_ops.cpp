@@ -1,8 +1,8 @@
 #include "cpu_ops.h"
 #include "regs.h"
-#include "gc\mem\mem.h"
+#include "gc/mem/mem.h"
 
-#define cpu_op(opname) void fastcall cpu_opcode_##opname(u32 op)
+#define cpu_op(opname) void cpu_opcode_##opname(u32 op)
 
 
 //complex ehh ?
@@ -79,41 +79,32 @@
 
 
 
-extern bool b_cpu_run;
+extern std::atomic<bool> b_cpu_run;
+void int_cpu_end_timeslice();
 //helper functions
-void i_nimp(char* text,u32 op)
+//logs once per opcode name , then stops the cpu (used to block on getchar)
+void i_nimp(const char* text,u32 op)
 {
-	printf("%s : 0x%X @ 0x%X not implemented\n",text,op,pc);
-	log("press any key to continue");
-	getchar();
-	//b_cpu_run=false;
+	static const char* seen[256];
+	static u32 seen_cnt;
+	bool found=false;
+	for (u32 i=0;i<seen_cnt;i++)
+	{
+		if (strcmp(seen[i],text)==0)
+			found=true;
+	}
+	if (!found)
+	{
+		if (seen_cnt<256)
+			seen[seen_cnt++]=text;
+		printf("%s : 0x%X @ 0x%X not implemented\n",text,op,pc);
+	}
+	b_cpu_run=false;
+	int_cpu_end_timeslice();
 }
 
-//after testing , msvc can inline asm functions , but their parameters will be on stack (buh) ie , x here
-//naked funtions wont be inlined
-INLINE void fastcall cr_cr0( u32 x )
+INLINE void cr_cr0( u32 x )
 {
-//#define ASM_CR_SET
-#ifdef ASM_CR_SET
-	__asm
-	{
-		cmp x,0;
-		sete cr[0].bit2;
-		setl cr[0].bit0;
-		setg cr[0].bit1;
-	}
-
-	/*
-	ireg.CR = ( ireg.CR & 0x0FFFFFFF );
-
-	if( (s32) X < 0 ) ireg.CR |= BIT_0;
-	else if( (s32) X > 0 ) ireg.CR |= BIT_1;
-	else ireg.CR |= BIT_2;
-
-	if( XER_SO ) ireg.CR |= BIT_3;
-	*/
-
-#else
 	if ((s32)x<0)
 		cr[0].bit0=1;
 	else
@@ -128,12 +119,12 @@ INLINE void fastcall cr_cr0( u32 x )
 		cr[0].bit2=1;
 	else
 		cr[0].bit2=0;
-#endif
+
 	cr[0].bit3= xer.so;
 
 }
 
-INLINE void fastcall cr_uint( u32 x, u32 y, u32 b )
+INLINE void cr_uint( u32 x, u32 y, u32 b )
 {
 	/*
 	ireg.CR = ( ireg.CR & ~( 0xF0000000 >> ( 4 * B ) ) );
@@ -163,7 +154,7 @@ INLINE void fastcall cr_uint( u32 x, u32 y, u32 b )
 	cr[b].bit3= xer.so;
 }
 
-INLINE void fastcall cr_sint( s32 x, s32 y, u32 b )
+INLINE void cr_sint( s32 x, s32 y, u32 b )
 {
 	/*
 	u8 shift = 4 * ( B & 7 );
@@ -194,9 +185,9 @@ INLINE void fastcall cr_sint( s32 x, s32 y, u32 b )
 	cr[b].bit3= xer.so;
 }
 
-INLINE void fastcall cr_float( f64 x, f64 y, u32 b )
+INLINE void cr_float( f64 x, f64 y, u32 b )
 {
-	log ("Not implemented/not working");
+	ngc_log("Not implemented/not working");
 	/*
 	u8 shift = 4 * ( B & 7 );
 	ireg.CR = ( ireg.CR & ~( 0xF0000000 >> shift ) );
@@ -209,20 +200,20 @@ INLINE void fastcall cr_float( f64 x, f64 y, u32 b )
 	*/
 }
 
-INLINE void fastcall cr_cr1(f64 x)
+INLINE void cr_cr1(f64 x)
 {
-	log ("Not implemented/not working");
+	ngc_log("Not implemented/not working");
 	//ireg.CR = ( ireg.CR & 0xF0FFFFFF ) | FPSCR_FX | FPSCR_FEX | FPSCR_VX | FPSCR_OX;
 }
-INLINE void fastcall cr_cr1(f32 x)
+INLINE void cr_cr1(f32 x)
 {
-	log ("Not implemented/not working");
+	ngc_log("Not implemented/not working");
 	//ireg.CR = ( ireg.CR & 0xF0FFFFFF ) | FPSCR_FX | FPSCR_FEX | FPSCR_VX | FPSCR_OX;
 }
 
-INLINE void fastcall xer_SoOv( u32 ov,u32 nv )
+INLINE void xer_SoOv( u32 ov,u32 nv )
 {
-	log ("Not implemented/not working");
+	ngc_log("Not implemented/not working");
 	ov^=nv;
 	if( (ov>>31)!=0 ) 
 	{
@@ -238,7 +229,7 @@ INLINE void fastcall xer_SoOv( u32 ov,u32 nv )
 	
 }
 
-INLINE void fastcall xer_carry(u32 _a, u32 _b, u32 _c)
+INLINE void xer_carry(u32 _a, u32 _b, u32 _c)
 {	
 	if ((_a + _b) < _a) {
 		xer.ca=1;
@@ -255,7 +246,7 @@ INLINE void fastcall xer_carry(u32 _a, u32 _b, u32 _c)
 
 
 
-INLINE bool fastcall branch_cond(u32 BO,u32 cc)
+INLINE bool branch_cond(u32 BO,u32 cc)
 {
 	//we ingore the sugestion bit for now
 	switch(BO>>1)
@@ -310,14 +301,13 @@ INLINE bool fastcall branch_cond(u32 BO,u32 cc)
 			return true;
 	}
 
-	log ("Mut not come here");
+	ngc_log("Mut not come here");
 	return false;
 }
 
 cpu_op(i_nimp)
 {
 	i_nimp("Unkwon opcode",op);
-	log("");
 }
 
 
@@ -789,6 +779,7 @@ cpu_op(rlwimix)
 }
 
 extern u32 RotMask[32][32];
+//y==0 shifts by 32 , UB (phase 2)
 u32 rotl(u32 x, u32 y)
 {
 	return ( x << y ) | ( x >> ( 32 - y ) );
@@ -1235,7 +1226,7 @@ cpu_op(xorx)
 //mfspr 0 1 1 1 1 1 D spr 0 1 0 1 0 1 0 0 1 1 0
 cpu_op(mfspr)//checked
 {
-	//log("Not implemented");
+	//ngc_log("Not implemented");
 	//i_nimp("mfspr", op);
 	u32 reg = ((ofB << 5) | ofA);
 
@@ -1243,7 +1234,7 @@ cpu_op(mfspr)//checked
 	{
 		case SPR_XER:
 			rd=get_xer();
-			log("XER read");
+			ngc_log("XER read");
 			break;
 
 		default:
@@ -1318,7 +1309,7 @@ cpu_op(divwux)
 cpu_op(mtspr)	//checked
 {
 	//i_nimp("mtspr", op);
-	//log("Not implemented");
+	//ngc_log("Not implemented");
 	u32 reg = ((ofB << 5) | ofA);
 
 	spr[reg]=rs;
@@ -1327,11 +1318,11 @@ cpu_op(mtspr)	//checked
 	{
 		case SPR_XER:
 			set_xer(rs);
-			log("XER write");
+			ngc_log("XER write");
 			break;
 
 		case SPR_DMAL:
-			log ("SPR_DMAL write");
+			ngc_log("SPR_DMAL write");
 			break;
 	}
 }
@@ -1354,7 +1345,11 @@ cpu_op(divwx)
 	//i_nimp("divwx", op);
 	s32 rra = (s32)ra, rrb = (s32)((rb)?(rb):1);
 	
-	rd = (u32)(s32)(rra / rrb);
+	//INT_MIN/-1 traps on x86 hosts , gekko result for this and /0 is phase 2
+	if (rra==(s32)0x80000000 && rrb==-1)
+		rd = 0x80000000;
+	else
+		rd = (u32)(s32)(rra / rrb);
 
 	if (ofOE)
 		xer_SoOv(0,rd);
@@ -1943,6 +1938,8 @@ cpu_op(fctiwzx)
 	//?
 	u32 D=ofD;
 	u32 B=ofD;
+	//wrong : B should be ofB , and double->u32 is UB for <0 / out of range (x86 wraps , arm/ppc saturate)
+	//phase 2 : truncate w/ ppc saturation (0x7FFFFFFF/0x80000000)
 	fpr[D].ps0_hex=(u32)fpr[B].sd;
 
 	if (ofRc)
@@ -2122,8 +2119,19 @@ cpu_op(mtfsfx)
 	i_nimp("mtfsfx", op);
 }
 
-#define call_op(funct) funct(opcode)
-#define cpu_decode_function(funct) void fastcall funct(u32 opcode)
+//dispatch table , indexed by gekko_decode() op id
+opcode_handlerFP* const cpu_op_table[GOP_COUNT+1]=
+{
+#define GEKKO_OP(n,d,p,m,k) cpu_opcode_##n,
+#include "gekko_ops.inc"
+#undef GEKKO_OP
+	cpu_opcode_i_nimp
+};
 
-#include "cpu_opcode_decoder.h"
-#include "cpu_opcode_list.h"
+const char* const cpu_op_name[GOP_COUNT+1]=
+{
+#define GEKKO_OP(n,d,p,m,k) d,
+#include "gekko_ops.inc"
+#undef GEKKO_OP
+	"invalid"
+};

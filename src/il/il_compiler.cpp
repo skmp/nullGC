@@ -42,31 +42,31 @@ CompiledBlockInfo* ilc_Compile_BB(BasicBlock* block)
 
 ilch(nimp)
 {
-	log("ILC : not implemented");
+	ngc_log("ILC : not implemented");
 }
 ilch(mov)
 {
-	log("ILC : not implemented");
+	ngc_log("ILC : not implemented");
 }
 ilch(add)
 {
-	log("ILC : not implemented");
+	ngc_log("ILC : not implemented");
 }
 ilch(call)
 {
-	log("ILC : not implemented");
+	ngc_log("ILC : not implemented");
 }
 ilch(setCC)
 {
-	log("ILC : not implemented");
+	ngc_log("ILC : not implemented");
 }
 ilch(readm)
 {
-	log("ILC : not implemented");
+	ngc_log("ILC : not implemented");
 }
 ilch(writem)
 {
-	log("ILC : not implemented");
+	ngc_log("ILC : not implemented");
 }
 
 il_compileFP* ilc_h[il_op::op_count] = 

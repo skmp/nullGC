@@ -1,317 +1,87 @@
 #include "types.h"
 #include "stdclass.h"
-#include <string.h>
-#include <windows.h>
+#include <stdarg.h>
 
 //comonly used classes across the project
 
-//bah :P since it's template needs to be on .h pfftt
-//anyhow , this is needed here ;P
-u32 Array_T_id_count=0;
-
-u32 fastrand_seed=0xDEADCAFE;
- 
-u32 fastrand()
+//logging
+void ngc_msg(const char* kind,const char* file,const char* func,int line,const char* fmt,...)
 {
-	fastrand_seed=(fastrand_seed>>9)^(fastrand_seed<<11)^(fastrand_seed>>24);//^1 is there 
-	return fastrand_seed++;//if it got 0 , take good care of it :)
+	va_list va;
+	printf("%s in %s:%s:%d  -> ",kind,file,func,line);
+	va_start(va,fmt);
+	vprintf(fmt,va);
+	va_end(va);
+	printf("\n");
 }
 
-char temp[1000];
-char* GetPathFromFileNameTemp(char* full)
+void ngc_log_f(const char* func,const char* fmt,...)
 {
-	size_t len = strlen(full);
-	while(len>5)
-	{
-		if (full[len]=='\\')
-		{
-			memcpy(&temp[0],&full[0],(len+1)*sizeof(char));
-			temp[len+1]=0;
-			return temp;	
-		}
-		len--;
-	}
-	strcpy(temp,full);
-	return &temp[0];
+	va_list va;
+	va_start(va,fmt);
+	vprintf(fmt,va);
+	va_end(va);
+	printf(" (from %s)\n",func);
 }
-
-void GetPathFromFileName(char* path)
-{
-	strcpy(path,GetPathFromFileNameTemp(path));
-}
-
-void GetFileNameFromPath(char* path,char* outp)
-{
-	
-	size_t i=strlen(path)-1;
-	
-	while (i>=0)
-	{
-		if (path[i]=='\\')
-		{
-			strcpy(outp,&path[i+1]);
-			return;
-		}
-		i--;
-	}
-
-	strcpy(outp,path);
-}
-
-char AppPath[1024];
-void GetApplicationPath(char* path,u32 size)
-{
-	if (AppPath[0]==0)
-	{
-		GetModuleFileNameA(NULL,&AppPath[0],1024);
-		GetPathFromFileName(AppPath);
-	}
-
-	strcpy(path,AppPath);
-}
-
-char* GetEmuPath(char* subpath)
-{
-	char* temp=(char*)malloc(1024);
-	GetApplicationPath(temp,1024);
-	strcat(temp,subpath);
-	return temp;
-}
-
 
 //Thread class
-u32 THREADCALL _tep_seh(void* param);
 cThread::cThread(ThreadEntryFP* function,void* prm)
 {
 	Entry=function;
 	param=prm;
-	void** t=(void**)malloc(sizeof(void*)*2);
-	t[0]=function;
-	t[1]=prm;
-	hThread=CreateThread(NULL,NULL,(LPTHREAD_START_ROUTINE)_tep_seh,t,CREATE_SUSPENDED,NULL);
+	hThread=0;
 }
 cThread::~cThread()
 {
-	//gota think of something !
+	//still running ? leak it , can't kill it safely
 }
-	
+
 void cThread::Start()
 {
-	ResumeThread(hThread);
+	if (hThread)
+	{
+		EMUWARN("thread already running, resume is not supported");
+		return;
+	}
+	hThread=plat_thread_create(Entry,param);
+	verify(hThread!=0);
 }
 void cThread::Suspend()
 {
-	SuspendThread(hThread);
+	EMUWARN("thread suspend is not supported");
 }
 void cThread::WaitToEnd(u32 msec)
 {
-	WaitForSingleObject(hThread,msec);
+	//only infinite waits are used
+	if (msec!=0xFFFFFFFF)
+		EMUWARN("timed wait (%u ms) not supported, waiting forever",msec);
+	if (hThread)
+	{
+		plat_thread_join(hThread);
+		hThread=0;
+	}
 }
 //End thread class
-
-//cResetEvent Calss
-cResetEvent::cResetEvent(bool State,bool Auto)
-{
-		hEvent = CreateEvent( 
-        NULL,             // default security attributes
-		Auto?FALSE:TRUE,  // auto-reset event?
-		State?TRUE:FALSE, // initial state is State
-        NULL			  // unnamed object
-        );
-}
-cResetEvent::~cResetEvent()
-{
-	//Destroy the event object ?
-	 CloseHandle(hEvent);
-}
-void cResetEvent::Set()//Signal
-{
-	SetEvent(hEvent);
-}
-void cResetEvent::Reset()//reset
-{
-	ResetEvent(hEvent);
-}
-void cResetEvent::Wait(u32 msec)//Wait for signal , then reset
-{
-	WaitForSingleObject(hEvent,msec);
-}
-void cResetEvent::Wait()//Wait for signal , then reset
-{
-	WaitForSingleObject(hEvent,(u32)-1);
-}
-//End AutoResetEvent
-
-
-//Dll loader/unloader
-//.ctor
-cDllHandler::cDllHandler()
-{
-	lib=0;
-}
-
-//.dtor
-cDllHandler::~cDllHandler()
-{
-	if (lib)
-	{
-		#ifdef DEBUG_DLL
-		EMUWARN("cDllHandler::~cDllHandler() -> dll still loaded , unloading it..");
-		#endif
-		Unload();
-	}
-}
-
-bool cDllHandler::Load(char* dll)
-{
-	lib=LoadLibraryA(dll);
-	if (lib==0)
-	{
-	#ifdef DEBUG_DLL
-		EMUERROR2("void cDllHandler::Load(char* dll) -> dll %s could not be loaded",dll);
-	#endif
-	}
-
-	return IsLoaded();
-}
-
-bool cDllHandler::IsLoaded()
-{
-	return lib!=0;
-}
-
-void cDllHandler::Unload()
-{
-	if (lib==0)
-	{
-		#ifdef DEBUG_DLL
-		EMUWARN("void cDllHandler::Unload() -> dll is not loaded");
-		#endif
-	}
-	else
-	{
-		FreeLibrary((HMODULE)lib);
-		lib=0;
-	}
-}
-
-void* cDllHandler::GetProcAddress(char* name)
-{
-	if (lib==0)
-	{
-		EMUERROR("void* cDllHandler::GetProcAddress(char* name) -> dll is not loaded");
-		return 0;
-	}
-	else
-	{
-		void* rv = ::GetProcAddress((HMODULE)lib,name);
-
-		if (rv==0)
-		{
-			//EMUERROR3("void* cDllHandler::GetProcAddress(char* name) :  Export named %s is not found on lib %p",name,lib);
-		}
-
-		return rv;
-	}
-}
-
-//File Enumeration
-void FindAllFiles(FileFoundCB* callback,char* dir,void* param)
-{
-	WIN32_FIND_DATAA FindFileData;
-	HANDLE hFind = INVALID_HANDLE_VALUE;
-	char DirSpec[MAX_PATH + 1];  // directory specification
-	DWORD dwError;
-
-	strncpy (DirSpec, dir, strlen(dir)+1);
-	//strncat (DirSpec, "\\*", 3);
-
-	hFind = FindFirstFileA( DirSpec, &FindFileData);
-
-	if (hFind == INVALID_HANDLE_VALUE) 
-	{
-		return;
-	} 
-	else 
-	{
-
-		if ((FindFileData.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)==0)
-		{
-			callback(FindFileData.cFileName,param);
-		}
-
-		while (FindNextFileA(hFind, &FindFileData) != 0) 
-		{ 
-			if ((FindFileData.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)==0)
-			{
-				callback(FindFileData.cFileName,param);
-			}
-		}
-
-		dwError = GetLastError();
-		FindClose(hFind);
-		if (dwError != ERROR_NO_MORE_FILES) 
-		{
-			return ;
-		}
-	}
-	return ;
-}
-
-
 
 bool VArray::Init(u32 sz)
 {
 	size=sz;
-	data=(u8*)VirtualAlloc(0 , size,MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
+	data=(u8*)plat_page_alloc(size);
 	return data!=0;
 }
 void VArray::Term()
 {
-	VirtualFree(data,0,MEM_RELEASE);
+	if (data)
+		plat_page_free(data,size);
+	data=0;
 }
 void VArray::LockRegion(u32 offset,u32 size)
 {
-	DWORD old;
-	VirtualProtect(((u8*)data)+offset , size, PAGE_READONLY,&old);
+	if (!plat_page_protect(data+offset,size,false))
+		EMUWARN("LockRegion(0x%X,0x%X) failed",offset,size);
 }
 void VArray::UnLockRegion(u32 offset,u32 size)
 {
-	DWORD old;
-	VirtualProtect(((u8*)data)+offset , size, PAGE_READWRITE,&old);
-}
-
-
-int ExeptionHandler(u32 dwCode, void* pExceptionRecord_v)
-{
-	EXCEPTION_RECORD* pExceptionRecord=(EXCEPTION_RECORD*)pExceptionRecord_v;
-
-	if (dwCode != EXCEPTION_ACCESS_VIOLATION)
-		return EXCEPTION_CONTINUE_SEARCH;
-	
-	u8* address=(u8*)pExceptionRecord->ExceptionInformation[1];
-
-	
-	//if (!(VramLockedWrite(address) || RamLockedWrite(address)))
-		printf("Unhandled write to : 0x%X\n",address);
-	//else
-	//	return EXCEPTION_CONTINUE_EXECUTION;
-
-	return EXCEPTION_CONTINUE_SEARCH;
-}
-
-u32 THREADCALL _tep_seh(void* param)
-{
-	u32 rv=0;
-	__try
-	{
-		rv = ((ThreadEntryFP**)param)[0](((void**)param)[1]);
-	}
-	__except( ExeptionHandler( GetExceptionCode(), (GetExceptionInformation())->ExceptionRecord ) )
-	{
-
-	}
-
-	free(param);
-	return rv;
+	if (!plat_page_protect(data+offset,size,true))
+		EMUWARN("UnLockRegion(0x%X,0x%X) failed",offset,size);
 }

@@ -14,30 +14,30 @@ VArray efb;
 
 //guess memory interface belongs to mem.cpp
 template<u32 sz>
-u32 fastcall MI_Read(u32 addr)
+u32 MI_Read(u32 addr)
 {
 	return 0;
 }
 
 template<u32 sz>
-void fastcall MI_Write(u32 addr,u32 data)
+void MI_Write(u32 addr,u32 data)
 {
 }
 
 //let's get a read from gx fifo , and then think about implementing it ...
 //to start with , are reads possible even? :p
 template<u32 sz>
-u32 fastcall GX_FIFO_Read(u32 addr)
+u32 GX_FIFO_Read(u32 addr)
 {
-	log ("Z0mg time to implement gx fifo");
+	ngc_log("Z0mg time to implement gx fifo");
 	return 0;
 }
 
 //let's get a write to gx fifo , and then think about implementing it ...
 template<u32 sz>
-void fastcall GX_FIFO_Write(u32 addr,u32 data)
+void GX_FIFO_Write(u32 addr,u32 data)
 {
-	log ("Z0mg time to implement gx fifo");
+	ngc_log("Z0mg time to implement gx fifo");
 }
 
 template<u32 sz>
@@ -214,28 +214,58 @@ void mem_term()
 	efb.Term();
 }
 
-//preswaping ? yeah ;)
-bool LoadDol(char* filename)
+static u32 dol_be32(const u8* p)
 {
-	u32 addr=0x3000;
-	
+	return (p[0]<<24)|(p[1]<<16)|(p[2]<<8)|p[3];
+}
+
+//preswaping ? yeah ;)
+//parses the dol header , 7 text + 11 data sections , bss is left as is (ram is zeroed on reset)
+bool LoadDol(const char* filename,u32* entry)
+{
 	FILE * f = fopen(filename,"rb");
 	if(!f) return false;
 
 	fseek(f,0,SEEK_END);
-
-	int flen = ftell(f);
-
-	u8* temp=(u8*)malloc(flen*sizeof(u8));
+	long flen = ftell(f);
 	fseek(f,0,SEEK_SET);
-	fread(&temp[0], 1,flen, f);
 
-	for (int i=0;i<flen;i++)
-		WriteMem8(addr+i,temp[i]);
-	
-	free(temp);
+	if (flen<0x100)
+	{
+		fclose(f);
+		return false;
+	}
 
+	u8* temp=(u8*)malloc(flen);
+	if (!temp || fread(temp,1,flen,f)!=(size_t)flen)
+	{
+		free(temp);
+		fclose(f);
+		return false;
+	}
 	fclose(f);
+
+	for (int i=0;i<18;i++)
+	{
+		u32 offs=dol_be32(&temp[0x00+i*4]);
+		u32 addr=dol_be32(&temp[0x48+i*4]);
+		u32 size=dol_be32(&temp[0x90+i*4]);
+		if (size==0)
+			continue;
+		if (offs>(u32)flen || size>(u32)flen-offs)
+		{
+			printf("LoadDol: section %d out of file (0x%X+0x%X)\n",i,offs,size);
+			free(temp);
+			return false;
+		}
+		for (u32 j=0;j<size;j++)
+			WriteMem8(addr+j,temp[offs+j]);
+	}
+
+	if (entry)
+		*entry=dol_be32(&temp[0xE0]);
+
+	free(temp);
 
 	return true;
 }
@@ -249,7 +279,7 @@ bool IsOnRam(u32 address)
 	else
 		return false;
 }
-u32 fastcall GetRamPageFromAddress(u32 RamAddress)
+u32 GetRamPageFromAddress(u32 RamAddress)
 {
 	verify(IsOnRam(RamAddress));
 	return (RamAddress & RAM_MASK)/PAGE_SIZE;

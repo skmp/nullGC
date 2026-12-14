@@ -16,6 +16,6 @@ extern u8 vi_regs[0x1000];
 #define VI_DI3_addr				0xCC00203C
 
 template<u32 sz>
-u32 fastcall VI_Read(u32 addr);
+u32 VI_Read(u32 addr);
 template<u32 sz>
-void fastcall VI_Write(u32 addr,u32 data);
+void VI_Write(u32 addr,u32 data);

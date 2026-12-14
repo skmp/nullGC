@@ -285,7 +285,7 @@ bool rec_cpu_init()
 {
 	int_cpu_init();
 	block_manager_init();
-	log("cpu init");
+	ngc_log("cpu init");
 	return true;
 }
 
@@ -293,7 +293,7 @@ void rec_cpu_term()
 {
 	int_cpu_term();
 	block_manager_term();
-	log("cpu term");
+	ngc_log("cpu term");
 }
 
 void rec_cpu_reset(u32 reset_vector)
@@ -305,13 +305,13 @@ void rec_cpu_reset(u32 reset_vector)
 void rec_cpu_thread_init()
 {
 	int_cpu_thread_init();
-	log("cpu thread init");
+	ngc_log("cpu thread init");
 }
 
 void rec_cpu_thread_term()
 {
 	int_cpu_thread_term();
-	log("cpu thread term");
+	ngc_log("cpu thread term");
 }
 
 
@@ -323,7 +323,7 @@ bool fastcall UpdateSystem(u32 cycles);
 #pragma warning( disable : 4731) //-> dont warn about ebp edit :)
 void rec_cpu_thread_run()
 {
-	log("cpu thread run");
+	ngc_log("cpu thread run");
 	b_rec_cpu_run=true;
 	do 
 	{
