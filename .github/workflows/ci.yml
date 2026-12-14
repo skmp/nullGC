@@ -72,7 +72,7 @@ jobs:
         with:
           path: ~/.cache/nullgc-iplfont
           key: iplfont-fonts-dejavu2.37-notojp2.004
-      - run: pip install --require-hashes --only-binary :all: -r tools/iplfont/requirements.txt
+      - run: "pip install --require-hashes --only-binary=:all: -r tools/iplfont/requirements.txt"
       - run: python3 tools/iplfont/iplfont.py --fetch --check
       - run: python3 tools/iplfont/test_iplfont.py
 
