@@ -12,6 +12,7 @@
 #include "gc/pi/pi.h"
 #include "gc/pe/pe.h"
 #include "gc/vi/vi.h"
+#include "gc/sched.h"
 
 //init im , in an order so everything needed is inited
 //we reset em on the same order and terminate em on the oposite order
@@ -38,6 +39,7 @@ bool gc_init()
 //reset in the same order as they are inited
 void gc_reset(u32 reset_vector)
 {
+	sched_reset();
 	mem_reset();
 	cpu->reset(reset_vector);
 
@@ -114,10 +116,17 @@ void gc_reset_cpu(u32 reset_vector)
 
 extern bool int_stop_on_self_branch;
 extern u64 int_max_cycles;
+extern bool cpu_halt_on_invalid;
 void gc_set_test_mode(bool stop_on_self_branch, u64 max_cycles)
 {
 	int_stop_on_self_branch = stop_on_self_branch;
 	int_max_cycles = max_cycles;
+	if (stop_on_self_branch)
+		cpu_halt_on_invalid = true;
+}
+void gc_set_halt_on_invalid(bool halt)
+{
+	cpu_halt_on_invalid = halt;
 }
 
 //normaly will be able to detect , init , and hot swap cpu cores w/o chainging threads

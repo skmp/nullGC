@@ -1,24 +1,27 @@
 #include "gekko_int.h"
 #include "regs.h"
 #include "cpu_ops.h"
+#include "cpu_ops_common.h"
 #include "spr.h"
+#include "exceptions.h"
+#include "timer.h"
 
+#include "gc/sched.h"
 #include "gc/vi/vi.h"
 #include "gc/mem/mem.h"
 
-#define exec(opname) cpu_opcode_##opname(op)
-
-#define CPU_TIMESLICE (1000)
-#define CPU_BIAS (8)
-
-u32 cpu_cycles;
+//core cycles per instruction , flat for now
+#define CPU_CPI (1)
+//longest run w/o returning to the loop (stop flag , max cycles , vi)
+#define CPU_SLICE (2048)
 
 std::atomic<bool> b_cpu_run(true);
 
 //headless test mode
 bool int_stop_on_self_branch = false;
 u64 int_max_cycles = 0;
-u64 int_total_cycles = 0;
+
+static u64 slice_ev;
 
 u32 RotMask[32][32];
 bool int_cpu_init()
@@ -41,24 +44,43 @@ void int_cpu_term()
 	ngc_log("cpu term");
 }
 
+//vi still counts cycles (phase 3 moves it to its own events)
+static void slice_event(u32 param, u32 late)
+{
+	UpdateVI(CPU_SLICE + late);
+	slice_ev = sched_in(CPU_SLICE, slice_event, 0);
+}
+
 void int_cpu_reset(u32 reset_vector)
 {
 	ngc_log("cpu reset");
 	b_cpu_run = true;
 	pc = reset_vector;
+	npc = reset_vector;
 	memset(gpr, 0, sizeof(gpr));
 	memset(fpr, 0, sizeof(fpr));
 
 	set_cr(0);
-	lr = 0;
 	set_xer(0);
 	cnt = 0;
-	fpscr = 0;
+	fpscr_write(0);
+	gc_ctx()->exc_pending = 0;
+	gc_ctx()->resv_valid = 0;
+	memset(gc_ctx()->sr, 0, sizeof(gc_ctx()->sr));
+
+	//state the ipl leaves for a dol : translation on (bats) , fp on
+	msr = MSR_FP | MSR_IR | MSR_DR | MSR_RI;
 
 	//stack pointer (?)
 	gpr[1] = 0x81600000;
 
 	spr_reset();
+	//the ipl/os leaves paired singles , psq and the gather pipe on
+	HID2 = HID2_LSQE | HID2_WPE | HID2_PSE;
+	timer_reset();
+
+	sched_cancel(slice_ev);
+	slice_ev = sched_in(CPU_SLICE, slice_event, 0);
 }
 
 void int_cpu_thread_init()
@@ -71,55 +93,10 @@ void int_cpu_thread_term()
 	ngc_log("cpu thread term");
 }
 
-void cpu_exception(u32 new_pc)
-{
-	//MSR |= MSR_RI;
-	msr.RI = 1;
-
-	SRR0 = pc + 4;
-	SRR1 = msr.full;
-
-	msr.EE = 0;
-	pc = new_pc;
-}
-//exeptions can be either re execution type (errors; tlb miss; more)
-//or normal (external/internal interrupts)
-bool check_interrupts()
-{
-	return false;
-}
-
-void UpdateTimers(u32 cycles)
-{
-	//lame ? yes , works ? yes ;)
-	u64 t = ((u64)spr[SPR_TBU] << 32) | TBL;
-	t += cycles;
-	TBL = (u32)t;
-	spr[SPR_TBU] = (u32)(t >> 32);
-
-	if (DEC > cycles)
-		DEC -= cycles;
-	else
-	{
-		DEC -= cycles;
-		//request interrupt
-	}
-}
-//update system , check for interrupts
-//returns true if interrupted (ie , old pc != new pc)
-bool UpdateSystem(u32 cycles)
-{
-	UpdateTimers(cycles);
-	UpdateVI(cycles);
-	return check_interrupts();
-}
-void UpdateMSR()
-{
-}
-//was l33t asm c0d3 , plain C now
+//ends the current run , the loop services events/interrupts
 void int_cpu_end_timeslice()
 {
-	cpu_cycles = CPU_TIMESLICE;
+	sched_break();
 }
 
 void int_cpu_thread_run()
@@ -129,12 +106,9 @@ void int_cpu_thread_run()
 	//main cpu loop
 	do
 	{
-		//inner cpu loop
-		while (cpu_cycles < CPU_TIMESLICE)
+		//run up to the next event
+		while (sched_cyc < sched_next)
 		{
-			//count cycles
-			cpu_cycles += CPU_BIAS;
-
 			//get opcode
 			u32 op = g_fetch32(pc);
 
@@ -145,21 +119,18 @@ void int_cpu_thread_run()
 				break;
 			}
 
-			//decode & execute handler
+			//decode & execute handler , branches/exceptions set npc
+			npc = pc + 4;
 			cpu_op_table[gekko_decode(op)](op);
+			pc = npc;
 
-			//next opcode plz
-			pc += 4;
+			sched_cyc += CPU_CPI;
 		}
 
-		int_total_cycles += cpu_cycles;
-		u32 cycles = cpu_cycles;
-		cpu_cycles = 0;
+		sched_run_due();
+		check_interrupts();
 
-		//yay update !
-		UpdateSystem(cycles);
-
-		if (int_max_cycles && int_total_cycles >= int_max_cycles)
+		if (int_max_cycles && sched_now() >= int_max_cycles)
 			b_cpu_run = false;
 
 		//still running ?

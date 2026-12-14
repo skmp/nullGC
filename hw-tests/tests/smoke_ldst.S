@@ -1,5 +1,4 @@
 //loads/stores, big endian byte order, data + bss sections
-//known phase 2 cpu bugs are marked "bug:"
 #include "test.h"
 
 	.data
@@ -87,7 +86,7 @@ b_buf:
 	CHECK 22, r10, 0x0BADF00D
 	li r13, 1
 	lbzx r10, r20, r13
-	CHECK 23, r10, 0x22			//bug: lbzx uses d instead of rb
+	CHECK 23, r10, 0x22
 
 	//stwu updates ra
 	addi r23, r21, 32

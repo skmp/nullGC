@@ -68,20 +68,27 @@ nullGC has no descendants. None of its code is known to have gone back into the 
 
   It also checks the description (no overlaps, every key decodes to itself) and fuzzes the decoder against a linear scan. `ovh.py --check` fails if the checked-in files are stale.
 - `tests/`: C++ unit tests, built into `ngc_unit` and run by ctest.
-- `hw-tests/`: small freestanding PowerPC test programs, built into DOLs, that leave a result block in RAM. The expected values come from running the same code under qemu's 750 model.
+- `hw-tests/`: small freestanding PowerPC test programs, built into DOLs, that leave a result block in RAM. The expected values come from running the same code under qemu's 750 model, or from the Gekko/750CL manuals where qemu doesn't model the op (paired singles, exceptions, Gekko FP details).
 - `cmake/toolchains/`: i686, big-endian ppc64, MiSTer (armhf) and PSL1GHT (untested) cross builds.
 
 ## Features
 
 - Loads a `.dol` executable into memory, fake-boots it and runs it on a separate emulation thread.
-- Interprets the integer and basic floating-point Gekko opcodes.
+- Interprets all 222 Gekko opcodes: integer, branches and CR, loads/stores (string, byte-reverse, lwarx/stwcx.), scalar FP with FPSCR exception/status bits and rounding modes, paired singles and quantized psq loads/stores.
+- Exceptions per the 750CL manual: program (trap, illegal, privileged, FP enabled), FP unavailable, decrementer, system call, alignment and DSI where Gekko raises them, rfi. External interrupts have a hook for phase 3.
+- A cycle scheduler (Gekko core cycles) drives the time base and decrementer (core/12).
+- Locked L2 cache scratchpad at 0xE0000000 with its DMA, and the write gather pipe (HID2[WPE] and WPAR gate it). Address translation is still the fixed BAT mapping, BAT SPRs are stored only.
 - Draws to an SDL2 window (640x480) on vertical blank. According to the commit log, a homebrew Pong demo runs.
 
 ## Notes
 
 - This is an unfinished, early-stage emulator. Most hardware blocks are empty or minimal. The dynarec and IL were still being designed when work stopped, and the last commit reads "god , im sooo bored".
-- The program to run is given on the command line: `nullGC [--headless] [--max-cycles N] [--test] [--known-fail id,..] file.dol`. The interpreter is the default core. An opcode that is not implemented is logged and stops the CPU.
-- `--test` stops at a `b .`, prints the hw-tests result block and sets the exit code. The smoke tests still fail a few checks because of known CPU bugs, which ctest passes with `--known-fail`.
+- The program to run is given on the command line: `nullGC [--headless] [--max-cycles N] [--test] [--known-fail id,..] [--halt-on-invalid] file.dol`. The interpreter is the default core. An invalid opcode raises a program exception, as on hardware; `--halt-on-invalid` logs it and stops the CPU instead.
+- `--test` stops at a `b .`, prints the hw-tests result block and sets the exit code. It implies `--halt-on-invalid`.
+- Choices where the manuals leave results undefined: divw by 0 or 0x80000000/-1 gives 0 or -1 by the sign of rA, divwu by 0 gives 0. fres/ps_res/ps_rsqrte return 1/x or 1/sqrt(x) computed in host double and rounded to single, and frsqrte returns 1.0/sqrt(x) in double. These are deterministic and within the manual's precision bound, but they are not the hardware's table values and not always correctly rounded. Double fmadd uses a fused multiply-add. psq_st float to int conversion truncates and saturates.
+- Approximations: paired-single ops set FPSCR FI/FR/XX from the ps0 result only and do not track OX/UX. When gathering is on (HID2[WPE] set, WPAR = 0x0C008000), stores to the GX FIFO are gathered into 32-byte bursts and WPAR[BNE] shows a partial burst. Stores made with gathering off go to the PI FIFO one at a time and are packed into the same bursts. A WPAR pointing anywhere else gathers nothing. dcbz_l on a line outside the 0xE0000000 window is ignored with a warning: the locked line it would allocate is not modeled, and RAM is left as it is.
+- On i686 the build uses SSE2 math: x87 double-rounds and quiets SNaNs.
+- Homebrew: the 240p Suite runs libogc init and then waits on the DSP; Swiss's loader unpacks itself (about 300M cycles) and then waits on the DSP too. The DSP and the rest of the hardware come in phase 3.
 - Guest RAM sits below one base pointer. On little-endian hosts it is stored byte-reversed, so every big-endian access of any size or alignment is one native load or store, with no byte swaps. Big-endian hosts store it forward. Where the host allows, the whole 512 MB physical space is reserved and only the 24 MB of RAM and the emulator context are committed (`NGC_FASTMEM_WINDOW`).
 - MIT licensed, see `LICENSE`. The homebrew DOLs in the `hw-tests/homebrew/bins` submodule are third-party GPL software under their own licenses.
 

@@ -21,7 +21,10 @@ bool gc_running();
 //reset only the cpu , to start at the dol entry point
 void gc_reset_cpu(u32 reset_vector);
 //headless tests : stop on 'b .' and/or after max_cycles (0 = no limit) , interpreter only
+//test mode also halts on invalid opcodes
 void gc_set_test_mode(bool stop_on_self_branch, u64 max_cycles);
+//invalid/unimplemented opcodes : log + stop the cpu instead of a program exception
+void gc_set_halt_on_invalid(bool halt);
 
 
 //set cpu core :)

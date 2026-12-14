@@ -1,0 +1,110 @@
+#include "exceptions.h"
+#include "gc/sched.h"
+
+extern std::atomic<bool> b_cpu_run;
+
+bool cpu_halt_on_invalid = false;
+
+//750cl : srr1 keeps msr 16-23,25-27,30-31 (+ the reason bits) ,
+//then pow ee pr fp fe0 se be fe1 ir dr ri are cleared , me ip ile kept , le = ile
+void raise_exception(u32 vector, u32 srr0_v, u32 srr1_bits)
+{
+	u32 m = msr;
+	SRR0 = srr0_v;
+	SRR1 = (m & MSR_SRR1_MASK) | srr1_bits;
+	u32 nm = m & (MSR_ILE | MSR_ME | MSR_IP);
+	if (m & MSR_ILE)
+		nm |= MSR_LE;
+	msr = nm;
+	npc = ((m & MSR_IP) ? 0xFFF00000 : 0) | vector;
+}
+
+void exc_pend(u32 bits)
+{
+	gc_ctx()->exc_pending |= bits;
+	//the loop checks interrupts at the next event
+	if (msr & MSR_EE)
+		sched_break();
+}
+void exc_unpend(u32 bits)
+{
+	gc_ctx()->exc_pending &= ~bits;
+}
+
+//phase 3 : pi interrupt cause & mask
+u32 ext_irq_pending()
+{
+	return 0;
+}
+
+void ext_irq_changed()
+{
+	if (msr & MSR_EE)
+		sched_break();
+}
+
+//priority : external , then decrementer
+bool check_interrupts()
+{
+	if (!(msr & MSR_EE))
+		return false;
+	u32 vec;
+	if (ext_irq_pending())
+		vec = EXC_EXT;
+	else if (gc_ctx()->exc_pending & EXC_PEND_DEC)
+	{
+		exc_unpend(EXC_PEND_DEC);
+		vec = EXC_DEC;
+	}
+	else
+		return false;
+	//between instructions , srr0 = the next one to run
+	raise_exception(vec, pc, 0);
+	pc = npc;
+	return true;
+}
+
+//fe0|fe1 going on w/ fpscr[fex] already set takes the fp enabled program exception right
+//after the instruction , srr0 = the next one (npc) , srr1[15] says so
+void msr_write(u32 v)
+{
+	u32 old = msr;
+	msr = v;
+	if (!(old & MSR_EE) && (v & MSR_EE))
+		sched_break();
+	if (!(old & (MSR_FE0 | MSR_FE1)) && (v & (MSR_FE0 | MSR_FE1)) && (fpscr & FPSCR_FEX))
+		raise_exception(EXC_PROGRAM, npc, SRR1_PROG_FPE | SRR1_PROG_NEXT);
+}
+
+void exc_rfi()
+{
+	u32 m = (msr & ~MSR_SRR1_MASK) | (SRR1 & MSR_SRR1_MASK);
+	npc = SRR0 & ~3;
+	msr_write(m);
+}
+
+//logs once per name
+void cpu_invalid_op(const char* name, u32 op)
+{
+	static const char* seen[256];
+	static u32 seen_cnt;
+	bool found = false;
+	for (u32 i = 0; i < seen_cnt; i++)
+	{
+		if (strcmp(seen[i], name) == 0)
+			found = true;
+	}
+	if (!found || cpu_halt_on_invalid)
+	{
+		if (!found && seen_cnt < 256)
+			seen[seen_cnt++] = name;
+		printf("%s : 0x%X @ 0x%X not implemented\n", name, op, pc);
+	}
+	if (cpu_halt_on_invalid)
+	{
+		b_cpu_run = false;
+		sched_break();
+		return;
+	}
+	exc_program(SRR1_PROG_ILL);
+}

@@ -1,5 +1,4 @@
-//load/store forms the interpreter does not have yet (phase 2), nullGC stops at the first missing one
-//nimp: lha lhax lhzx stbx sthx lwzu lbzu lhzu lhau stbu sthu lwzux stwux lmw stmw lwbrx stwbrx lhbrx sthbrx
+//load/store forms added in phase 2 : lha lhax lhzx stbx sthx lwzu lbzu lhzu lhau stbu sthu lwzux stwux lmw stmw lwbrx stwbrx lhbrx sthbrx
 #include "test.h"
 
 	.data

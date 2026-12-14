@@ -694,7 +694,7 @@ static void t_context()
 	//guest word 0 sits right next to the context , stomp both ways
 	u32 sg[32];
 	u32 spc = pc;
-	u64 sf0 = fpr[0].u64_hex;
+	fpr_pair sf0 = fpr[0];
 	for (int i = 0; i < 32; i++)
 		sg[i] = gpr[i];
 	g_w32(0, 0xFFFFFFFF);
@@ -709,13 +709,13 @@ static void t_context()
 	for (int i = 0; i < 32; i++)
 		CHECK_AT(gpr[i], sg[i], i);
 	CHECK_EQ(pc, spc);
-	CHECK_EQ(fpr[0].u64_hex, sf0);
+	CHECK(memcmp(&fpr[0], &sf0, sizeof(sf0)) == 0);
 
 	g_w64(0, 0x0011223344556677ull);
 	for (int i = 0; i < 32; i++)
 		gpr[i] = 0xA5A5A5A5;
 	pc = 0xA5A5A5A5;
-	fpr[0].u64_hex = 0xA5A5A5A5A5A5A5A5ull;
+	memset(&fpr[0], 0xA5, sizeof(fpr_pair));
 	CHECK_EQ(g_r64(0), 0x0011223344556677ull);
 	CHECK_EQ(ReadMem32(0x80000000), 0x00112233);
 	CHECK_EQ(g_r8(0), 0x00);
@@ -723,7 +723,7 @@ static void t_context()
 	for (int i = 0; i < 32; i++)
 		gpr[i] = sg[i];
 	pc = spc;
-	fpr[0].u64_hex = sf0;
+	fpr[0] = sf0;
 
 	//ram end is the other edge of the allocation
 	g_w64(RAM_SIZE - 8, 0x8877665544332211ull);

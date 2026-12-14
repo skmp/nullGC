@@ -1,0 +1,102 @@
+#include "sched.h"
+
+//few events (cpu timers , vi , devices) , a flat array scanned for the minimum is plenty
+struct sched_ev
+{
+	u64 when;
+	sched_cb* cb;
+	u32 param;
+	u64 id;//0 = free
+};
+
+u64 sched_cyc;
+u64 sched_next;
+
+static sched_ev sched_evs[SCHED_MAX];
+static u64 sched_gen;
+
+static void sched_recalc()
+{
+	u64 n = ~(u64)0;
+	for (u32 i = 0; i < SCHED_MAX; i++)
+	{
+		if (sched_evs[i].id && sched_evs[i].when < n)
+			n = sched_evs[i].when;
+	}
+	sched_next = n;
+}
+
+//id = gen<<8 | slot+1 , gen counts adds (56 bits , no wrap) , so a stale id never matches a reused slot
+//and ids grow in add order (same cycle ties run fifo)
+u64 sched_add(u64 when, sched_cb* cb, u32 param)
+{
+	for (u32 i = 0; i < SCHED_MAX; i++)
+	{
+		sched_ev* e = &sched_evs[i];
+		if (e->id)
+			continue;
+		sched_gen++;
+		e->id = (sched_gen << 8) | (i + 1);
+		e->when = when;
+		e->cb = cb;
+		e->param = param;
+		if (when < sched_next)
+			sched_next = when;
+		return e->id;
+	}
+	die("sched: out of event slots");
+	return 0;
+}
+
+static sched_ev* sched_find(u64 id)
+{
+	u32 i = (u32)(id & 0xFF) - 1;
+	if (id == 0 || i >= SCHED_MAX || sched_evs[i].id != id)
+		return 0;
+	return &sched_evs[i];
+}
+
+bool sched_cancel(u64 id)
+{
+	sched_ev* e = sched_find(id);
+	if (!e)
+		return false;
+	e->id = 0;
+	//sched_next may now be early , that only costs an empty sched_run_due
+	return true;
+}
+
+bool sched_pending(u64 id)
+{
+	return sched_find(id) != 0;
+}
+
+void sched_run_due()
+{
+	for (;;)
+	{
+		sched_ev* f = 0;
+		for (u32 i = 0; i < SCHED_MAX; i++)
+		{
+			sched_ev* e = &sched_evs[i];
+			if (e->id && e->when <= sched_cyc && (!f || e->when < f->when || (e->when == f->when && e->id < f->id)))
+				f = e;
+		}
+		if (!f)
+			break;
+		//free the slot first , the callback may re add itself
+		sched_cb* cb = f->cb;
+		u32 param = f->param;
+		u32 late = (u32)(sched_cyc - f->when);
+		f->id = 0;
+		cb(param, late);
+	}
+	sched_recalc();
+}
+
+void sched_reset()
+{
+	memset(sched_evs, 0, sizeof(sched_evs));
+	sched_cyc = 0;
+	sched_next = ~(u64)0;
+}

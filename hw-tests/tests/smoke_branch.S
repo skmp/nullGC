@@ -1,5 +1,5 @@
-//branches, lr/ctr and cr logic, only ops the interpreter has today
-//known phase 2 cpu bugs are marked "bug:"
+//branches, lr/ctr and cr logic
+//"was:" marks checks that caught interpreter bugs fixed in phase 2
 #include "test.h"
 
 	TEST_BEGIN
@@ -59,7 +59,7 @@
 	li r10, 0
 	bdz 6f
 	li r10, 1
-6:	CHECK 10, r10, 0			//bug: bdz tests ctr!=0
+6:	CHECK 10, r10, 0			//was: bdz tests ctr!=0
 
 	//conditional branches, taken and not taken
 	li r12, 3
@@ -118,7 +118,7 @@
 	bnel 17f
 17:	mflr r10
 	LI32 r11, 17b
-	CHECK_REG 17, r10, r11		//bug: lr only set when taken
+	CHECK_REG 17, r10, r11		//was: lr only set when taken
 
 	//blrl: target is the old lr, lr becomes the next address
 	LI32 r0, sub_set

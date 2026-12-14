@@ -14,9 +14,10 @@
 
 static void usage()
 {
-	printf("usage: nullGC [--headless] [--max-cycles N] [--test] [--known-fail id,id,..] file.dol\n");
+	printf("usage: nullGC [--headless] [--max-cycles N] [--test] [--known-fail id,id,..] [--halt-on-invalid] file.dol\n");
 	printf("  --test        stop on 'b .' , print the hw-tests result block , exit 0 pass / 1 fail / 2 no result\n");
 	printf("  --known-fail  with --test , these failing check ids (and only these) still count as a pass\n");
+	printf("  --halt-on-invalid  log + stop on an invalid/unimplemented opcode instead of a program exception (--test does this)\n");
 }
 
 static bool in_list(u32* list, u32 cnt, u32 v)
@@ -78,6 +79,7 @@ int main(int argc, char* argv[])
 {
 	bool headless = false;
 	bool test = false;
+	bool halt_invalid = false;
 	u64 max_cycles = 0;
 	u32 known[64];
 	u32 known_cnt = 0;
@@ -93,6 +95,8 @@ int main(int argc, char* argv[])
 			headless = true;
 		else if (strcmp(argv[i], "--test") == 0)
 			test = true;
+		else if (strcmp(argv[i], "--halt-on-invalid") == 0)
+			halt_invalid = true;
 		else if (strcmp(argv[i], "--max-cycles") == 0 && i + 1 < argc)
 			max_cycles = strtoull(argv[++i], 0, 0);
 		else if (strcmp(argv[i], "--known-fail") == 0 && i + 1 < argc)
@@ -144,6 +148,8 @@ int main(int argc, char* argv[])
 	}
 	gc_reset_cpu(entry);
 	gc_set_test_mode(test, max_cycles);
+	if (halt_invalid)
+		gc_set_halt_on_invalid(true);
 
 #ifdef NGC_FRONTEND_SDL
 	bool sdl = !headless && sdl_frontend_init();

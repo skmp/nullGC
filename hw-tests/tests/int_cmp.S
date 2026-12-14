@@ -1,0 +1,741 @@
+//integer compares (cmp cmpi cmpl cmpli , all cr fields , so copy) and non trapping tw/twi
+//generated from a ppc32 model , expected values checked under qemu-ppc -cpu 750
+#include "test.h"
+
+	//xer so ov ca only
+	.macro CHECK_XER id, val
+	mfxer r3
+	rlwinm r3, r3, 0, 0, 2
+	T_CMP \id, \val
+	.endm
+
+	.macro SET_XER val
+	LI32 r0, \val
+	mtxer r0
+	.endm
+
+	TEST_BEGIN
+
+	//---- cmpw / cmplw into every cr field , so copied from xer
+	SET_XER 0x00000000
+	LI32 r12, 0x00000000
+	LI32 r13, 0x00000000
+	cmpw cr0, r12, r13
+	CHECK_CR 1, cr0, 2
+	cmplw cr0, r12, r13
+	CHECK_CR 2, cr0, 2
+	SET_XER 0x00000000
+	LI32 r12, 0x00000000
+	LI32 r13, 0x00000001
+	cmpw cr1, r12, r13
+	CHECK_CR 3, cr1, 8
+	cmplw cr1, r12, r13
+	CHECK_CR 4, cr1, 8
+	SET_XER 0x00000000
+	LI32 r12, 0x00000000
+	LI32 r13, 0xFFFFFFFF
+	cmpw cr2, r12, r13
+	CHECK_CR 5, cr2, 4
+	cmplw cr2, r12, r13
+	CHECK_CR 6, cr2, 8
+	SET_XER 0x00000000
+	LI32 r12, 0x00000000
+	LI32 r13, 0x7FFFFFFF
+	cmpw cr3, r12, r13
+	CHECK_CR 7, cr3, 8
+	cmplw cr3, r12, r13
+	CHECK_CR 8, cr3, 8
+	SET_XER 0x00000000
+	LI32 r12, 0x00000000
+	LI32 r13, 0x80000000
+	cmpw cr4, r12, r13
+	CHECK_CR 9, cr4, 4
+	cmplw cr4, r12, r13
+	CHECK_CR 10, cr4, 8
+	SET_XER 0x00000000
+	LI32 r12, 0x00000000
+	LI32 r13, 0x00008000
+	cmpw cr5, r12, r13
+	CHECK_CR 11, cr5, 8
+	cmplw cr5, r12, r13
+	CHECK_CR 12, cr5, 8
+	SET_XER 0x00000000
+	LI32 r12, 0x00000000
+	LI32 r13, 0xFFFF8000
+	cmpw cr6, r12, r13
+	CHECK_CR 13, cr6, 4
+	cmplw cr6, r12, r13
+	CHECK_CR 14, cr6, 8
+	SET_XER 0x00000000
+	LI32 r12, 0x00000000
+	LI32 r13, 0x0000FFFF
+	cmpw cr7, r12, r13
+	CHECK_CR 15, cr7, 8
+	cmplw cr7, r12, r13
+	CHECK_CR 16, cr7, 8
+	SET_XER 0x80000000
+	LI32 r12, 0x00000001
+	LI32 r13, 0x00000000
+	cmpw cr0, r12, r13
+	CHECK_CR 17, cr0, 5
+	cmplw cr0, r12, r13
+	CHECK_CR 18, cr0, 5
+	SET_XER 0x80000000
+	LI32 r12, 0x00000001
+	LI32 r13, 0x00000001
+	cmpw cr1, r12, r13
+	CHECK_CR 19, cr1, 3
+	cmplw cr1, r12, r13
+	CHECK_CR 20, cr1, 3
+	SET_XER 0x80000000
+	LI32 r12, 0x00000001
+	LI32 r13, 0xFFFFFFFF
+	cmpw cr2, r12, r13
+	CHECK_CR 21, cr2, 5
+	cmplw cr2, r12, r13
+	CHECK_CR 22, cr2, 9
+	SET_XER 0x80000000
+	LI32 r12, 0x00000001
+	LI32 r13, 0x7FFFFFFF
+	cmpw cr3, r12, r13
+	CHECK_CR 23, cr3, 9
+	cmplw cr3, r12, r13
+	CHECK_CR 24, cr3, 9
+	SET_XER 0x80000000
+	LI32 r12, 0x00000001
+	LI32 r13, 0x80000000
+	cmpw cr4, r12, r13
+	CHECK_CR 25, cr4, 5
+	cmplw cr4, r12, r13
+	CHECK_CR 26, cr4, 9
+	SET_XER 0x80000000
+	LI32 r12, 0x00000001
+	LI32 r13, 0x00008000
+	cmpw cr5, r12, r13
+	CHECK_CR 27, cr5, 9
+	cmplw cr5, r12, r13
+	CHECK_CR 28, cr5, 9
+	SET_XER 0x80000000
+	LI32 r12, 0x00000001
+	LI32 r13, 0xFFFF8000
+	cmpw cr6, r12, r13
+	CHECK_CR 29, cr6, 5
+	cmplw cr6, r12, r13
+	CHECK_CR 30, cr6, 9
+	SET_XER 0x80000000
+	LI32 r12, 0x00000001
+	LI32 r13, 0x0000FFFF
+	cmpw cr7, r12, r13
+	CHECK_CR 31, cr7, 9
+	cmplw cr7, r12, r13
+	CHECK_CR 32, cr7, 9
+	SET_XER 0x00000000
+	LI32 r12, 0xFFFFFFFF
+	LI32 r13, 0x00000000
+	cmpw cr0, r12, r13
+	CHECK_CR 33, cr0, 8
+	cmplw cr0, r12, r13
+	CHECK_CR 34, cr0, 4
+	SET_XER 0x00000000
+	LI32 r12, 0xFFFFFFFF
+	LI32 r13, 0x00000001
+	cmpw cr1, r12, r13
+	CHECK_CR 35, cr1, 8
+	cmplw cr1, r12, r13
+	CHECK_CR 36, cr1, 4
+	SET_XER 0x00000000
+	LI32 r12, 0xFFFFFFFF
+	LI32 r13, 0xFFFFFFFF
+	cmpw cr2, r12, r13
+	CHECK_CR 37, cr2, 2
+	cmplw cr2, r12, r13
+	CHECK_CR 38, cr2, 2
+	SET_XER 0x00000000
+	LI32 r12, 0xFFFFFFFF
+	LI32 r13, 0x7FFFFFFF
+	cmpw cr3, r12, r13
+	CHECK_CR 39, cr3, 8
+	cmplw cr3, r12, r13
+	CHECK_CR 40, cr3, 4
+	SET_XER 0x00000000
+	LI32 r12, 0xFFFFFFFF
+	LI32 r13, 0x80000000
+	cmpw cr4, r12, r13
+	CHECK_CR 41, cr4, 4
+	cmplw cr4, r12, r13
+	CHECK_CR 42, cr4, 4
+	SET_XER 0x00000000
+	LI32 r12, 0xFFFFFFFF
+	LI32 r13, 0x00008000
+	cmpw cr5, r12, r13
+	CHECK_CR 43, cr5, 8
+	cmplw cr5, r12, r13
+	CHECK_CR 44, cr5, 4
+	SET_XER 0x00000000
+	LI32 r12, 0xFFFFFFFF
+	LI32 r13, 0xFFFF8000
+	cmpw cr6, r12, r13
+	CHECK_CR 45, cr6, 4
+	cmplw cr6, r12, r13
+	CHECK_CR 46, cr6, 4
+	SET_XER 0x00000000
+	LI32 r12, 0xFFFFFFFF
+	LI32 r13, 0x0000FFFF
+	cmpw cr7, r12, r13
+	CHECK_CR 47, cr7, 8
+	cmplw cr7, r12, r13
+	CHECK_CR 48, cr7, 4
+	SET_XER 0x80000000
+	LI32 r12, 0x7FFFFFFF
+	LI32 r13, 0x00000000
+	cmpw cr0, r12, r13
+	CHECK_CR 49, cr0, 5
+	cmplw cr0, r12, r13
+	CHECK_CR 50, cr0, 5
+	SET_XER 0x80000000
+	LI32 r12, 0x7FFFFFFF
+	LI32 r13, 0x00000001
+	cmpw cr1, r12, r13
+	CHECK_CR 51, cr1, 5
+	cmplw cr1, r12, r13
+	CHECK_CR 52, cr1, 5
+	SET_XER 0x80000000
+	LI32 r12, 0x7FFFFFFF
+	LI32 r13, 0xFFFFFFFF
+	cmpw cr2, r12, r13
+	CHECK_CR 53, cr2, 5
+	cmplw cr2, r12, r13
+	CHECK_CR 54, cr2, 9
+	SET_XER 0x80000000
+	LI32 r12, 0x7FFFFFFF
+	LI32 r13, 0x7FFFFFFF
+	cmpw cr3, r12, r13
+	CHECK_CR 55, cr3, 3
+	cmplw cr3, r12, r13
+	CHECK_CR 56, cr3, 3
+	SET_XER 0x80000000
+	LI32 r12, 0x7FFFFFFF
+	LI32 r13, 0x80000000
+	cmpw cr4, r12, r13
+	CHECK_CR 57, cr4, 5
+	cmplw cr4, r12, r13
+	CHECK_CR 58, cr4, 9
+	SET_XER 0x80000000
+	LI32 r12, 0x7FFFFFFF
+	LI32 r13, 0x00008000
+	cmpw cr5, r12, r13
+	CHECK_CR 59, cr5, 5
+	cmplw cr5, r12, r13
+	CHECK_CR 60, cr5, 5
+	SET_XER 0x80000000
+	LI32 r12, 0x7FFFFFFF
+	LI32 r13, 0xFFFF8000
+	cmpw cr6, r12, r13
+	CHECK_CR 61, cr6, 5
+	cmplw cr6, r12, r13
+	CHECK_CR 62, cr6, 9
+	SET_XER 0x80000000
+	LI32 r12, 0x7FFFFFFF
+	LI32 r13, 0x0000FFFF
+	cmpw cr7, r12, r13
+	CHECK_CR 63, cr7, 5
+	cmplw cr7, r12, r13
+	CHECK_CR 64, cr7, 5
+	SET_XER 0x00000000
+	LI32 r12, 0x80000000
+	LI32 r13, 0x00000000
+	cmpw cr0, r12, r13
+	CHECK_CR 65, cr0, 8
+	cmplw cr0, r12, r13
+	CHECK_CR 66, cr0, 4
+	SET_XER 0x00000000
+	LI32 r12, 0x80000000
+	LI32 r13, 0x00000001
+	cmpw cr1, r12, r13
+	CHECK_CR 67, cr1, 8
+	cmplw cr1, r12, r13
+	CHECK_CR 68, cr1, 4
+	SET_XER 0x00000000
+	LI32 r12, 0x80000000
+	LI32 r13, 0xFFFFFFFF
+	cmpw cr2, r12, r13
+	CHECK_CR 69, cr2, 8
+	cmplw cr2, r12, r13
+	CHECK_CR 70, cr2, 8
+	SET_XER 0x00000000
+	LI32 r12, 0x80000000
+	LI32 r13, 0x7FFFFFFF
+	cmpw cr3, r12, r13
+	CHECK_CR 71, cr3, 8
+	cmplw cr3, r12, r13
+	CHECK_CR 72, cr3, 4
+	SET_XER 0x00000000
+	LI32 r12, 0x80000000
+	LI32 r13, 0x80000000
+	cmpw cr4, r12, r13
+	CHECK_CR 73, cr4, 2
+	cmplw cr4, r12, r13
+	CHECK_CR 74, cr4, 2
+	SET_XER 0x00000000
+	LI32 r12, 0x80000000
+	LI32 r13, 0x00008000
+	cmpw cr5, r12, r13
+	CHECK_CR 75, cr5, 8
+	cmplw cr5, r12, r13
+	CHECK_CR 76, cr5, 4
+	SET_XER 0x00000000
+	LI32 r12, 0x80000000
+	LI32 r13, 0xFFFF8000
+	cmpw cr6, r12, r13
+	CHECK_CR 77, cr6, 8
+	cmplw cr6, r12, r13
+	CHECK_CR 78, cr6, 8
+	SET_XER 0x00000000
+	LI32 r12, 0x80000000
+	LI32 r13, 0x0000FFFF
+	cmpw cr7, r12, r13
+	CHECK_CR 79, cr7, 8
+	cmplw cr7, r12, r13
+	CHECK_CR 80, cr7, 4
+	SET_XER 0x80000000
+	LI32 r12, 0x00008000
+	LI32 r13, 0x00000000
+	cmpw cr0, r12, r13
+	CHECK_CR 81, cr0, 5
+	cmplw cr0, r12, r13
+	CHECK_CR 82, cr0, 5
+	SET_XER 0x80000000
+	LI32 r12, 0x00008000
+	LI32 r13, 0x00000001
+	cmpw cr1, r12, r13
+	CHECK_CR 83, cr1, 5
+	cmplw cr1, r12, r13
+	CHECK_CR 84, cr1, 5
+	SET_XER 0x80000000
+	LI32 r12, 0x00008000
+	LI32 r13, 0xFFFFFFFF
+	cmpw cr2, r12, r13
+	CHECK_CR 85, cr2, 5
+	cmplw cr2, r12, r13
+	CHECK_CR 86, cr2, 9
+	SET_XER 0x80000000
+	LI32 r12, 0x00008000
+	LI32 r13, 0x7FFFFFFF
+	cmpw cr3, r12, r13
+	CHECK_CR 87, cr3, 9
+	cmplw cr3, r12, r13
+	CHECK_CR 88, cr3, 9
+	SET_XER 0x80000000
+	LI32 r12, 0x00008000
+	LI32 r13, 0x80000000
+	cmpw cr4, r12, r13
+	CHECK_CR 89, cr4, 5
+	cmplw cr4, r12, r13
+	CHECK_CR 90, cr4, 9
+	SET_XER 0x80000000
+	LI32 r12, 0x00008000
+	LI32 r13, 0x00008000
+	cmpw cr5, r12, r13
+	CHECK_CR 91, cr5, 3
+	cmplw cr5, r12, r13
+	CHECK_CR 92, cr5, 3
+	SET_XER 0x80000000
+	LI32 r12, 0x00008000
+	LI32 r13, 0xFFFF8000
+	cmpw cr6, r12, r13
+	CHECK_CR 93, cr6, 5
+	cmplw cr6, r12, r13
+	CHECK_CR 94, cr6, 9
+	SET_XER 0x80000000
+	LI32 r12, 0x00008000
+	LI32 r13, 0x0000FFFF
+	cmpw cr7, r12, r13
+	CHECK_CR 95, cr7, 9
+	cmplw cr7, r12, r13
+	CHECK_CR 96, cr7, 9
+	SET_XER 0x00000000
+	LI32 r12, 0xFFFF8000
+	LI32 r13, 0x00000000
+	cmpw cr0, r12, r13
+	CHECK_CR 97, cr0, 8
+	cmplw cr0, r12, r13
+	CHECK_CR 98, cr0, 4
+	SET_XER 0x00000000
+	LI32 r12, 0xFFFF8000
+	LI32 r13, 0x00000001
+	cmpw cr1, r12, r13
+	CHECK_CR 99, cr1, 8
+	cmplw cr1, r12, r13
+	CHECK_CR 100, cr1, 4
+	SET_XER 0x00000000
+	LI32 r12, 0xFFFF8000
+	LI32 r13, 0xFFFFFFFF
+	cmpw cr2, r12, r13
+	CHECK_CR 101, cr2, 8
+	cmplw cr2, r12, r13
+	CHECK_CR 102, cr2, 8
+	SET_XER 0x00000000
+	LI32 r12, 0xFFFF8000
+	LI32 r13, 0x7FFFFFFF
+	cmpw cr3, r12, r13
+	CHECK_CR 103, cr3, 8
+	cmplw cr3, r12, r13
+	CHECK_CR 104, cr3, 4
+	SET_XER 0x00000000
+	LI32 r12, 0xFFFF8000
+	LI32 r13, 0x80000000
+	cmpw cr4, r12, r13
+	CHECK_CR 105, cr4, 4
+	cmplw cr4, r12, r13
+	CHECK_CR 106, cr4, 4
+	SET_XER 0x00000000
+	LI32 r12, 0xFFFF8000
+	LI32 r13, 0x00008000
+	cmpw cr5, r12, r13
+	CHECK_CR 107, cr5, 8
+	cmplw cr5, r12, r13
+	CHECK_CR 108, cr5, 4
+	SET_XER 0x00000000
+	LI32 r12, 0xFFFF8000
+	LI32 r13, 0xFFFF8000
+	cmpw cr6, r12, r13
+	CHECK_CR 109, cr6, 2
+	cmplw cr6, r12, r13
+	CHECK_CR 110, cr6, 2
+	SET_XER 0x00000000
+	LI32 r12, 0xFFFF8000
+	LI32 r13, 0x0000FFFF
+	cmpw cr7, r12, r13
+	CHECK_CR 111, cr7, 8
+	cmplw cr7, r12, r13
+	CHECK_CR 112, cr7, 4
+	SET_XER 0x80000000
+	LI32 r12, 0x0000FFFF
+	LI32 r13, 0x00000000
+	cmpw cr0, r12, r13
+	CHECK_CR 113, cr0, 5
+	cmplw cr0, r12, r13
+	CHECK_CR 114, cr0, 5
+	SET_XER 0x80000000
+	LI32 r12, 0x0000FFFF
+	LI32 r13, 0x00000001
+	cmpw cr1, r12, r13
+	CHECK_CR 115, cr1, 5
+	cmplw cr1, r12, r13
+	CHECK_CR 116, cr1, 5
+	SET_XER 0x80000000
+	LI32 r12, 0x0000FFFF
+	LI32 r13, 0xFFFFFFFF
+	cmpw cr2, r12, r13
+	CHECK_CR 117, cr2, 5
+	cmplw cr2, r12, r13
+	CHECK_CR 118, cr2, 9
+	SET_XER 0x80000000
+	LI32 r12, 0x0000FFFF
+	LI32 r13, 0x7FFFFFFF
+	cmpw cr3, r12, r13
+	CHECK_CR 119, cr3, 9
+	cmplw cr3, r12, r13
+	CHECK_CR 120, cr3, 9
+	SET_XER 0x80000000
+	LI32 r12, 0x0000FFFF
+	LI32 r13, 0x80000000
+	cmpw cr4, r12, r13
+	CHECK_CR 121, cr4, 5
+	cmplw cr4, r12, r13
+	CHECK_CR 122, cr4, 9
+	SET_XER 0x80000000
+	LI32 r12, 0x0000FFFF
+	LI32 r13, 0x00008000
+	cmpw cr5, r12, r13
+	CHECK_CR 123, cr5, 5
+	cmplw cr5, r12, r13
+	CHECK_CR 124, cr5, 5
+	SET_XER 0x80000000
+	LI32 r12, 0x0000FFFF
+	LI32 r13, 0xFFFF8000
+	cmpw cr6, r12, r13
+	CHECK_CR 125, cr6, 5
+	cmplw cr6, r12, r13
+	CHECK_CR 126, cr6, 9
+	SET_XER 0x80000000
+	LI32 r12, 0x0000FFFF
+	LI32 r13, 0x0000FFFF
+	cmpw cr7, r12, r13
+	CHECK_CR 127, cr7, 3
+	cmplw cr7, r12, r13
+	CHECK_CR 128, cr7, 3
+
+	//---- cmpwi (simm sign extends) / cmplwi (uimm zero extends)
+	SET_XER 0x00000000
+	LI32 r12, 0x00000000
+	cmpwi cr0, r12, 0
+	CHECK_CR 129, cr0, 2
+	cmplwi cr0, r12, 0x0000
+	CHECK_CR 130, cr0, 2
+	SET_XER 0x00000000
+	LI32 r12, 0x00000000
+	cmpwi cr1, r12, 1
+	CHECK_CR 131, cr1, 8
+	cmplwi cr1, r12, 0x0001
+	CHECK_CR 132, cr1, 8
+	SET_XER 0x00000000
+	LI32 r12, 0x00000000
+	cmpwi cr2, r12, -1
+	CHECK_CR 133, cr2, 4
+	cmplwi cr2, r12, 0xFFFF
+	CHECK_CR 134, cr2, 8
+	SET_XER 0x00000000
+	LI32 r12, 0x00000000
+	cmpwi cr3, r12, 32767
+	CHECK_CR 135, cr3, 8
+	cmplwi cr3, r12, 0x7FFF
+	CHECK_CR 136, cr3, 8
+	SET_XER 0x00000000
+	LI32 r12, 0x00000000
+	cmpwi cr4, r12, -32768
+	CHECK_CR 137, cr4, 4
+	cmplwi cr4, r12, 0x8000
+	CHECK_CR 138, cr4, 8
+	SET_XER 0x00000000
+	LI32 r12, 0x00000001
+	cmpwi cr5, r12, 0
+	CHECK_CR 139, cr5, 4
+	cmplwi cr5, r12, 0x0000
+	CHECK_CR 140, cr5, 4
+	SET_XER 0x00000000
+	LI32 r12, 0x00000001
+	cmpwi cr6, r12, 1
+	CHECK_CR 141, cr6, 2
+	cmplwi cr6, r12, 0x0001
+	CHECK_CR 142, cr6, 2
+	SET_XER 0x00000000
+	LI32 r12, 0x00000001
+	cmpwi cr7, r12, -1
+	CHECK_CR 143, cr7, 4
+	cmplwi cr7, r12, 0xFFFF
+	CHECK_CR 144, cr7, 8
+	SET_XER 0x80000000
+	LI32 r12, 0x00000001
+	cmpwi cr0, r12, 32767
+	CHECK_CR 145, cr0, 9
+	cmplwi cr0, r12, 0x7FFF
+	CHECK_CR 146, cr0, 9
+	SET_XER 0x80000000
+	LI32 r12, 0x00000001
+	cmpwi cr1, r12, -32768
+	CHECK_CR 147, cr1, 5
+	cmplwi cr1, r12, 0x8000
+	CHECK_CR 148, cr1, 9
+	SET_XER 0x80000000
+	LI32 r12, 0xFFFFFFFF
+	cmpwi cr2, r12, 0
+	CHECK_CR 149, cr2, 9
+	cmplwi cr2, r12, 0x0000
+	CHECK_CR 150, cr2, 5
+	SET_XER 0x80000000
+	LI32 r12, 0xFFFFFFFF
+	cmpwi cr3, r12, 1
+	CHECK_CR 151, cr3, 9
+	cmplwi cr3, r12, 0x0001
+	CHECK_CR 152, cr3, 5
+	SET_XER 0x80000000
+	LI32 r12, 0xFFFFFFFF
+	cmpwi cr4, r12, -1
+	CHECK_CR 153, cr4, 3
+	cmplwi cr4, r12, 0xFFFF
+	CHECK_CR 154, cr4, 5
+	SET_XER 0x80000000
+	LI32 r12, 0xFFFFFFFF
+	cmpwi cr5, r12, 32767
+	CHECK_CR 155, cr5, 9
+	cmplwi cr5, r12, 0x7FFF
+	CHECK_CR 156, cr5, 5
+	SET_XER 0x80000000
+	LI32 r12, 0xFFFFFFFF
+	cmpwi cr6, r12, -32768
+	CHECK_CR 157, cr6, 5
+	cmplwi cr6, r12, 0x8000
+	CHECK_CR 158, cr6, 5
+	SET_XER 0x80000000
+	LI32 r12, 0x7FFFFFFF
+	cmpwi cr7, r12, 0
+	CHECK_CR 159, cr7, 5
+	cmplwi cr7, r12, 0x0000
+	CHECK_CR 160, cr7, 5
+	SET_XER 0x00000000
+	LI32 r12, 0x7FFFFFFF
+	cmpwi cr0, r12, 1
+	CHECK_CR 161, cr0, 4
+	cmplwi cr0, r12, 0x0001
+	CHECK_CR 162, cr0, 4
+	SET_XER 0x00000000
+	LI32 r12, 0x7FFFFFFF
+	cmpwi cr1, r12, -1
+	CHECK_CR 163, cr1, 4
+	cmplwi cr1, r12, 0xFFFF
+	CHECK_CR 164, cr1, 4
+	SET_XER 0x00000000
+	LI32 r12, 0x7FFFFFFF
+	cmpwi cr2, r12, 32767
+	CHECK_CR 165, cr2, 4
+	cmplwi cr2, r12, 0x7FFF
+	CHECK_CR 166, cr2, 4
+	SET_XER 0x00000000
+	LI32 r12, 0x7FFFFFFF
+	cmpwi cr3, r12, -32768
+	CHECK_CR 167, cr3, 4
+	cmplwi cr3, r12, 0x8000
+	CHECK_CR 168, cr3, 4
+	SET_XER 0x00000000
+	LI32 r12, 0x80000000
+	cmpwi cr4, r12, 0
+	CHECK_CR 169, cr4, 8
+	cmplwi cr4, r12, 0x0000
+	CHECK_CR 170, cr4, 4
+	SET_XER 0x00000000
+	LI32 r12, 0x80000000
+	cmpwi cr5, r12, 1
+	CHECK_CR 171, cr5, 8
+	cmplwi cr5, r12, 0x0001
+	CHECK_CR 172, cr5, 4
+	SET_XER 0x00000000
+	LI32 r12, 0x80000000
+	cmpwi cr6, r12, -1
+	CHECK_CR 173, cr6, 8
+	cmplwi cr6, r12, 0xFFFF
+	CHECK_CR 174, cr6, 4
+	SET_XER 0x00000000
+	LI32 r12, 0x80000000
+	cmpwi cr7, r12, 32767
+	CHECK_CR 175, cr7, 8
+	cmplwi cr7, r12, 0x7FFF
+	CHECK_CR 176, cr7, 4
+	SET_XER 0x80000000
+	LI32 r12, 0x80000000
+	cmpwi cr0, r12, -32768
+	CHECK_CR 177, cr0, 9
+	cmplwi cr0, r12, 0x8000
+	CHECK_CR 178, cr0, 5
+	SET_XER 0x80000000
+	LI32 r12, 0x00008000
+	cmpwi cr1, r12, 0
+	CHECK_CR 179, cr1, 5
+	cmplwi cr1, r12, 0x0000
+	CHECK_CR 180, cr1, 5
+	SET_XER 0x80000000
+	LI32 r12, 0x00008000
+	cmpwi cr2, r12, 1
+	CHECK_CR 181, cr2, 5
+	cmplwi cr2, r12, 0x0001
+	CHECK_CR 182, cr2, 5
+	SET_XER 0x80000000
+	LI32 r12, 0x00008000
+	cmpwi cr3, r12, -1
+	CHECK_CR 183, cr3, 5
+	cmplwi cr3, r12, 0xFFFF
+	CHECK_CR 184, cr3, 9
+	SET_XER 0x80000000
+	LI32 r12, 0x00008000
+	cmpwi cr4, r12, 32767
+	CHECK_CR 185, cr4, 5
+	cmplwi cr4, r12, 0x7FFF
+	CHECK_CR 186, cr4, 5
+	SET_XER 0x80000000
+	LI32 r12, 0x00008000
+	cmpwi cr5, r12, -32768
+	CHECK_CR 187, cr5, 5
+	cmplwi cr5, r12, 0x8000
+	CHECK_CR 188, cr5, 3
+	SET_XER 0x80000000
+	LI32 r12, 0xFFFF8000
+	cmpwi cr6, r12, 0
+	CHECK_CR 189, cr6, 9
+	cmplwi cr6, r12, 0x0000
+	CHECK_CR 190, cr6, 5
+	SET_XER 0x80000000
+	LI32 r12, 0xFFFF8000
+	cmpwi cr7, r12, 1
+	CHECK_CR 191, cr7, 9
+	cmplwi cr7, r12, 0x0001
+	CHECK_CR 192, cr7, 5
+	SET_XER 0x00000000
+	LI32 r12, 0xFFFF8000
+	cmpwi cr0, r12, -1
+	CHECK_CR 193, cr0, 8
+	cmplwi cr0, r12, 0xFFFF
+	CHECK_CR 194, cr0, 4
+	SET_XER 0x00000000
+	LI32 r12, 0xFFFF8000
+	cmpwi cr1, r12, 32767
+	CHECK_CR 195, cr1, 8
+	cmplwi cr1, r12, 0x7FFF
+	CHECK_CR 196, cr1, 4
+	SET_XER 0x00000000
+	LI32 r12, 0xFFFF8000
+	cmpwi cr2, r12, -32768
+	CHECK_CR 197, cr2, 2
+	cmplwi cr2, r12, 0x8000
+	CHECK_CR 198, cr2, 4
+	SET_XER 0x00000000
+	LI32 r12, 0x0000FFFF
+	cmpwi cr3, r12, 0
+	CHECK_CR 199, cr3, 4
+	cmplwi cr3, r12, 0x0000
+	CHECK_CR 200, cr3, 4
+	SET_XER 0x00000000
+	LI32 r12, 0x0000FFFF
+	cmpwi cr4, r12, 1
+	CHECK_CR 201, cr4, 4
+	cmplwi cr4, r12, 0x0001
+	CHECK_CR 202, cr4, 4
+	SET_XER 0x00000000
+	LI32 r12, 0x0000FFFF
+	cmpwi cr5, r12, -1
+	CHECK_CR 203, cr5, 4
+	cmplwi cr5, r12, 0xFFFF
+	CHECK_CR 204, cr5, 2
+	SET_XER 0x00000000
+	LI32 r12, 0x0000FFFF
+	cmpwi cr6, r12, 32767
+	CHECK_CR 205, cr6, 4
+	cmplwi cr6, r12, 0x7FFF
+	CHECK_CR 206, cr6, 4
+	SET_XER 0x00000000
+	LI32 r12, 0x0000FFFF
+	cmpwi cr7, r12, -32768
+	CHECK_CR 207, cr7, 4
+	cmplwi cr7, r12, 0x8000
+	CHECK_CR 208, cr7, 4
+	//other cr fields kept
+	LI32 r12, 0x00000001
+	cmpwi cr3, r12, 0
+	cmpwi cr5, r12, 2
+	cmpwi cr4, r12, 1
+	CHECK_CR 209, cr3, 4
+	CHECK_CR 210, cr5, 8
+	CHECK_CR 211, cr4, 2
+
+	//---- tw / twi that do not trap (a trap would kill the oracle and stop nullGC's run)
+	//the trapping forms are in int_trap.S
+	LI32 r12, 0x00000001
+	LI32 r13, 0x00000002
+	tw 13, r12, r13
+	twi 13, r12, 2
+	LI32 r12, 0xFFFFFFFF
+	LI32 r13, 0x00000001
+	tw 14, r12, r13
+	twi 14, r12, 1
+	LI32 r12, 0x00000005
+	LI32 r13, 0x00000005
+	tw 27, r12, r13
+	twi 27, r12, 5
+	LI32 r12, 0x80000000
+	LI32 r13, 0x7FFFFFFF
+	tw 14, r12, r13
+	tw 0, r12, r12
+	twi 0, r12, 0
+	LI32 r12, 0x00001234
+	CHECK 212, r12, 0x00001234
+
+	TEST_END
