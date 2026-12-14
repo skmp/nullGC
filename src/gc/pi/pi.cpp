@@ -3,6 +3,7 @@
 #include "gc/gc_context.h"
 #include "gc/mmio.h"
 #include "gc/gekko/exceptions.h"
+#include "gc/gx/gx.h"
 
 #define pi (gc_ctx()->pi)
 
@@ -12,6 +13,13 @@ static __thread bool pi_async;
 void pi_irq_thread_async()
 {
 	pi_async = true;
+}
+
+bool pi_irq_defer(bool on)
+{
+	bool o = pi_async;
+	pi_async = on;
+	return o;
 }
 
 u32 pi_irq_active()
@@ -48,6 +56,8 @@ static u32 pi_r32(u32 off)
 	switch (off)
 	{
 	case PI_INTSR:
+		//gx raises (finish , token , cp) are seen at the same time in both gx modes
+		gx_poll();
 		return __atomic_load_n(&pi.intsr, __ATOMIC_ACQUIRE) | (__atomic_load_n(&pi.rsw_pressed, __ATOMIC_ACQUIRE) ? 0 : PI_RSWST);
 	case PI_INTMR:
 		return pi.intmr;
@@ -80,17 +90,26 @@ static void pi_w32(u32 off, u32 v)
 		ext_irq_changed();
 		return;
 	case PI_FIFO_BASE:
+		gx_park();
 		pi.fifo_base = v & PI_FIFO_ADDR;
+		gx_unpark();
 		return;
 	case PI_FIFO_END:
+		gx_park();
 		pi.fifo_end = v & PI_FIFO_ADDR;
+		gx_unpark();
 		return;
 	case PI_FIFO_WPTR:
+		gx_park();
 		pi.fifo_wptr = v & (PI_FIFO_ADDR | PI_FIFO_WRAP);
+		gx_unpark();
 		return;
 	case PI_FIFO_RESET:
-		//fifo abort/reset , stored only (the cpu side pipe has nothing in flight)
+		//fifo abort/reset (the sdk's abort frame pulses bit 0) : the cpu side pipe has nothing in flight ,
+		//the gp drops a draw that still waits for vertices and starts at a command again
 		pi.fifo_reset = v;
+		if (v & 1)
+			gx_fifo_abort();
 		return;
 	case PI_RESET:
 		printf("pi: reset reg <- 0x%X\n", v);

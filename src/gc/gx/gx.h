@@ -1,0 +1,66 @@
+#pragma once
+#include "types.h"
+
+//gx : the cp fifo consumer and the graphics pipeline behind it
+//the cpu (gather pipe , gp_burst) writes commands into the fifo in guest ram , the consumer reads them on
+//its own thread (or inline on the cpu thread w/ --gx-inline : single core hosts) .
+//both modes run the same gx_drain() . the cpu and the gx thread share only guest ram , gc_ctx()->gx
+//(gx_shared , atomics) , the pi/pe irq atomics and the park handshake below
+//both are deterministic and give the same results (sync points below) , except for a guest that reads
+//ram the gx writes (efb copies) or rewrites ram the gx reads w/o waiting for a draw done/token first :
+//inline the gx is done w/ a command when its burst lands , threaded at the next sync point
+//
+//fifo model : the cp ring is [base , end+32) (end is the last 32 byte slot , like the pi) , dist is the
+//byte count queued (the hw rw distance) . bursts add 32 when the cp is linked (CP_CR_LINK) , the
+//consumer subtracts what it executed . a command is only consumed whole (draws : whole vertices) ,
+//commands across the ring end are read through a bounce buffer . rptr/dist are published w/ release ,
+//the cpu's CP_SR/RD_PTR/WR_PTR/DIST reads are built from them
+//back pressure : a burst waits while the ring is full and the consumer can make progress
+//(--gx-watermarks : also hi/lo watermark sr bits + cp irq , the sdk overflow handler way)
+
+//block hooks (gc.cpp)
+bool gx_init();
+void gx_reset();
+void gx_term();
+//consumer thread , gc_reset/gc_term stop it before touching any state , gc_reset starts it again
+//(not in inline mode) . threaded raises go through pi_irq_thread_async
+void gx_start();
+void gx_stop();
+//inline mode (gc_cfg.gx_inline) in effect
+bool gx_is_inline();
+
+//cpu side , gather pipe (gp_burst , linked) : reserve waits for room (back pressure) before the burst
+//lands in ram , written publishes it (wptr , dist , doorbell ; inline : drains)
+void gx_fifo_reserve();
+void gx_fifo_written();
+
+//cpu side , CP mmio (cp.cpp)
+//sr bits from the live state (CP_SR_*) , pointers , distance
+u16 gx_cp_sr();
+u32 gx_cp_rptr();
+u32 gx_cp_wptr();
+u32 gx_cp_dist();
+//fifo config / cr writes : park stops the consumer at a command boundary (waits) , apply the change ,
+//unpark lets it go on (inline : drains what's now runnable)
+void gx_park();
+void gx_unpark();
+//after cp.fifo / cp.cr changed (parked) : re reads base/end/bp/watermarks/cr into the consumer config ,
+//ptr : CP_F_WPTR/RPTR/DIST written (index) or ~0
+void gx_cfg_changed(u32 ptr);
+//CP_CLEAR : clears the overflow/underflow bits
+void gx_cp_clear(u16 bits);
+
+//cpu side sync points : everything the cpu can observe of the gx (cp/pe/pi regs , the pi irq lines at
+//interrupt checks , the xfb at vi scan out) is taken after a poll , so threaded mode shows the cpu
+//exactly what inline mode does (inline drains at every burst) : the gx takes no emulated time
+//inline : drains , threaded : waits until the consumer did all it can (fifo drained , parked on a
+//breakpoint , or out of data) , two atomic loads when it's idle
+void gx_poll();
+//poll + the triangles still batched go to the backend , before efb peek/poke and in tests
+void gx_sync();
+//pi fifo reset (PI 0x18 bit 0) : the consumer drops a draw waiting for vertices
+void gx_fifo_abort();
+
+//cpu efb aperture 0xC8000000 (0x08000000) , syncs first
+u32 gx_efb_read(u32 addr, u32 sz);
+void gx_efb_write(u32 addr, u32 v, u32 sz);

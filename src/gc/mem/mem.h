@@ -3,7 +3,6 @@
 #include "gmem.h"
 #include "_vmem.h"
 
-#define EFB_SIZE (2*1024*1024)
 bool mem_init();
 void mem_reset();
 void mem_term();
@@ -75,5 +74,3 @@ static INLINE void WriteMem64(u32 ea, u64 v)
 
 bool IsOnRam(u32 address);
 u32 GetRamPageFromAddress(u32 RamAddress);
-
-extern VArray efb;

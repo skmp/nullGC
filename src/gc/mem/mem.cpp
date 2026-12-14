@@ -3,6 +3,7 @@
 #include "l2cache.h"
 #include "gc/mmio.h"
 #include "gc/cp/cp.h"
+#include "gc/gx/gx.h"
 #include "gc/pe/pe.h"
 #include "gc/vi/vi.h"
 #include "gc/pi/pi.h"
@@ -13,9 +14,7 @@
 #include "gc/exi/exi.h"
 #include "gc/ai/ai.h"
 
-VArray efb;
-
-//write gather pipe , the gx side (consumer thread) is phase 4
+//write gather pipe , bursts go to the pi fifo , the cp (gc/gx) reads them when linked
 template<u32 sz>
 void GX_FIFO_Write(u32 addr, u32 data)
 {
@@ -35,6 +34,8 @@ void gp_burst()
 	{
 		u32 wptr = p->fifo_wptr & PI_FIFO_ADDR;
 
+		//room in the cp ring first (back pressure) , then the bytes , then the cp sees them
+		gx_fifo_reserve();
 		//buffer bytes [0,32) -> ram [wptr,wptr+32) , same layout , one copy
 		if (wptr <= RAM_SIZE - GP_BURST)
 			memcpy(gptr(wptr, GP_BURST), gp_ptr(c, 0, GP_BURST), GP_BURST);
@@ -46,7 +47,7 @@ void gp_burst()
 			p->fifo_wptr = p->fifo_base | PI_FIFO_WRAP;
 		else
 			p->fifo_wptr = (p->fifo_wptr & PI_FIFO_WRAP) | (wptr + GP_BURST);
-		cp_fifo_written(wptr);
+		gx_fifo_written();
 
 		//move the bytes that crossed down
 		u32 left = c->gp_fill - GP_BURST;
@@ -173,33 +174,27 @@ void WriteMem_regs(u32 addr, u32 data)
 	regs_write(addr, data, sz);
 }
 
-//efb cpu peek/poke aperture : it answers on hw (no bus error) , not modeled until gx (phase 4)
-static bool efb_warned;
+//efb cpu peek/poke aperture , the gx backend answers (after the gx side is synced)
 template<u32 sz>
 u32 ReadMem_efb(u32 addr)
 {
-	if (!efb_warned)
-		printf("mem: efb access (r%u 0x%08X) , not modeled , reads 0\n", sz * 8, addr);
-	efb_warned = true;
-	return 0;
+	return gx_efb_read(addr, sz);
 }
 
 template<u32 sz>
 void WriteMem_efb(u32 addr, u32 data)
 {
-	if (!efb_warned)
-		printf("mem: efb access (w%u 0x%08X) , not modeled , ignored\n", sz * 8, addr);
-	efb_warned = true;
+	gx_efb_write(addr, data, sz);
 }
 
 //do default memmap ;)
 //ram (0x0/0x8/0xC 24MB) is gmem , mem_ram_pa , never gets to the handlers
 void mem_map_defualt()
 {
-	//0xc8000000 Embedded Framebuffer (EFB) , 0x08000000 physical , x << 2 | y << 12 : a stub till gx
+	//0xc8000000 Embedded Framebuffer (EFB) , 0x08000000 physical , x << 2 | y << 12 , z buffer at +0x400000
 	_vmem_handler efb_rw = _vmem_register_handler_Template(ReadMem_efb, WriteMem_efb);
-	_vmem_map_handler(efb_rw, 0xC800, 0xC83F);
-	_vmem_map_handler(efb_rw, 0x0800, 0x083F);
+	_vmem_map_handler(efb_rw, 0xC800, 0xC87F);
+	_vmem_map_handler(efb_rw, 0x0800, 0x087F);
 
 	//0xCC000000     Hardware registers , 0x0C000000 physical
 	_vmem_handler reg_rw = _vmem_register_handler_Template(ReadMem_regs, WriteMem_regs);
@@ -215,7 +210,6 @@ void mem_map_defualt()
 bool mem_init()
 {
 	fverify(gmem_init());
-	fverify(efb.Init(EFB_SIZE));
 
 	_vmem_reset();
 	return true;
@@ -224,7 +218,6 @@ bool mem_init()
 void mem_reset()
 {
 	g_fill(0, 0, RAM_SIZE);
-	efb.Zero();
 	gp_reset();
 	l2c_reset();
 	_vmem_reset();
@@ -235,7 +228,6 @@ void mem_term()
 {
 	_vmem_term();
 	gmem_term();
-	efb.Term();
 }
 
 //slow path , ram that straddles the end goes a byte at a time

@@ -2,9 +2,10 @@
 #include "types.h"
 #include "cp_state.h"
 
-//cp : command processor , 0xCC000000 , 16 bit regs
-//phase 3 : the gp is always idle (sr read idle + command idle) , fifo regs read back , no parsing ,
-//no cp interrupt (PI_INT_CP) ; phase 4 (gx consumer thread) fills the cp_* hooks
+//cp : command processor , 0xCC000000 , 16 bit regs , the mmio side
+//the fifo consumer and command decode are gc/gx (gx.h) : sr , rptr/wptr/dist read back from its live state ,
+//fifo config / cr writes park the consumer while they change (gx_park) , the cp irq (PI_INT_CP) comes from
+//there too (breakpoint , watermarks)
 
 #define CP_SR 0x00
 #define CP_CR 0x02
@@ -39,12 +40,6 @@
 #define CP_CR_UNF_INT 8
 #define CP_CR_LINK 16
 #define CP_CR_BP_INT 32
-
-//phase 4 hooks , no-ops now
-//the gather pipe moved the pi wptr (32 bytes at pa) , doorbell for the consumer when linked
-void cp_fifo_written(u32 wptr);
-//the gp is done w/ everything queued
-bool cp_idle();
 
 u32 cp_read(u32 off, u32 sz);
 void cp_write(u32 off, u32 v, u32 sz);

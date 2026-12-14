@@ -1,0 +1,46 @@
+#pragma once
+#include "types.h"
+#include "gx_types.h"
+
+//gx backend : consumes screen space triangles + bp state , runs the bp operations (efb copy/clear ,
+//tmem preload , tlut load , texture invalidate) in stream order , answers the cpu efb aperture
+//backend agnostic on purpose : no host gpu objects in here , the efb (fb) and tmem/texture cache (tc)
+//are the backend's own (webgpu : unified storage buffers , mister : sdram) , textures are found from
+//the bp regs in the snapshot (BP_TX_* , BP_PRELOAD_* , BP_TLUT_*) and guest ram
+//
+//threads : every call but peek/poke comes from the gx thread (or the cpu thread w/ --gx-inline) ,
+//in command stream order , a draw may also come from the cpu thread in gx_sync() (the gx side idle) .
+//peek/poke come from the cpu thread after gx_sync() , the gx side is idle then
+//
+//state : st is the live bp register file (gx_bp) , only valid during the call , st->seq changes when
+//any register changed , a backend that defers work copies it
+struct gx_backend
+{
+	const char* name;
+	bool (*init)();
+	void (*reset)();//gc_reset , the efb/tmem contents are cleared
+	void (*term)();
+
+	//n triangles , all drawn w/ the state in st
+	void (*draw)(const gx_snap* st, const gx_tri* t, u32 n);
+
+	//a bp write that is an operation , st already has it stored
+	//BP_COPY (efb -> xfb / texture , clear) , BP_PRELOAD , BP_TLUT_LOAD , BP_TEX_INVAL
+	void (*op)(const gx_snap* st, u32 reg);
+
+	//draw done / token : everything submitted before must be done (or at least ordered before anything
+	//the cpu can observe : efb copies in guest ram , peek) when this returns , the pe irq follows
+	void (*sync)();
+
+	//cpu efb aperture , x 0-1023 , y 0-1023 , z : the z buffer instead of color
+	//color values are argb8 (pe alpha read mode , PE_CFG) , z 24 bit
+	u32 (*peek)(u32 x, u32 y, bool z);
+	void (*poke)(u32 x, u32 y, bool z, u32 v);
+};
+
+//the backends , gc_cfg.gx_backend picks one (--gx-backend name) , default sw
+extern gx_backend gx_be_null;
+extern gx_backend gx_be_sw;
+
+//the active one , set by gx_init
+extern gx_backend* gx_be;
