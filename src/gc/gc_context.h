@@ -7,57 +7,17 @@
 //le : just above guest word 0 (base+4) , be : below base
 //hot cpu state first so the dynarec reaches it w/ short [base+imm] forms
 
-struct floatreg
+//one fpr , a pair of doubles , in guest memory order (like ram , byte reversed on le)
+//so a psq pair (ps0 at a , ps1 at a+4) maps lane to field , always use .ps0/.ps1 by name
+struct fpr_pair
 {
-	union
-	{
-		struct
-		{
-			f32 ps0;
-			f32 ps1;
-		};
-		struct
-		{
-			u32 ps0_hex;
-			u32 ps1_hex;
-		};
-		f64 sd;
-		u64 u64_hex;
-	};
-};
-
-struct msr_type
-{
-	//0000 0000 0000 0 POW 0 ILE EE PR FP ME FE0 SE BE FE1 0 IP IR DR 00 RI LE
-	union
-	{
-		struct
-		{
-			u32 resf1:4;//0000
-			u32 resf2:4;//0000
-			u32 resf3:4;//0000
-			u32 resb1:1;//0
-			u32 POW:1;//POW
-			u32 resb2:1;//0
-			u32 ILE:1;//ILE
-			u32 EE:1;//EE
-			u32 PR:1;//PR
-			u32 FP:1;//FP
-			u32 ME:1;//ME
-			u32 FE0:1;//FE0
-			u32 SE:1;//SE
-			u32 BE:1;//BE
-			u32 FE1:1;//FE1
-			u32 resb3:1;//0
-			u32 IP:1;//IP
-			u32 IR:1;//IR
-			u32 DR:1;//DR
-			u32 resf4:2;//00
-			u32 RI:1;//RI
-			u32 LE:1;//LE
-		};
-		u32 full;
-	};
+#if HOST_BIG_ENDIAN
+	f64 ps0;
+	f64 ps1;
+#else
+	f64 ps1;
+	f64 ps0;
+#endif
 };
 
 struct cr_struct
@@ -94,17 +54,30 @@ struct gx_shared
 struct gc_context
 {
 	//cpu
-	//fpr block is sized for 32x16 (phase 2 ps pairs) , only the first half is used now
-	floatreg fpr[32];
-	u64 fpr_rsvd[32];
+	//32x16 fpr block , in vldr reach
+	fpr_pair fpr[32];
 
 	u32 gpr[32];
 	cr_struct cr[8];
 	xer_struct xer;
 	u32 pc;
-	msr_type msr;
+	u32 npc;//next pc , branches/exceptions write it
+	u32 msr;
 	u32 fpscr;
 	u32 cnt;
+	u32 exc_pending;//EXC_PEND_* , async exceptions waiting for msr[ee]
+
+	//lwarx/stwcx. reservation
+	u32 resv_addr;
+	u32 resv_valid;
+
+	//segment registers (mtsr/mfsr) , stored only
+	u32 sr[16];
+
+	//tb/dec , see gekko/timer.h
+	u64 tb_ofs;//tb = ticks(now) + tb_ofs
+	u64 dec_tick;//tick of the last dec write
+	u32 dec_base;//value written then
 
 	//write gather pipe , fill + buffer stored like ram (byte reversed on le) so a burst is one memcpy
 	u32 gp_fill;
@@ -140,7 +113,7 @@ static INLINE gc_context* gc_ctx()
 #define CTX_OFS(f) ((int)GC_CTX_OFS+(int)offsetof(gc_context,f))
 
 static_assert(sizeof(gc_context) <= GC_CTX_SIZE, "gc_context grew past GC_CTX_SIZE");
-static_assert(sizeof(cr_struct) == 4 && sizeof(floatreg) == 8, "cr/fpr layout");
+static_assert(sizeof(cr_struct) == 4 && sizeof(fpr_pair) == 16, "cr/fpr layout");
 #if HOST_BIG_ENDIAN
 //ppc d16 , +-32k
 #define CTX_REACH(f, n, lim) static_assert(CTX_OFS(f)>=-32768 && CTX_OFS(f)+(n)<=32767,#f " out of d16 reach")
@@ -155,6 +128,7 @@ CTX_REACH(gpr, 31 * 4, 4095);
 CTX_REACH(cr, 28, 4095);
 CTX_REACH(xer, 0, 4095);
 CTX_REACH(pc, 0, 4095);
+CTX_REACH(npc, 0, 4095);
 CTX_REACH(msr, 0, 4095);
 CTX_REACH(spr[8], 0, 4095);//lr
 CTX_REACH(spr[9], 0, 4095);//ctr

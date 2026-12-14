@@ -1,5 +1,6 @@
 #include "mem.h"
 #include "gpipe.h"
+#include "l2cache.h"
 #include "gc/cp/regs.h"
 #include "gc/ai/regs.h"
 #include "gc/di/regs.h"
@@ -221,7 +222,8 @@ void mem_map_defualt()
 	_vmem_map_handler(reg_rw, 0xCC00, 0xCC00);
 	_vmem_map_handler(reg_rw, 0x0C00, 0x0C00);
 
-	//0xe0000000 0xe0003fff 16k L2 Cache
+	//0xe0000000 0xe0003fff 16k L2 Cache (locked cache , l2cache.cpp)
+	l2c_map();
 	//0xfff00000   1MB IPL (mapped here at bootup)
 }
 
@@ -240,6 +242,7 @@ void mem_reset()
 	g_fill(0, 0, RAM_SIZE);
 	efb.Zero();
 	gp_reset();
+	l2c_reset();
 	_vmem_reset();
 	mem_map_defualt();
 }

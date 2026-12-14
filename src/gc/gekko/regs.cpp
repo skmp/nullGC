@@ -25,18 +25,18 @@ u32 get_cr()
 //keep btyes
 void set_xer(u32 nv)
 {
-	xer.so = (u8)((nv >> 31) & 1);
-	xer.ov = (u8)((nv >> 30) & 1);
-	xer.ca = (u8)((nv >> 29) & 1);
-	xer.byte_count = (u8)((nv >> 0) & 0x7F);
+	xer.so = (nv & XER_SO) ? 1 : 0;
+	xer.ov = (nv & XER_OV) ? 1 : 0;
+	xer.ca = (nv & XER_CA) ? 1 : 0;
+	xer.byte_count = (u8)(nv & XER_BC);
 }
 
 u32 get_xer()
 {
-	return (xer.so << 31) | (xer.ov << 30) | (xer.ca << 29) | (xer.byte_count);
+	return (xer.so ? XER_SO : 0) | (xer.ov ? XER_OV : 0) | (xer.ca ? XER_CA : 0) | (xer.byte_count & XER_BC);
 }
 
 u32 get_cpu_mode_tag()
 {
-	return HID2.PSE;
+	return (HID2 & HID2_PSE) ? 1 : 0;
 }
