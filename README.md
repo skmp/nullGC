@@ -83,7 +83,7 @@ nullGC has no descendants. None of its code is known to have gone back into the 
 - The program to run is given on the command line: `nullGC [--headless] [--max-cycles N] [--test] [--known-fail id,..] file.dol`. The interpreter is the default core. An opcode that is not implemented is logged and stops the CPU.
 - `--test` stops at a `b .`, prints the hw-tests result block and sets the exit code. The smoke tests still fail a few checks because of known CPU bugs, which ctest passes with `--known-fail`.
 - Guest RAM sits below one base pointer. On little-endian hosts it is stored byte-reversed, so every big-endian access of any size or alignment is one native load or store, with no byte swaps. Big-endian hosts store it forward. Where the host allows, the whole 512 MB physical space is reserved and only the 24 MB of RAM and the emulator context are committed (`NGC_FASTMEM_WINDOW`).
-- There is no license file.
+- MIT licensed, see `LICENSE`. The homebrew DOLs in the `hw-tests/homebrew/bins` submodule are third-party GPL software under their own licenses.
 
 ## Building
 
