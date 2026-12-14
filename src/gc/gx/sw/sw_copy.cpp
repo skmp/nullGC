@@ -1,0 +1,849 @@
+//efb copies , BP_COPY (0x52) w/ the copy regs :
+//  0x49 source x (0-9) , y (10-19) ; 0x4A width-1 , height-1 (same) ; 0x4B destination >> 5 ;
+//  0x4D destination stride (32 byte units : a line of the xfb / a row of texture blocks) ;
+//  0x4E xfb y scale (256 / scale , 9 bits) ; 0x4F/0x50 clear color (a r / g b) ; 0x51 clear z ;
+//  0x53/0x54 vertical filter , 7 6 bit coefficients (0x53 : c0-c3 , 0x54 : c4-c6)
+//BP_COPY : 0 clamp top , 1 clamp bottom , 3-6 texture format (bits 4-6 the low 3 , bit 3 the high one) ,
+//  7-8 gamma (1.0 1.7 2.2) , 9 2x box downscale (texture) , 10 y scale (xfb) , 11 clear , 12-13 field mode ,
+//  14 to the xfb (else a texture) , 15 intensity (I formats : y of yuv instead of r)
+//
+//source : the efb color in the BP_PE_CTRL format as r g b a 8 bit , or the z buffer when the format is z24
+//(the sdk switches BP_PE_CTRL to z24 around a z copy) , z as color : r = z 23-16 , g = 15-8 , b = 7-0 , a = 255
+//vertical filter (color only) : out = (prev (c0 + c1) + this (c2 + c3 + c4) + next (c5 + c6)) >> 6 , clamped ,
+//on r g b , the line above/below clamped to the rect when bit 0/1 is set (else the efb line , efb clamped) ;
+//0 0 21 22 21 0 0 is the identity . alpha is not filtered
+//xfb : out lines = (h - 1) * 256 / s + 1 w/ y scale (line i reads source line i * s >> 8 , nearest) ,
+//gamma on r g b (round (255 (c / 255) ^ (1 / g)) tables) , then y u v (bt.601 studio range) , yuyv per
+//pixel pair (y0 u y1 v bytes , u v the rounded mean of the pair's) , progressive only (field mode ignored)
+//texture : the box filter (2x2 mean , rounded) when bit 9 , written in the format's block tiling
+//(4 bpp 8x8 , 8 bpp 8x4 , 16 bpp 4x4 , rgba8 4x4 as 32 bytes a r + 32 bytes g b) , a row of blocks every
+//stride bytes , then tex_ram_written . formats (the 4 bit value) :
+//  0 r4/i4/z4 , 1 r8/i8/z8 , 2 ra4/ia4 (a << 4 | r) , 3 ra8/ia8 (a << 8 | r , z source : z16) ,
+//  4 rgb565 , 5 rgb5a3 , 6 rgba8/z24x8 , 7 a8 , 8 r8 , 9 g8/z8m , 10 b8/z8l , 11 rg8/z16 (r << 8 | g) ,
+//  12 gb8/z16l (g << 8 | b) ; others are not copies (warn once)
+//clear (bit 11) : after the copy the source rect gets the clear color (BP_PE_CTRL format , the color/alpha
+//update bits of BP_BLEND apply) and the clear z (when BP_ZMODE update is set)
+#include "sw_int.h"
+#include "gc/gx/gx_cp.h"
+#include "gc/mem/gmem.h"
+
+//round (255 * (i / 255) ^ (1 / g)) , generated : [int(255 * (i / 255) ** (1 / g) + 0.5) for i in range(256)]
+static const u8 gamma17[256] = {
+	0,
+	10,
+	15,
+	19,
+	22,
+	25,
+	28,
+	31,
+	33,
+	36,
+	38,
+	40,
+	42,
+	44,
+	46,
+	48,
+	50,
+	52,
+	54,
+	55,
+	57,
+	59,
+	60,
+	62,
+	64,
+	65,
+	67,
+	68,
+	70,
+	71,
+	72,
+	74,
+	75,
+	77,
+	78,
+	79,
+	81,
+	82,
+	83,
+	84,
+	86,
+	87,
+	88,
+	89,
+	91,
+	92,
+	93,
+	94,
+	95,
+	97,
+	98,
+	99,
+	100,
+	101,
+	102,
+	103,
+	105,
+	106,
+	107,
+	108,
+	109,
+	110,
+	111,
+	112,
+	113,
+	114,
+	115,
+	116,
+	117,
+	118,
+	119,
+	120,
+	121,
+	122,
+	123,
+	124,
+	125,
+	126,
+	127,
+	128,
+	129,
+	130,
+	131,
+	132,
+	133,
+	134,
+	135,
+	135,
+	136,
+	137,
+	138,
+	139,
+	140,
+	141,
+	142,
+	143,
+	144,
+	144,
+	145,
+	146,
+	147,
+	148,
+	149,
+	150,
+	150,
+	151,
+	152,
+	153,
+	154,
+	155,
+	156,
+	156,
+	157,
+	158,
+	159,
+	160,
+	160,
+	161,
+	162,
+	163,
+	164,
+	164,
+	165,
+	166,
+	167,
+	168,
+	168,
+	169,
+	170,
+	171,
+	172,
+	172,
+	173,
+	174,
+	175,
+	175,
+	176,
+	177,
+	178,
+	178,
+	179,
+	180,
+	181,
+	181,
+	182,
+	183,
+	184,
+	184,
+	185,
+	186,
+	187,
+	187,
+	188,
+	189,
+	190,
+	190,
+	191,
+	192,
+	192,
+	193,
+	194,
+	195,
+	195,
+	196,
+	197,
+	197,
+	198,
+	199,
+	199,
+	200,
+	201,
+	202,
+	202,
+	203,
+	204,
+	204,
+	205,
+	206,
+	206,
+	207,
+	208,
+	208,
+	209,
+	210,
+	210,
+	211,
+	212,
+	212,
+	213,
+	214,
+	214,
+	215,
+	216,
+	216,
+	217,
+	218,
+	218,
+	219,
+	220,
+	220,
+	221,
+	222,
+	222,
+	223,
+	224,
+	224,
+	225,
+	226,
+	226,
+	227,
+	227,
+	228,
+	229,
+	229,
+	230,
+	231,
+	231,
+	232,
+	233,
+	233,
+	234,
+	234,
+	235,
+	236,
+	236,
+	237,
+	238,
+	238,
+	239,
+	239,
+	240,
+	241,
+	241,
+	242,
+	242,
+	243,
+	244,
+	244,
+	245,
+	245,
+	246,
+	247,
+	247,
+	248,
+	248,
+	249,
+	250,
+	250,
+	251,
+	251,
+	252,
+	253,
+	253,
+	254,
+	254,
+	255,
+};
+static const u8 gamma22[256] = {
+	0,
+	21,
+	28,
+	34,
+	39,
+	43,
+	46,
+	50,
+	53,
+	56,
+	59,
+	61,
+	64,
+	66,
+	68,
+	70,
+	72,
+	74,
+	76,
+	78,
+	80,
+	82,
+	84,
+	85,
+	87,
+	89,
+	90,
+	92,
+	93,
+	95,
+	96,
+	98,
+	99,
+	101,
+	102,
+	103,
+	105,
+	106,
+	107,
+	109,
+	110,
+	111,
+	112,
+	114,
+	115,
+	116,
+	117,
+	118,
+	119,
+	120,
+	122,
+	123,
+	124,
+	125,
+	126,
+	127,
+	128,
+	129,
+	130,
+	131,
+	132,
+	133,
+	134,
+	135,
+	136,
+	137,
+	138,
+	139,
+	140,
+	141,
+	142,
+	143,
+	144,
+	144,
+	145,
+	146,
+	147,
+	148,
+	149,
+	150,
+	151,
+	151,
+	152,
+	153,
+	154,
+	155,
+	156,
+	156,
+	157,
+	158,
+	159,
+	160,
+	160,
+	161,
+	162,
+	163,
+	164,
+	164,
+	165,
+	166,
+	167,
+	167,
+	168,
+	169,
+	170,
+	170,
+	171,
+	172,
+	173,
+	173,
+	174,
+	175,
+	175,
+	176,
+	177,
+	178,
+	178,
+	179,
+	180,
+	180,
+	181,
+	182,
+	182,
+	183,
+	184,
+	184,
+	185,
+	186,
+	186,
+	187,
+	188,
+	188,
+	189,
+	190,
+	190,
+	191,
+	192,
+	192,
+	193,
+	194,
+	194,
+	195,
+	195,
+	196,
+	197,
+	197,
+	198,
+	199,
+	199,
+	200,
+	200,
+	201,
+	202,
+	202,
+	203,
+	203,
+	204,
+	205,
+	205,
+	206,
+	206,
+	207,
+	207,
+	208,
+	209,
+	209,
+	210,
+	210,
+	211,
+	212,
+	212,
+	213,
+	213,
+	214,
+	214,
+	215,
+	215,
+	216,
+	217,
+	217,
+	218,
+	218,
+	219,
+	219,
+	220,
+	220,
+	221,
+	221,
+	222,
+	223,
+	223,
+	224,
+	224,
+	225,
+	225,
+	226,
+	226,
+	227,
+	227,
+	228,
+	228,
+	229,
+	229,
+	230,
+	230,
+	231,
+	231,
+	232,
+	232,
+	233,
+	233,
+	234,
+	234,
+	235,
+	235,
+	236,
+	236,
+	237,
+	237,
+	238,
+	238,
+	239,
+	239,
+	240,
+	240,
+	241,
+	241,
+	242,
+	242,
+	243,
+	243,
+	244,
+	244,
+	245,
+	245,
+	246,
+	246,
+	247,
+	247,
+	248,
+	248,
+	249,
+	249,
+	249,
+	250,
+	250,
+	251,
+	251,
+	252,
+	252,
+	253,
+	253,
+	254,
+	254,
+	255,
+	255,
+};
+
+void sw_rgb_yuv(const u8 c[4], u8 yuv[3])
+{
+	s32 r = c[0], g = c[1], b = c[2];
+	yuv[0] = (u8)((66 * r + 129 * g + 25 * b + 4224) >> 8);
+	yuv[1] = (u8)((112 * b - 38 * r - 74 * g + 32896) >> 8);
+	yuv[2] = (u8)((112 * r - 94 * g - 18 * b + 32896) >> 8);
+}
+
+static u32 c_fmt;
+static bool c_z;
+static s32 c_x0, c_y0, c_x1, c_y1;//source rect , inclusive
+static u32 c_wp, c_wc, c_wn;//filter weights
+static bool c_ct, c_cb;
+static bool warn_fmt;
+
+static INLINE s32 clampi(s32 v, s32 lo, s32 hi)
+{
+	return v < lo ? lo : v > hi ? hi
+	                            : v;
+}
+
+static INLINE u32 src_z(s32 x, s32 y)
+{
+	return SW_EFB_Z[clampi(y, 0, SW_EFB_H - 1) * SW_EFB_W + clampi(x, 0, SW_EFB_W - 1)];
+}
+
+static void src_c(s32 x, s32 y, u8 c[4])
+{
+	sw_efb_dec(c_fmt, sw_efb[clampi(y, 0, SW_EFB_H - 1) * SW_EFB_W + clampi(x, 0, SW_EFB_W - 1)], c);
+}
+
+//one source pixel through the vertical filter
+static void filt(s32 x, s32 y, u8 c[4])
+{
+	if (c_z)
+	{
+		u32 z = src_z(x, y);
+		c[0] = (u8)(z >> 16);
+		c[1] = (u8)(z >> 8);
+		c[2] = (u8)z;
+		c[3] = 255;
+		return;
+	}
+	s32 yp = y - 1, yn = y + 1;
+	if (c_ct && yp < c_y0)
+		yp = c_y0;
+	if (c_cb && yn > c_y1)
+		yn = c_y1;
+	u8 p[4], n[4];
+	src_c(x, yp, p);
+	src_c(x, y, c);
+	src_c(x, yn, n);
+	for (u32 i = 0; i < 3; i++)
+	{
+		u32 v = (p[i] * c_wp + c[i] * c_wc + n[i] * c_wn) >> 6;
+		c[i] = (u8)(v > 255 ? 255 : v);
+	}
+}
+
+static void copy_setup(const gx_snap* st, u32 ctrl)
+{
+	const u32* bp = st->bp;
+	c_fmt = sw_fmt(st);
+	c_z = c_fmt == SW_PF_Z24;
+	c_x0 = (s32)(bp[BP_COPY_SRC] & 0x3FF);
+	c_y0 = (s32)((bp[BP_COPY_SRC] >> 10) & 0x3FF);
+	c_x1 = c_x0 + (s32)(bp[BP_COPY_SIZE] & 0x3FF);
+	c_y1 = c_y0 + (s32)((bp[BP_COPY_SIZE] >> 10) & 0x3FF);
+	u32 f0 = bp[BP_COPY_FILTER0], f1 = bp[BP_COPY_FILTER1];
+	c_wp = (f0 & 63) + ((f0 >> 6) & 63);
+	c_wc = ((f0 >> 12) & 63) + ((f0 >> 18) & 63) + (f1 & 63);
+	c_wn = ((f1 >> 6) & 63) + ((f1 >> 12) & 63);
+	c_ct = ctrl & 1;
+	c_cb = (ctrl >> 1) & 1;
+}
+
+static void copy_xfb(const gx_snap* st, u32 ctrl)
+{
+	const u32* bp = st->bp;
+	u32 dst = (bp[BP_COPY_DST] << 5) & GX_PA_MASK;
+	u32 stride = (bp[BP_COPY_STRIDE] & 0x3FF) << 5;
+	u32 w = (u32)(c_x1 - c_x0 + 1), h = (u32)(c_y1 - c_y0 + 1);
+	u32 s = 256;
+	if ((ctrl >> 10) & 1)
+	{
+		s = bp[BP_COPY_YSCALE] & 0x1FF;
+		if (!s)
+			s = 256;
+	}
+	u32 oh = (h - 1) * 256 / s + 1;
+	const u8* gt = ((ctrl >> 7) & 3) == 1 ? gamma17 : ((ctrl >> 7) & 3) == 2 ? gamma22
+	                                                                         : 0;
+	u32 pw = (w + 1) & ~1u;
+	for (u32 i = 0; i < oh; i++)
+	{
+		u32 sl = i * s >> 8;
+		s32 sy = c_y0 + (s32)(sl < h ? sl : h - 1);
+		u32 la = dst + i * stride;
+		if (!gx_ram_ok(la, pw * 2))
+			return;
+		for (u32 x = 0; x < pw; x += 2)
+		{
+			u8 c[2][4], yuv[2][3];
+			for (u32 k = 0; k < 2; k++)
+			{
+				filt(c_x0 + (s32)(x + k), sy, c[k]);
+				if (gt)
+					for (u32 j = 0; j < 3; j++)
+						c[k][j] = gt[c[k][j]];
+				sw_rgb_yuv(c[k], yuv[k]);
+			}
+			u32 u = (yuv[0][1] + yuv[1][1] + 1) >> 1, v = (yuv[0][2] + yuv[1][2] + 1) >> 1;
+			g_w32(la + x * 2, (u32)yuv[0][0] << 24 | u << 16 | (u32)yuv[1][0] << 8 | v);
+		}
+	}
+}
+
+//output pixel (ox , oy) of a texture copy , r g b a (z source : z as color)
+static void tex_px(bool half, u32 ox, u32 oy, u8 c[4])
+{
+	if (!half)
+	{
+		filt(c_x0 + (s32)ox, c_y0 + (s32)oy, c);
+		return;
+	}
+	s32 x = c_x0 + (s32)ox * 2, y = c_y0 + (s32)oy * 2;
+	if (c_z)
+	{
+		u32 z = (src_z(x, y) + src_z(x + 1, y) + src_z(x, y + 1) + src_z(x + 1, y + 1) + 2) >> 2;
+		c[0] = (u8)(z >> 16);
+		c[1] = (u8)(z >> 8);
+		c[2] = (u8)z;
+		c[3] = 255;
+		return;
+	}
+	u8 p[4][4];
+	filt(x, y, p[0]);
+	filt(x + 1, y, p[1]);
+	filt(x, y + 1, p[2]);
+	filt(x + 1, y + 1, p[3]);
+	for (u32 i = 0; i < 4; i++)
+		c[i] = (u8)((p[0][i] + p[1][i] + p[2][i] + p[3][i] + 2) >> 2);
+}
+
+static void copy_tex(const gx_snap* st, u32 ctrl)
+{
+	const u32* bp = st->bp;
+	u32 tf = ((ctrl >> 4) & 7) | ((ctrl >> 3) & 1) << 3;
+	bool inten = ((ctrl >> 15) & 1) && !c_z && tf <= 3;
+	bool half = (ctrl >> 9) & 1;
+	if (c_z && tf == 3)
+		tf = 11;
+	u32 bw, bh, bpp;
+	switch (tf)
+	{
+	case 0:
+		bw = 8, bh = 8, bpp = 4;
+		break;
+	case 1:
+	case 2:
+	case 7:
+	case 8:
+	case 9:
+	case 10:
+		bw = 8, bh = 4, bpp = 8;
+		break;
+	case 3:
+	case 4:
+	case 5:
+	case 11:
+	case 12:
+		bw = 4, bh = 4, bpp = 16;
+		break;
+	case 6:
+		bw = 4, bh = 4, bpp = 32;
+		break;
+	default:
+		if (!warn_fmt)
+			printf("gx sw: efb copy to texture format %u , not a copy format\n", tf);
+		warn_fmt = true;
+		return;
+	}
+	u32 dst = (bp[BP_COPY_DST] << 5) & GX_PA_MASK;
+	u32 stride = (bp[BP_COPY_STRIDE] & 0x3FF) << 5;
+	u32 w = (u32)(c_x1 - c_x0 + 1), h = (u32)(c_y1 - c_y0 + 1);
+	u32 ow = half ? (w + 1) >> 1 : w, oh = half ? (h + 1) >> 1 : h;
+	u32 nbx = (ow + bw - 1) / bw, nby = (oh + bh - 1) / bh;
+	u32 bsz = bpp == 32 ? 64 : 32;
+	for (u32 by = 0; by < nby; by++)
+	{
+		u32 row = dst + by * stride;
+		if (!gx_ram_ok(row, nbx * bsz))
+			return;
+		for (u32 bx = 0; bx < nbx; bx++)
+		{
+			u8 blk[64];
+			memset(blk, 0, sizeof(blk));
+			for (u32 py = 0; py < bh; py++)
+				for (u32 px = 0; px < bw; px++)
+				{
+					u8 c[4];
+					tex_px(half, bx * bw + px, by * bh + py, c);
+					u32 x = c[0];
+					if (inten)
+					{
+						u8 yuv[3];
+						sw_rgb_yuv(c, yuv);
+						x = yuv[0];
+					}
+					u32 i = py * bw + px;
+					switch (tf)
+					{
+					case 0:
+						blk[i >> 1] |= (u8)((x >> 4) << ((i & 1) ? 0 : 4));
+						break;
+					case 1:
+						blk[i] = (u8)x;
+						break;
+					case 2:
+						blk[i] = (u8)((c[3] & 0xF0) | x >> 4);
+						break;
+					case 7:
+						blk[i] = c[3];
+						break;
+					case 8:
+						blk[i] = c[0];
+						break;
+					case 9:
+						blk[i] = c[1];
+						break;
+					case 10:
+						blk[i] = c[2];
+						break;
+					case 6:
+						blk[i * 2] = c[3];
+						blk[i * 2 + 1] = c[0];
+						blk[32 + i * 2] = c[1];
+						blk[32 + i * 2 + 1] = c[2];
+						break;
+					default: {
+						u32 v;
+						if (tf == 3)
+							v = (u32)c[3] << 8 | x;
+						else if (tf == 4)
+							v = (u32)(c[0] >> 3) << 11 | (u32)(c[1] >> 2) << 5 | (u32)(c[2] >> 3);
+						else if (tf == 5)
+							v = c[3] >= 0xE0 ? 0x8000 | (u32)(c[0] >> 3) << 10 | (u32)(c[1] >> 3) << 5 | (u32)(c[2] >> 3)
+							                 : (u32)(c[3] >> 5) << 12 | (u32)(c[0] >> 4) << 8 | (u32)(c[1] >> 4) << 4 | (u32)(c[2] >> 4);
+						else if (tf == 11)
+							v = (u32)c[0] << 8 | c[1];
+						else
+							v = (u32)c[1] << 8 | c[2];
+						blk[i * 2] = (u8)(v >> 8);
+						blk[i * 2 + 1] = (u8)v;
+						break;
+					}
+					}
+				}
+			u32 pa = row + bx * bsz;
+			for (u32 i = 0; i < bsz; i++)
+				g_w8(pa + i, blk[i]);
+		}
+		tex_ram_written(row, nbx * bsz);
+	}
+}
+
+static void copy_clear(const gx_snap* st)
+{
+	const u32* bp = st->bp;
+	u8 c[4] = { (u8)bp[BP_CLEAR_AR], (u8)(bp[BP_CLEAR_GB] >> 8), (u8)bp[BP_CLEAR_GB], (u8)(bp[BP_CLEAR_AR] >> 8) };
+	u32 fmt = sw_fmt(st);
+	u32 cv = sw_efb_enc(fmt, c);
+	u32 bm = bp[BP_BLEND];
+	u32 cm = fmt == SW_PF_RGBA6 ? 0xFFFFC0 : fmt == SW_PF_RGB565 ? 0xFFFF
+	                                                             : 0xFFFFFF;
+	u32 am = fmt == SW_PF_RGBA6 ? 0x3F : 0;
+	u32 wm = (((bm >> 3) & 1) ? cm : 0) | (((bm >> 4) & 1) ? am : 0);
+	bool zw = (bp[BP_ZMODE] >> 4) & 1;
+	u32 zv = bp[BP_CLEAR_Z] & (fmt == SW_PF_RGB565 ? 0xFFFF00 : 0xFFFFFF);
+	s32 x0 = clampi(c_x0, 0, SW_EFB_W - 1), x1 = clampi(c_x1, 0, SW_EFB_W - 1);
+	s32 y0 = clampi(c_y0, 0, SW_EFB_H - 1), y1 = clampi(c_y1, 0, SW_EFB_H - 1);
+	for (s32 y = y0; y <= y1; y++)
+		for (s32 x = x0; x <= x1; x++)
+		{
+			u32 i = (u32)(y * SW_EFB_W + x);
+			sw_efb[i] = (sw_efb[i] & ~wm) | (cv & wm);
+			if (zw)
+				SW_EFB_Z[i] = zv;
+		}
+}
+
+void sw_copy(const gx_snap* st)
+{
+	u32 ctrl = st->bp[BP_COPY];
+	copy_setup(st, ctrl);
+	if ((ctrl >> 14) & 1)
+		copy_xfb(st, ctrl);
+	else
+		copy_tex(st, ctrl);
+	if ((ctrl >> 11) & 1)
+		copy_clear(st);
+}

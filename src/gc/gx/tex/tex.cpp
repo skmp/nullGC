@@ -1,0 +1,538 @@
+//textures : tmem , tmem loads (preload , tlut) , the texture cache , per renderer map state , sampling
+//
+//model
+//  tmem : 1mb (tex_int.h) . BP_PRELOAD copies ram into it , BP_TLUT_LOAD copies palettes into the odd half .
+//  a map either reads its texels from ram through the texture cache (BP_TX_IMAGE1 bit 21 clear) or from
+//  what was preloaded (bit 21 set , tmem even/odd addresses from BP_TX_IMAGE1/2) . ci palettes always come
+//  from tmem (BP_TX_TLUT)
+//  cache : whole decoded textures (all the levels the map can reach) , keyed by source , format , size ,
+//  levels , palette . like the hw the cache is not coherent w/ cpu writes to ram : a ram texture stays
+//  as first read until BP_TEX_INVAL (any value drops every ram texture) or tex_ram_written (gx efb copy
+//  over it) . preloads drop the tmem textures , tlut loads drop the ci ones (they read tmem at use time)
+//  unlike the hw it never evicts by size , a game that forgets to invalidate sees stale texels every time
+//  (the hw would see them only until the lines got evicted)
+//
+//sampling (per 2x2 quad , tex_sample)
+//  lod : from the quad's texel coords , edge mode (BP_TX_MODE0 bit 8 clear) rho = the longer of the
+//  x (p1-p0) and y (p2-p0) derivative vectors , diagonal mode : the longer of p3-p0 , p2-p1 over sqrt 2 .
+//  lod = log2(rho) , integer log w/ 4 fraction bits (same on every host) , + bias (bits 9-16 , s2.5) ,
+//  kept in 1/16ths (u4.4 like the min/max regs) , clamped to [min_lod , max_lod] (BP_TX_MODE1)
+//  filter : biased lod <= 0 magnification , mag filter (bit 4) ; > 0 min filter (bits 5-7) , bit 2 linear
+//  texels , bits 0-1 mip : 0 none (level 0) , 1 nearest level (clamped lod rounded) , 2/3 linear between
+//  floor(lod) and the next (clamped lod , 4 fraction bits) . the clamp only picks levels , not the filter
+//  levels : level n is max(w>>n,1) x max(h>>n,1) , right after level n-1 in ram . the cache decodes up to
+//  ceil(max_lod) or the 1x1 level , whichever comes first
+//  texels : coords are level 0 texels w/ GX_TC_FRAC bits , level n uses them >> n ; nearest : floor ,
+//  linear : the 4 texels around (s-0.5 , t-0.5) , 7 bit weights , rounded
+//  wrap (bits 0-1 s , 2-3 t) : 0 clamp to edge , 1 repeat , 2 mirror (3 : clamp) , at each level's size ,
+//  power of 2 sizes like the hw needs for repeat/mirror , other sizes wrap by modulo
+//  not modelled : anisotropy (bits 19-20) , lod bias clamp (bit 21) , the tmem cache regions
+//  (BP_TX_IMAGE1/2 cache sizes) and its timing
+#include "tex.h"
+#include "tex_int.h"
+#include "gc/gx/gx_cp.h"
+#include "gc/mem/gmem.h"
+
+u32 tex_tmem[TEX_TMEM_SIZE / 4];
+
+#define TEX_LEVELS 11//1024 .. 1
+#define TEX_HASH 256
+#define TEX_BUDGET (96 * 1024 * 1024)//decoded bytes kept before the cache is dropped
+
+//cache key words
+enum
+{
+	K_SRC,//0 ram , 1 tmem
+	K_A,
+	K_B,
+	K_FMT,
+	K_WH,
+	K_NLEV,
+	K_TLUT,//tlut tmem address | fmt << 20 , ci only
+	K_N
+};
+
+struct tex_img
+{
+	tex_img* next;
+	u32 key[K_N];
+	u32 lo, hi;//ram bytes read , [lo , hi)
+	u32 nlev;
+	u32 lw[TEX_LEVELS], lh[TEX_LEVELS], lofs[TEX_LEVELS];//level sizes , texel offsets in px
+	u32 bytes;
+	u8* px;//r g b a
+};
+
+static tex_img* cache[TEX_HASH];
+static u32 cache_bytes;
+//bumped whenever an image is freed , maps re-resolve then
+static u32 tex_epoch;
+
+//one texture map , decoded from the bp regs
+struct tex_map
+{
+	u32 key[K_N];
+	bool ok;
+	u32 wrap_s, wrap_t;
+	u32 mag, min;
+	u32 diag;
+	s32 bias;//1/32
+	s32 minlod, maxlod;//1/16
+	mutable tex_img* img;
+	mutable u32 epoch;
+};
+
+struct tex_ctx
+{
+	tex_map map[8];
+};
+
+static void img_free(tex_img* i)
+{
+	cache_bytes -= i->bytes;
+	free(i->px);
+	free(i);
+}
+
+//drops images : kind 0 ram ones , 1 tmem ones , 2 ci ones , 3 all , 4 ram ones over [lo , hi)
+static void cache_drop(u32 kind, u32 lo = 0, u32 hi = 0)
+{
+	bool any = false;
+	for (u32 h = 0; h < TEX_HASH; h++)
+	{
+		tex_img** pp = &cache[h];
+		while (*pp)
+		{
+			tex_img* i = *pp;
+			bool d;
+			switch (kind)
+			{
+			case 0:
+				d = i->key[K_SRC] == 0;
+				break;
+			case 1:
+				d = i->key[K_SRC] == 1;
+				break;
+			case 2:
+				d = tex_fmt_ci(i->key[K_FMT]);
+				break;
+			case 4:
+				d = i->key[K_SRC] == 0 && i->lo < hi && lo < i->hi;
+				break;
+			default:
+				d = true;
+				break;
+			}
+			if (d)
+			{
+				*pp = i->next;
+				img_free(i);
+				any = true;
+			}
+			else
+				pp = &i->next;
+		}
+	}
+	if (any)
+		tex_epoch++;
+}
+
+bool tex_init()
+{
+	memset(tex_tmem, 0, sizeof(tex_tmem));
+	return true;
+}
+
+void tex_reset()
+{
+	cache_drop(3);
+	tex_epoch++;
+	memset(tex_tmem, 0, sizeof(tex_tmem));
+}
+
+void tex_term()
+{
+	cache_drop(3);
+}
+
+//ram -> tmem , n 32 byte lines , dst wraps at 1mb
+static void tmem_load(u32 dst, u32 pa, u32 n)
+{
+	pa &= GX_PA_MASK;
+	bool ok = gx_ram_ok(pa, n * 32);
+	for (u32 i = 0; i < n * 8; i++)
+		tex_tmem[((dst >> 2) + i) & (TEX_TMEM_MASK >> 2)] = ok ? g_r32(pa + i * 4) : 0;
+}
+
+//BP_PRELOAD_ADDR : ram >> 5 , BP_PRELOAD_EVEN/ODD : tmem >> 5 , BP_PRELOAD : bits 0-14 count ,
+//15-16 type . type 3 (rgba8) : each 64 bytes of ram go 32 to even , 32 to odd , count of those pairs ;
+//else count 32 byte lines to even
+void tex_preload(const gx_snap* st)
+{
+	u32 pa = (st->bp[BP_PRELOAD_ADDR] & 0xFFFFFF) << 5;
+	u32 even = (st->bp[BP_PRELOAD_EVEN] & 0x7FFF) << 5;
+	u32 odd = (st->bp[BP_PRELOAD_ODD] & 0x7FFF) << 5;
+	u32 v = st->bp[BP_PRELOAD];
+	u32 n = v & 0x7FFF;
+	if (((v >> 15) & 3) == 3)
+	{
+		for (u32 i = 0; i < n; i++)
+		{
+			tmem_load(even + i * 32, pa + i * 64, 1);
+			tmem_load(odd + i * 32, pa + i * 64 + 32, 1);
+		}
+	}
+	else
+		tmem_load(even, pa, n);
+	cache_drop(1);
+}
+
+//BP_TLUT_ADDR : ram >> 5 , BP_TLUT_LOAD : bits 0-9 tmem (0x80000 + v << 9) , 10-20 count of 16 entries
+void tex_tlut_load(const gx_snap* st)
+{
+	u32 pa = (st->bp[BP_TLUT_ADDR] & 0xFFFFFF) << 5;
+	u32 v = st->bp[BP_TLUT_LOAD];
+	tmem_load(TEX_TLUT_BASE + ((v & 0x3FF) << 9), pa, (v >> 10) & 0x7FF);
+	cache_drop(2);
+}
+
+void tex_invalidate(const gx_snap* st)
+{
+	cache_drop(0);
+}
+
+void tex_ram_written(u32 pa, u32 n)
+{
+	pa &= GX_PA_MASK;
+	cache_drop(4, pa, pa + n);
+}
+
+static u32 key_hash(const u32* k)
+{
+	u32 h = 0x811C9DC5;
+	for (u32 i = 0; i < K_N; i++)
+		h = (h ^ k[i]) * 0x01000193;
+	return (h ^ (h >> 16)) & (TEX_HASH - 1);
+}
+
+static u32 ilog2(u32 v)
+{
+	u32 r = 0;
+	while (v >>= 1)
+		r++;
+	return r;
+}
+
+//decodes the image a key describes
+static tex_img* img_make(const u32* k)
+{
+	u32 fmt = k[K_FMT];
+	u32 w = k[K_WH] & 0xFFFF, h = k[K_WH] >> 16;
+	tex_img* im = (tex_img*)calloc(1, sizeof(tex_img));
+	if (!im)
+		return 0;
+	memcpy(im->key, k, sizeof(im->key));
+	im->nlev = k[K_NLEV];
+	u32 n = 0;
+	for (u32 l = 0; l < im->nlev; l++)
+	{
+		im->lw[l] = w >> l ? w >> l : 1;
+		im->lh[l] = h >> l ? h >> l : 1;
+		im->lofs[l] = n;
+		n += im->lw[l] * im->lh[l];
+	}
+	im->bytes = n * 4;
+	im->px = (u8*)malloc(im->bytes);
+	if (!im->px)
+	{
+		free(im);
+		return 0;
+	}
+	tex_src s;
+	s.tmem = k[K_SRC] != 0;
+	s.a = k[K_A];
+	s.b = k[K_B];
+	im->lo = s.a & GX_PA_MASK;
+	u32 tl = k[K_TLUT] & 0xFFFFF, tf = k[K_TLUT] >> 20;
+	for (u32 l = 0; l < im->nlev; l++)
+	{
+		tex_dec_level(fmt, &s, im->lw[l], im->lh[l], tf, tl, im->px + im->lofs[l] * 4);
+		u32 sz = tex_level_bytes(fmt, im->lw[l], im->lh[l]);
+		if (!s.tmem)
+			s.a += sz;
+		else if (fmt == TF_RGBA8)
+		{
+			//preloaded mips : rgba8 levels keep the ar/gb split , both halves move on
+			s.a += sz / 2;
+			s.b += sz / 2;
+		}
+		else
+		{
+			//other preloaded mips alternate , level 1 at odd , 2 after level 0 , 3 after 1 , ...
+			u32 t = s.b;
+			s.b = s.a + sz;
+			s.a = t;
+		}
+	}
+	im->hi = s.tmem ? im->lo : (s.a & GX_PA_MASK);
+	cache_bytes += im->bytes;
+	return im;
+}
+
+static tex_img* img_get(const u32* k)
+{
+	u32 h = key_hash(k);
+	for (tex_img* i = cache[h]; i; i = i->next)
+		if (!memcmp(i->key, k, sizeof(i->key)))
+			return i;
+	if (cache_bytes > TEX_BUDGET)
+		cache_drop(3);
+	tex_img* i = img_make(k);
+	if (i)
+	{
+		i->next = cache[h];
+		cache[h] = i;
+	}
+	return i;
+}
+
+static tex_img* map_img(const tex_map* m)
+{
+	if (!m->ok)
+		return 0;
+	if (!m->img || m->epoch != tex_epoch)
+	{
+		m->img = img_get(m->key);
+		m->epoch = tex_epoch;
+	}
+	return m->img;
+}
+
+tex_ctx* tex_create()
+{
+	return (tex_ctx*)calloc(1, sizeof(tex_ctx));
+}
+
+void tex_destroy(tex_ctx* t)
+{
+	free(t);
+}
+
+//map regs : BP_TX_MODE0 wrap/filter/lod bias , MODE1 min/max lod , IMAGE0 size/format , IMAGE1 tmem even +
+//preloaded (bit 21) , IMAGE2 tmem odd , IMAGE3 ram >> 5 , TLUT palette tmem/format
+static void map_setup(tex_map* m, const gx_snap* st, u32 n)
+{
+	u32 m0 = st->bp[BP_TX(BP_TX_MODE0, n)];
+	u32 m1 = st->bp[BP_TX(BP_TX_MODE1, n)];
+	u32 i0 = st->bp[BP_TX(BP_TX_IMAGE0, n)];
+	u32 i1 = st->bp[BP_TX(BP_TX_IMAGE1, n)];
+	u32 i2 = st->bp[BP_TX(BP_TX_IMAGE2, n)];
+	u32 i3 = st->bp[BP_TX(BP_TX_IMAGE3, n)];
+	u32 tl = st->bp[BP_TX(BP_TX_TLUT, n)];
+	m->wrap_s = m0 & 3;
+	m->wrap_t = (m0 >> 2) & 3;
+	m->mag = (m0 >> 4) & 1;
+	m->min = (m0 >> 5) & 7;
+	m->diag = (m0 >> 8) & 1;
+	m->bias = (s32)(s8)((m0 >> 9) & 0xFF);
+	m->minlod = m1 & 0xFF;
+	m->maxlod = (m1 >> 8) & 0xFF;
+	u32 fmt = (i0 >> 20) & 15;
+	u32 w = (i0 & 0x3FF) + 1, h = ((i0 >> 10) & 0x3FF) + 1;
+	u32 nlev = 1;
+	if (m->min & 3)
+	{
+		u32 top = ilog2(w > h ? w : h);
+		u32 ml = ((u32)m->maxlod + 15) >> 4;
+		nlev = (ml < top ? ml : top) + 1;
+	}
+	u32 k[K_N];
+	if ((i1 >> 21) & 1)
+	{
+		k[K_SRC] = 1;
+		k[K_A] = (i1 & 0x7FFF) << 5;
+		k[K_B] = (i2 & 0x7FFF) << 5;
+	}
+	else
+	{
+		k[K_SRC] = 0;
+		k[K_A] = ((i3 & 0xFFFFFF) << 5) & GX_PA_MASK;
+		k[K_B] = 0;
+	}
+	k[K_FMT] = fmt;
+	k[K_WH] = w | h << 16;
+	k[K_NLEV] = nlev;
+	k[K_TLUT] = tex_fmt_ci(fmt) ? (TEX_TLUT_BASE + ((tl & 0x3FF) << 9)) | ((tl >> 10) & 3) << 20 : 0;
+	m->ok = tex_fmt_ok(fmt);
+	if (memcmp(m->key, k, sizeof(k)))
+	{
+		memcpy(m->key, k, sizeof(k));
+		m->img = 0;
+	}
+}
+
+void tex_setup(tex_ctx* t, const gx_snap* st)
+{
+	for (u32 n = 0; n < 8; n++)
+		map_setup(&t->map[n], st, n);
+}
+
+//log2(v) w/ 4 fraction bits (v > 0) , integer squaring , exact and host independent
+static s32 log2_16(u64 v)
+{
+	s32 e = 63 - __builtin_clzll(v);
+	u64 m = e >= 31 ? v >> (e - 31) : v << (31 - e);//1.31
+	s32 r = e << 4;
+	for (s32 b = 3; b >= 0; b--)
+	{
+		m = (m * m) >> 31;
+		if (m >= (2ull << 31))
+		{
+			m >>= 1;
+			r |= 1 << b;
+		}
+	}
+	return r;
+}
+
+//squared length of a - b , 2*GX_TC_FRAC fraction bits
+static u64 dist2(const s32* a, const s32* b)
+{
+	s64 x = (s64)a[0] - b[0], y = (s64)a[1] - b[1];
+	const s64 lim = (s64)1 << 30;
+	x = x < -lim ? -lim : x > lim ? lim
+	                              : x;
+	y = y < -lim ? -lim : y > lim ? lim
+	                              : y;
+	return (u64)(x * x) + (u64)(y * y);
+}
+
+//quad lod , 1/16 , biased
+static s32 quad_lod(const tex_map* m, const s32 st[4][2])
+{
+	u64 r, r2;
+	s32 adj = -2 * GX_TC_FRAC * 16;
+	if (m->diag)
+	{
+		r = dist2(st[3], st[0]);
+		r2 = dist2(st[2], st[1]);
+		adj -= 16;
+	}
+	else
+	{
+		r = dist2(st[1], st[0]);
+		r2 = dist2(st[2], st[0]);
+	}
+	if (r2 > r)
+		r = r2;
+	//log2(rho) in 1/32 = log2(rho^2) in 1/16
+	s32 lod = r ? log2_16(r) + adj : -0x10000;
+	return (lod + m->bias) >> 1;
+}
+
+static INLINE u32 wrap(s32 i, u32 n, u32 mode)
+{
+	if (mode == 1 || mode == 2)
+	{
+		u32 p = mode == 2 ? n * 2 : n;
+		u32 r = (p & (p - 1)) ? (u32)(((s64)i % p + p) % p) : (u32)i & (p - 1);
+		return r < n ? r : p - 1 - r;
+	}
+	return i < 0 ? 0 : (u32)i >= n ? n - 1
+	                               : (u32)i;
+}
+
+//one texel filtered at level l , s/t level 0 coords
+static void texel(const tex_map* m, const tex_img* im, u32 l, s32 s, s32 t, bool lin, u32 out[4])
+{
+	u32 w = im->lw[l], h = im->lh[l];
+	const u8* px = im->px + im->lofs[l] * 4;
+	s >>= l;
+	t >>= l;
+	if (!lin)
+	{
+		const u8* p = px + (wrap(s >> GX_TC_FRAC, w, m->wrap_s) + wrap(t >> GX_TC_FRAC, h, m->wrap_t) * w) * 4;
+		for (u32 c = 0; c < 4; c++)
+			out[c] = p[c];
+		return;
+	}
+	const s32 half = 1 << (GX_TC_FRAC - 1), one = 1 << GX_TC_FRAC;
+	s -= half;
+	t -= half;
+	u32 fu = s & (one - 1), fv = t & (one - 1);
+	u32 x0 = wrap(s >> GX_TC_FRAC, w, m->wrap_s), x1 = wrap((s >> GX_TC_FRAC) + 1, w, m->wrap_s);
+	u32 y0 = wrap(t >> GX_TC_FRAC, h, m->wrap_t), y1 = wrap((t >> GX_TC_FRAC) + 1, h, m->wrap_t);
+	const u8* p00 = px + (y0 * w + x0) * 4;
+	const u8* p10 = px + (y0 * w + x1) * 4;
+	const u8* p01 = px + (y1 * w + x0) * 4;
+	const u8* p11 = px + (y1 * w + x1) * 4;
+	u32 w00 = (one - fu) * (one - fv), w10 = fu * (one - fv), w01 = (one - fu) * fv, w11 = fu * fv;
+	for (u32 c = 0; c < 4; c++)
+		out[c] = (p00[c] * w00 + p10[c] * w10 + p01[c] * w01 + p11[c] * w11 + (1 << (2 * GX_TC_FRAC - 1))) >> (2 * GX_TC_FRAC);
+}
+
+void tex_sample(const tex_ctx* t, u32 map, const s32 st[4][2], u32 mask, u8 out[4][4])
+{
+	const tex_map* m = &t->map[map & 7];
+	const tex_img* im = map_img(m);
+	if (!im)
+	{
+		memset(out, 0, 16);
+		return;
+	}
+	//the filter from the biased lod , the level from the clamped one
+	s32 lod = quad_lod(m, st);
+	bool lin = lod <= 0 ? m->mag != 0 : (m->min & 4) != 0;
+	if (lod < m->minlod)
+		lod = m->minlod;
+	if (lod > m->maxlod)
+		lod = m->maxlod;
+	u32 l0 = 0, l1 = 0, f = 0;
+	u32 mip = m->min & 3;
+	if (mip && lod > 0)
+	{
+		u32 top = im->nlev - 1;
+		if (mip == 1)
+		{
+			l0 = (u32)(lod + 8) >> 4;
+			if (l0 > top)
+				l0 = top;
+		}
+		else if (mip >= 2)
+		{
+			l0 = (u32)lod >> 4;
+			f = lod & 15;
+			if (l0 >= top)
+			{
+				l0 = top;
+				f = 0;
+			}
+			l1 = l0 + 1;
+		}
+	}
+	for (u32 i = 0; i < 4; i++)
+	{
+		if (!(mask & (1 << i)))
+			continue;
+		u32 a[4];
+		texel(m, im, l0, st[i][0], st[i][1], lin, a);
+		if (f)
+		{
+			u32 b[4];
+			texel(m, im, l1, st[i][0], st[i][1], lin, b);
+			for (u32 c = 0; c < 4; c++)
+				a[c] = (a[c] * (16 - f) + b[c] * f + 8) >> 4;
+		}
+		for (u32 c = 0; c < 4; c++)
+			out[i][c] = (u8)a[c];
+	}
+}
+
+void tex_decode_rgba(u32 fmt, u32 pa, u32 w, u32 h, u32 tlut_fmt, u32 tlut_tmem, u8* out)
+{
+	tex_src s;
+	s.tmem = false;
+	s.a = pa;
+	s.b = 0;
+	tex_dec_level(fmt, &s, w, h, tlut_fmt, tlut_tmem, out);
+}
