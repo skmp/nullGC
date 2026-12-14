@@ -49,6 +49,8 @@ if(PSL1GHT OR EMSCRIPTEN)
 endif()
 option(NGC_FASTMEM_WINDOW "reserve the 512MB guest physical window (needs mmap PROT_NONE)" ${NGC_FASTMEM_DEFAULT})
 option(NGC_WERROR "warnings are errors (ci)" OFF)
+#webgpu gx backend (src/gc/gx/webgpu , --gx-backend webgpu / sw+webgpu) , fetches wgpu-native (cmake/wgpu.cmake)
+option(NGC_GX_WEBGPU "webgpu gx backend (wgpu-native , linux x86-64 only)" OFF)
 
 #no fma contraction : gekko fp results must not depend on the host having fma (ppc64 , armv8)
 add_compile_options(-Wall -fno-strict-aliasing -ffp-contract=off)
@@ -59,6 +61,9 @@ endif()
 file(GLOB_RECURSE NGC_CORE_SRC CONFIGURE_DEPENDS
 	src/gc/*.cpp src/gc/*.h src/platform/*.cpp src/platform/*.h)
 list(FILTER NGC_CORE_SRC EXCLUDE REGEX "/gc/gekko/rec_v1/")
+if(NOT NGC_GX_WEBGPU)
+	list(FILTER NGC_CORE_SRC EXCLUDE REGEX "/gc/gx/webgpu/")
+endif()
 list(APPEND NGC_CORE_SRC src/stdclass.cpp src/stdclass.h src/types.h src/basic_types.h)
 
 #ipl rom fonts (tools/iplfont) , the committed yay0 blobs as c arrays , under the fonts' licenses (NOTICE)
@@ -73,6 +78,23 @@ foreach(f ansi sjis)
 		COMMENT "iplfont_${f}.cpp" VERBATIM)
 	list(APPEND NGC_CORE_SRC ${f_cpp})
 endforeach()
+
+#webgpu backend shaders : one source , the module files in this order (wgsl/common.wgsl explains the split)
+if(NGC_GX_WEBGPU)
+	set(w_names common raster tex tev pe copy main)
+	set(w_files)
+	foreach(n ${w_names})
+		list(APPEND w_files ${CMAKE_SOURCE_DIR}/src/gc/gx/webgpu/wgsl/${n}.wgsl)
+	endforeach()
+	string(REPLACE ";" "|" w_in "${w_files}")
+	set(w_cpp ${CMAKE_BINARY_DIR}/gen/wg_wgsl.cpp)
+	add_custom_command(OUTPUT ${w_cpp}
+		COMMAND ${CMAKE_COMMAND} "-DIN=${w_in}" -DOUT=${w_cpp} -DNAME=wg_wgsl -P ${CMAKE_SOURCE_DIR}/cmake/wgsl2c.cmake
+		DEPENDS ${w_files} ${CMAKE_SOURCE_DIR}/cmake/wgsl2c.cmake ${CMAKE_SOURCE_DIR}/cmake/bin2c.cmake
+		COMMENT "wg_wgsl.cpp" VERBATIM)
+	list(APPEND NGC_CORE_SRC ${w_cpp})
+	include(cmake/wgpu.cmake)
+endif()
 
 if(NGC_DYNAREC)
 	message(WARNING "NGC_DYNAREC: rec_v1/il are still x86-32 msvc code and will not build")
@@ -90,6 +112,10 @@ if(NGC_DYNAREC)
 endif()
 if(NGC_FASTMEM_WINDOW)
 	target_compile_definitions(ngc_core PUBLIC NGC_FASTMEM_WINDOW=1)
+endif()
+if(NGC_GX_WEBGPU)
+	target_compile_definitions(ngc_core PUBLIC NGC_GX_WEBGPU=1)
+	target_link_libraries(ngc_core PUBLIC ngc_wgpu)
 endif()
 
 add_executable(nullGC_headless src/nullGC.cpp)
@@ -223,6 +249,28 @@ if(NOT CMAKE_CROSSCOMPILING OR CMAKE_CROSSCOMPILING_EMULATOR)
 		else()
 			set_tests_properties(hw_${t} PROPERTIES LABELS smoke)
 		endif()
+		#webgpu builds : every gx test again on the webgpu backend (_webgpu) and the compare backend (_cmp , efbs
+		#compared after every draw/op/sync) , same expectations , skipped w/o an adapter
+		if(NGC_GX_WEBGPU AND t MATCHES "^gx_" AND NOT t_disabled)
+			foreach(wb webgpu cmp)
+				set(wa webgpu)
+				if(wb STREQUAL cmp)
+					set(wa sw+webgpu --gx-compare every)
+				endif()
+				if(t_wrap)
+					string(REPLACE ";" "|" wx "${wa}")
+					add_test(NAME hw_${t}_${wb} COMMAND ${CMAKE_COMMAND} -DNGC_EXE=$<TARGET_FILE:nullGC_headless> "-DNGC_EMU=${t_emu}"
+						-DNGC_SRC=${t_src} -DNGC_DOL=${dol} -DNGC_DISC=${t_disc} -DNGC_DISC_DOL=${t_gcm_dol} -DNGC_KNOWN=${t_known}
+						"-DNGC_XARGS=--gx-backend|${wx}" -P ${CMAKE_SOURCE_DIR}/hw-tests/run_test.cmake)
+				elseif(t_known)
+					add_test(NAME hw_${t}_${wb} COMMAND nullGC_headless --test --known-fail ${t_known} --gx-backend ${wa} ${dol})
+				else()
+					add_test(NAME hw_${t}_${wb} COMMAND nullGC_headless --test --gx-backend ${wa} ${dol})
+				endif()
+				set_tests_properties(hw_${t}_${wb} PROPERTIES LABELS webgpu SKIP_REGULAR_EXPRESSION "gx: webgpu: no adapter"
+					FAIL_REGULAR_EXPRESSION "gx-compare: first mismatch;gx: webgpu: error;gx: webgpu: device lost")
+			endforeach()
+		endif()
 	endforeach()
 
 	#homebrew (hw-tests/homebrew/bins submodule) , runs N cycles w/ --trace-mmio , passes if the last hw register access
@@ -250,12 +298,15 @@ if(NOT CMAKE_CROSSCOMPILING OR CMAKE_CROSSCOMPILING_EMULATOR)
 		endif()
 	endforeach()
 	#240p rendered through gx (sw backend) : field 120 is the "presents" fade , the menu is up and still from field 139
-	#(~5 s native , minutes under qemu or a sanitizer) . the threaded run must give the same fields at the same numbers
+	#(tens of seconds native , minutes under qemu or a sanitizer) . the threaded run must give the same fields at the same numbers
 	#(the cpu syncs w/ the gx thread at every point it can observe it)
 	if(EXISTS ${NGC_HB}/240p/240pSuite-1.10b.dol)
-		set(t_tmo 60)
+		#(the native timeout has room for loaded machines , the run is ~40 s on one)
+		set(t_tmo 180)
+		set(w_tmo 600)
 		if(CMAKE_CROSSCOMPILING_EMULATOR OR CMAKE_CXX_FLAGS MATCHES "sanitize")
 			set(t_tmo 600)
+			set(w_tmo 3600)
 		endif()
 		foreach(m inline threaded)
 			set(n hb_240p_menu)
@@ -269,6 +320,21 @@ if(NOT CMAKE_CROSSCOMPILING OR CMAKE_CROSSCOMPILING_EMULATOR)
 			set_tests_properties(${n} PROPERTIES LABELS full TIMEOUT ${t_tmo}
 				PASS_REGULAR_EXPRESSION "vi: field 120 crc 0xDBE4B19D\n(.*\n)*vi: field 139 crc 0x687136A3\n(.*\n)*vi: field 140 crc 0x687136A3\n"
 				FAIL_REGULAR_EXPRESSION "not implemented")
+			#the same frames from the webgpu backend (_webgpu) and the compare backend (_cmp , efbs compared after every
+			#draw/op/sync)
+			if(NGC_GX_WEBGPU)
+				foreach(wb webgpu cmp)
+					set(wa webgpu)
+					if(wb STREQUAL cmp)
+						set(wa sw+webgpu --gx-compare every)
+					endif()
+					add_test(NAME ${n}_${wb} COMMAND $<TARGET_FILE:nullGC_headless> ${a} --gx-backend ${wa}
+						--halt-on-invalid --frame-crc --frames 141 ${NGC_HB}/240p/240pSuite-1.10b.dol)
+					set_tests_properties(${n}_${wb} PROPERTIES LABELS webgpu TIMEOUT ${w_tmo}
+						PASS_REGULAR_EXPRESSION "vi: field 120 crc 0xDBE4B19D\n(.*\n)*vi: field 139 crc 0x687136A3\n(.*\n)*vi: field 140 crc 0x687136A3\n"
+						FAIL_REGULAR_EXPRESSION "not implemented;gx-compare: first mismatch;gx: webgpu: error;gx: webgpu: device lost" SKIP_REGULAR_EXPRESSION "gx: webgpu: no adapter")
+				endforeach()
+			endif()
 		endforeach()
 	endif()
 endif()
