@@ -2,8 +2,10 @@ name: ci
 
 on:
   push:
-    branches: [main]
+    branches: [main, ci/**]
   pull_request:
+  #seeds main's caches by hand
+  workflow_dispatch:
 
 concurrency:
   group: ci-${{ github.ref }}
@@ -112,7 +114,7 @@ jobs:
 
   #the one check to require , skipped jobs count as passed
   ci-ok:
-    if: always()
+    if: ${{ !cancelled() }}
     needs: [changes, format, target, hwtest-bins-fresh]
     runs-on: ubuntu-24.04
     steps:

@@ -12,7 +12,7 @@ You need a PowerPC cross gcc and python3. `powerpc64-linux-gnu-gcc` (it gets `-m
 
 The root CMake includes this directory with `add_subdirectory`. It exports `NGC_HW_TEST_SMOKE_DOLS` and `NGC_HW_TEST_EXT_DOLS`, and its build target is `hw_tests`.
 
-Without a cross gcc the root CMake runs the `hw_` tests on the prebuilt DOLs in `bins/` instead (`NGC_HW_TESTS_PREBUILT`, on by default when `bins/` is checked out). After changing a test, run `scripts/update_hwtest_bins.sh`, commit in `bins/` and bump the submodule. The build is reproducible, and CI (`hwtest-bins-fresh`) fails when `bins/` is stale.
+Without a cross gcc the root CMake runs the `hw_` tests on the prebuilt DOLs in `bins/` instead (`NGC_HW_TESTS_PREBUILT`, `AUTO` by default: re-checked on every configure, used when the DOLs are not built and `bins/` is checked out). After changing a test, run `scripts/update_hwtest_bins.sh`, commit in `bins/` and bump the submodule. The build is reproducible, and CI (`hwtest-bins-fresh`) fails when `bins/` is stale.
 
 ## Layout
 

@@ -60,7 +60,7 @@ jobs:
         run: |
           cmake -G Ninja -B build -DCMAKE_BUILD_TYPE=RelWithDebInfo -DNGC_WERROR=ON \
             -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache ${{ inputs.cmake-args }} 2>&1 | tee configure.log
-          if grep -q "CMake Warning" configure.log; then echo "::error::cmake warnings"; exit 1; fi
+          if grep -qE 'CMake (Deprecation )?Warning' configure.log; then echo "::error::cmake warnings"; exit 1; fi
       - name: build
         run: |
           cmake --build build 2>&1 | tee build.log
