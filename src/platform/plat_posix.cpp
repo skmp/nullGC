@@ -1,0 +1,168 @@
+#ifndef __PSL1GHT__
+#include "plat.h"
+#include <stdlib.h>
+#include <errno.h>
+#include <time.h>
+#include <pthread.h>
+#include <unistd.h>
+#include <sys/mman.h>
+
+//threads
+struct plat_thread
+{
+	pthread_t th;
+	plat_thread_fn* fn;
+	void* param;
+	u32 rv;
+};
+
+static void* plat_thread_tramp(void* p)
+{
+	plat_thread* t=(plat_thread*)p;
+	t->rv=t->fn(t->param);
+	return 0;
+}
+
+plat_thread* plat_thread_create(plat_thread_fn* fn,void* param)
+{
+	plat_thread* t=(plat_thread*)malloc(sizeof(plat_thread));
+	if (!t)
+		return 0;
+	t->fn=fn;
+	t->param=param;
+	t->rv=0;
+	if (pthread_create(&t->th,0,plat_thread_tramp,t)!=0)
+	{
+		free(t);
+		return 0;
+	}
+	return t;
+}
+
+u32 plat_thread_join(plat_thread* t)
+{
+	pthread_join(t->th,0);
+	u32 rv=t->rv;
+	free(t);
+	return rv;
+}
+
+//mutex
+struct plat_mutex
+{
+	pthread_mutex_t m;
+};
+
+plat_mutex* plat_mutex_create()
+{
+	plat_mutex* m=(plat_mutex*)malloc(sizeof(plat_mutex));
+	if (m)
+		pthread_mutex_init(&m->m,0);
+	return m;
+}
+void plat_mutex_destroy(plat_mutex* m)
+{
+	pthread_mutex_destroy(&m->m);
+	free(m);
+}
+void plat_mutex_lock(plat_mutex* m)
+{
+	pthread_mutex_lock(&m->m);
+}
+void plat_mutex_unlock(plat_mutex* m)
+{
+	pthread_mutex_unlock(&m->m);
+}
+
+//condition variable , on the monotonic clock
+struct plat_cond
+{
+	pthread_cond_t c;
+};
+
+plat_cond* plat_cond_create()
+{
+	plat_cond* c=(plat_cond*)malloc(sizeof(plat_cond));
+	if (c)
+	{
+		pthread_condattr_t ca;
+		pthread_condattr_init(&ca);
+		pthread_condattr_setclock(&ca,CLOCK_MONOTONIC);
+		pthread_cond_init(&c->c,&ca);
+		pthread_condattr_destroy(&ca);
+	}
+	return c;
+}
+void plat_cond_destroy(plat_cond* c)
+{
+	pthread_cond_destroy(&c->c);
+	free(c);
+}
+void plat_cond_wait(plat_cond* c,plat_mutex* m)
+{
+	pthread_cond_wait(&c->c,&m->m);
+}
+bool plat_cond_wait_ms(plat_cond* c,plat_mutex* m,u32 ms)
+{
+	timespec ts;
+	clock_gettime(CLOCK_MONOTONIC,&ts);
+	ts.tv_sec+=ms/1000;
+	ts.tv_nsec+=(long)(ms%1000)*1000000;
+	if (ts.tv_nsec>=1000000000)
+	{
+		ts.tv_sec++;
+		ts.tv_nsec-=1000000000;
+	}
+	return pthread_cond_timedwait(&c->c,&m->m,&ts)!=ETIMEDOUT;
+}
+void plat_cond_signal(plat_cond* c)
+{
+	pthread_cond_signal(&c->c);
+}
+void plat_cond_broadcast(plat_cond* c)
+{
+	pthread_cond_broadcast(&c->c);
+}
+
+//time
+void plat_sleep_ms(u32 ms)
+{
+	timespec ts;
+	ts.tv_sec=ms/1000;
+	ts.tv_nsec=(long)(ms%1000)*1000000;
+	while (nanosleep(&ts,&ts)!=0 && errno==EINTR)
+		;
+}
+u64 plat_time_us()
+{
+	timespec ts;
+	clock_gettime(CLOCK_MONOTONIC,&ts);
+	return (u64)ts.tv_sec*1000000+(u64)ts.tv_nsec/1000;
+}
+
+//host pages
+size_t plat_page_size()
+{
+	static size_t ps=0;
+	if (ps==0)
+		ps=(size_t)sysconf(_SC_PAGESIZE);
+	return ps;
+}
+void* plat_page_alloc(size_t size)
+{
+	void* rv=mmap(0,size,PROT_READ|PROT_WRITE,MAP_PRIVATE|MAP_ANONYMOUS,-1,0);
+	return rv==MAP_FAILED?0:rv;
+}
+void plat_page_free(void* ptr,size_t size)
+{
+	munmap(ptr,size);
+}
+bool plat_page_protect(void* ptr,size_t size,bool writable)
+{
+	//mprotect wants a host page aligned start
+	unat mask=(unat)plat_page_size()-1;
+	unat start=(unat)ptr & ~mask;
+	size+=(unat)ptr-start;
+	return mprotect((void*)start,size,writable?(PROT_READ|PROT_WRITE):PROT_READ)==0;
+}
+#endif

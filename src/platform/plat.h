@@ -1,0 +1,46 @@
+#pragma once
+#include "../basic_types.h"
+#include <stddef.h>
+#include <atomic>
+
+//thin platform layer, plat_posix.cpp / plat_psl1ght.cpp
+//no std::thread/std::mutex, psl1ght has no gthreads
+
+//threads
+typedef u32 plat_thread_fn(void* param);
+struct plat_thread;
+
+plat_thread* plat_thread_create(plat_thread_fn* fn,void* param);
+//waits for the thread , frees it , returns what fn returned
+u32 plat_thread_join(plat_thread* t);
+
+//mutex
+struct plat_mutex;
+
+plat_mutex* plat_mutex_create();
+void plat_mutex_destroy(plat_mutex* m);
+void plat_mutex_lock(plat_mutex* m);
+void plat_mutex_unlock(plat_mutex* m);
+
+//condition variable
+struct plat_cond;
+
+plat_cond* plat_cond_create();
+void plat_cond_destroy(plat_cond* c);
+void plat_cond_wait(plat_cond* c,plat_mutex* m);
+//false on timeout
+bool plat_cond_wait_ms(plat_cond* c,plat_mutex* m,u32 ms);
+void plat_cond_signal(plat_cond* c);
+void plat_cond_broadcast(plat_cond* c);
+
+//time
+void plat_sleep_ms(u32 ms);
+//monotonic
+u64 plat_time_us();
+
+//host pages
+size_t plat_page_size();
+//page aligned , zeroed , read/write
+void* plat_page_alloc(size_t size);
+void plat_page_free(void* ptr,size_t size);
+bool plat_page_protect(void* ptr,size_t size,bool writable);
