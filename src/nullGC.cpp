@@ -33,6 +33,7 @@ static void usage()
 	printf("  --usbgecko          usb gecko in memory card slot b\n");
 	printf("  --rtc SECONDS       rtc at reset , seconds since 2000-01-01 (default : host time)\n");
 	printf("  --sram file         load/save the sram there\n");
+	printf("  --ipl-font-off      no ipl rom fonts (the whole rom reads 0)\n");
 	printf("  --disc image        gcm disc image , boots it when no dol is given\n");
 	printf("  --wav file          write the audio output there\n");
 }
@@ -134,6 +135,8 @@ int main(int argc, char* argv[])
 			cfg->unthrottled = true;
 		else if (strcmp(a, "--usbgecko") == 0)
 			cfg->usbgecko = true;
+		else if (strcmp(a, "--ipl-font-off") == 0)
+			cfg->ipl_font_off = true;
 		else if (strcmp(a, "--max-cycles") == 0 && more && num_arg(argv[i + 1], &n))
 		{
 			max_cycles = n;

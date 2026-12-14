@@ -62,6 +62,7 @@ nullGC has no descendants. None of its code is known to have gone back into the 
   - `src/gc/bootrom/`: an HLE IPL ("no BIOS"): Dolphin OS low memory and CPU state for DOLs, and a disc boot that runs the disc's apploader.
   - `src/platform/`: threads, locks, time and page allocation. POSIX, with a PSL1GHT stub.
   - `src/frontend/sdl/`: the SDL2 window. The core does not include SDL.
+- `tools/iplfont/` generates the IPL ROM fonts (Python + Pillow), with its own Yay0 encoder.
 - `ovh/` is the "nullGC opcode helper/verifyer", now a Python script; the C# version is retired. It reads the opcode description in `ovh/gekko_ops.txt` and generates:
   - the opcode list, as an X-macro (`GEKKO_OP(name, "disasm", primary, mask, key)`)
   - the ID enum
@@ -82,7 +83,7 @@ nullGC has no descendants. None of its code is known to have gone back into the 
 - PI interrupt controller (INTSR/INTMR, the external interrupt line, raisable from any thread), MI register storage, CP/PE register storage (no GX yet).
 - VI: timing from the registers (NTSC/PAL, interlaced/progressive, the doubled clock for 480p), VCT/HCT from the scheduler clock, DI0-DI3 display interrupts, framebuffer address/stride/size decode. Each field goes to the presenter as a descriptor (XFB address in RAM, stride, size); the SDL frontend converts YUYV to RGB on its own thread and paces to the field rate.
 - SI: 4 channels, polling synced to VI lines, COMCSR transfers; standard controllers from the SDL keyboard/game controllers or a script.
-- EXI: 3 channels with immediate and DMA transfers; IPL device with RTC, SRAM and UART (no ROM content: reads return 0), AD16, an optional USB Gecko in slot B; memory card slots are empty.
+- EXI: 3 channels with immediate and DMA transfers; IPL device with RTC, SRAM and UART, AD16, an optional USB Gecko in slot B; memory card slots are empty. The IPL ROM reads 0 except for the two font regions, which hold our own Windows-1252 and Shift-JIS fonts (Yay0, in the layout the SDK's font loader expects), rendered by `tools/iplfont` from DejaVu Sans and Noto Sans JP.
 - DSP interface: mailboxes, CSR, 16 MB ARAM with its DMA, AI DMA into the audio sink. The DSP itself is HLE: the boot handshake, ucodes identified by a hash of their IRAM image, a generic fallback.
 - AI: sample counter and AIIT interrupt computed from the scheduler clock. No DVD streaming audio.
 - DI: drive commands (inquiry, read, seek, request error, stop motor, audio status) with timing, no disc by default, a GCM image read on demand with `--disc`, which also boots it (HLE apploader run).
@@ -91,7 +92,7 @@ nullGC has no descendants. None of its code is known to have gone back into the 
 
 - This is an unfinished, early-stage emulator. GX (CP command processing, PE, rendering) is not implemented yet, and the DSP is HLE only. The dynarec and IL were still being designed when work stopped, and the last commit reads "god , im sooo bored".
 - The program to run is given on the command line: `nullGC [options] [file.dol]`; `--help` lists the options. The interpreter is the default core. An invalid opcode raises a program exception, as on hardware; `--halt-on-invalid` logs it and stops the CPU instead.
-- Options: `--frames N`, `--dump-frame N file.ppm` and `--frame-crc` (CRC32 of each field's raw YUYV bytes) for headless checks; `--unthrottled`; `--pads N` and `--input script` for controllers; `--usbgecko`, `--rtc S` and `--sram file` for EXI; `--disc image.gcm` (boots the disc when no DOL is given); `--wav file`; `--trace-mmio` prints every hardware register access.
+- Options: `--frames N`, `--dump-frame N file.ppm` and `--frame-crc` (CRC32 of each field's raw YUYV bytes) for headless checks; `--unthrottled`; `--pads N` and `--input script` for controllers; `--usbgecko`, `--rtc S`, `--sram file` and `--ipl-font-off` (the whole IPL ROM reads 0) for EXI; `--disc image.gcm` (boots the disc when no DOL is given); `--wav file`; `--trace-mmio` prints every hardware register access.
 - `--test` stops at a `b .`, prints the hw-tests result block and sets the exit code. It implies `--halt-on-invalid`.
 - Choices where the manuals leave results undefined: divw by 0 or 0x80000000/-1 gives 0 or -1 by the sign of rA, divwu by 0 gives 0. fres/ps_res/ps_rsqrte return 1/x or 1/sqrt(x) computed in host double and rounded to single, and frsqrte returns 1.0/sqrt(x) in double. These are deterministic and within the manual's precision bound, but they are not the hardware's table values and not always correctly rounded. Double fmadd uses a fused multiply-add. psq_st float to int conversion truncates and saturates.
 - Approximations: paired-single ops set FPSCR FI/FR/XX from the ps0 result only and do not track OX/UX. When gathering is on (HID2[WPE] set, WPAR = 0x0C008000), stores to the GX FIFO are gathered into 32-byte bursts and WPAR[BNE] shows a partial burst. Stores made with gathering off go to the PI FIFO one at a time and are packed into the same bursts. A WPAR pointing anywhere else gathers nothing. dcbz_l on a line outside the 0xE0000000 window is ignored with a warning: the locked line it would allocate is not modeled, and RAM is left as it is.
@@ -99,7 +100,8 @@ nullGC has no descendants. None of its code is known to have gone back into the 
 - Homebrew: the 240p Suite gets through libogc init (DSP, ARAM, SI, VI) and takes VI retrace interrupts every field, then waits for a GX draw done (PE finish) at about field 17. Swiss's loader unpacks itself (about 300M cycles), runs its init, clears its framebuffer (black fields from about field 52) and probes the SI ports every retrace. Both need GX (phase 4) to go further.
 - Phase 3 choices not confirmed on a console (see each block's header): the timing of the DSP, ARAM, DI and EXI transfers, the SRAM defaults, the drive's inquiry reply, the PI revision value (0x246500B1). The hw-tests for these blocks have not been run on hardware.
 - Guest RAM sits below one base pointer. On little-endian hosts it is stored byte-reversed, so every big-endian access of any size or alignment is one native load or store, with no byte swaps. Big-endian hosts store it forward. Where the host allows, the whole 512 MB physical space is reserved and only the 24 MB of RAM and the emulator context are committed (`NGC_FASTMEM_WINDOW`).
-- MIT licensed, see `LICENSE`. The homebrew DOLs in the `hw-tests/homebrew/bins` submodule are third-party GPL software under their own licenses.
+- IPL ROM fonts: no Nintendo ROM data is used. `tools/iplfont/iplfont.py` renders them from DejaVu Sans 2.37 (Bitstream Vera license) and Noto Sans JP 2.004 (SIL OFL 1.1), pinned by sha256. The generated data is not MIT: `src/gc/exi/iplfont_ansi.bin` is under the Bitstream Vera license, `iplfont_sjis.bin` under the OFL (plus one DejaVu glyph under the Vera license), and so is that data in the nullGC binaries (`NOTICE`, `tools/iplfont/LICENSE.*`). The format and the pinned versions are in `tools/iplfont/README.md`; CI checks that regenerating gives the committed files.
+- MIT licensed, see `LICENSE`, except the IPL ROM font data (`NOTICE`). The homebrew DOLs in the `hw-tests/homebrew/bins` submodule are third-party GPL software under their own licenses.
 
 ## Building
 
@@ -114,8 +116,9 @@ build/nullGC file.dol
 - `nullGC_headless` is the same program without SDL. ctest uses it.
 - Cross builds take a toolchain file, e.g. `-DCMAKE_TOOLCHAIN_FILE=cmake/toolchains/armhf-mister.cmake`. They build the core and `nullGC_headless`, and ctest runs them under qemu-user when it is installed.
 - `python3 ovh/ovh.py` regenerates the decoder after `ovh/gekko_ops.txt` changes.
+- `python3 tools/iplfont/iplfont.py --fetch` regenerates the IPL ROM fonts. It needs the Pillow version pinned in `tools/iplfont/requirements.txt`; a normal build only uses the committed blobs.
 - Clone with `--recursive`, or run `git submodule update --init`. The submodules hold the prebuilt hw-tests DOLs (`hw-tests/bins`) and the homebrew test DOLs (`hw-tests/homebrew/bins`), so ctest needs no cross gcc.
-- CI (GitHub Actions) checks clang-format, then builds gcc, clang, i686, ppc64be and armhf with `-Werror` and runs ctest on each. ppc64be and armhf run under qemu-user.
+- CI (GitHub Actions) checks clang-format and that the IPL fonts regenerate byte for byte, then builds gcc, clang, i686, ppc64be and armhf with `-Werror` and runs ctest on each. ppc64be and armhf run under qemu-user.
 - The 2006 Visual Studio 2005 projects (with SDL 1.2) and the C# `nullGC_ohv` are gone. They are in the history.
 
 ## History

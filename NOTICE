@@ -1,0 +1,23 @@
+nullGC is under the MIT license (LICENSE), with this exception:
+
+IPL ROM font data
+-----------------
+
+src/gc/exi/iplfont_ansi.bin, src/gc/exi/iplfont_sjis.bin, the C arrays the
+build generates from them (gen/iplfont_*.cpp) and that data inside any nullGC
+binary are bitmap renderings of third-party fonts made by tools/iplfont. They
+are not under the MIT license; they stay under the fonts' licenses:
+
+- iplfont_ansi.bin: DejaVu Sans 2.37.
+  Copyright (c) 2003 by Bitstream, Inc. All Rights Reserved. Bitstream Vera is
+  a trademark of Bitstream, Inc. DejaVu changes are in the public domain.
+  Bitstream Vera license, see tools/iplfont/LICENSE.DejaVu.
+
+- iplfont_sjis.bin: Noto Sans JP 2.004.
+  Copyright (c) 2014-2021 Adobe (http://www.adobe.com/).
+  SIL Open Font License 1.1, see tools/iplfont/LICENSE.NotoSansJP.
+  It also holds one DejaVu Sans glyph (U+2252), under the Bitstream Vera
+  license above (tools/iplfont/LICENSE.DejaVu).
+
+Anyone distributing nullGC binaries has to ship these two license files with
+them.

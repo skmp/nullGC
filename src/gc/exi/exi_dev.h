@@ -30,6 +30,12 @@ extern const exi_dev_ops exi_ad16_ops;
 extern const exi_dev_ops exi_gecko_ops;
 extern const exi_dev_ops exi_memcard_ops;
 
+//ipl rom fonts , yay0 (generated from src/gc/exi/iplfont_*.bin)
+extern const u8 iplfont_ansi[];
+extern const u32 iplfont_ansi_size;
+extern const u8 iplfont_sjis[];
+extern const u32 iplfont_sjis_size;
+
 //ipl , init loads the sram (--sram) , reset sets the rtc , term saves
 bool exi_ipl_init();
 void exi_ipl_reset();

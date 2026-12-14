@@ -1,4 +1,4 @@
-//exi : csr semantics , immediate/dma transfers + their timing , ipl rtc/sram/uart , ad16 , usb gecko ,
+//exi : csr semantics , immediate/dma transfers + their timing , ipl rtc/sram/uart/rom fonts , ad16 , usb gecko ,
 //interrupts to the pi
 #include "unit.h"
 #include "gc/gc.h"
@@ -190,11 +190,73 @@ static void t_sram()
 		imm(0, (s[i] << 24) | (s[i + 1] << 16) | (s[i + 2] << 8) | s[i + 3], EXI_WRITE, 4);
 	WriteMem32(EXI(0, EXI_CSR), 0);
 	CHECK(memcmp(s, exi_sram(), 64) == 0);
-	//rom : no rom , zeros
+	//rom : no rom , zeros (the fonts : t_font)
 	WriteMem32(EXI(0, EXI_CSR), CLK8 | CS(1));
-	imm(0, 0x1AFF00 << 6, EXI_WRITE, 4);
+	imm(0, 0x100 << 6, EXI_WRITE, 4);
 	CHECK(imm(0, 0xFFFFFFFF, EXI_READ, 4) == 0);
 	WriteMem32(EXI(0, EXI_CSR), 0);
+}
+
+//the rom from a by dma , n bytes (32 byte multiple) to ram 0x1000
+static void rom_dma(u32 a, u32 n)
+{
+	g_fill(0x1000, 0xEE, n);
+	WriteMem32(EXI(0, EXI_CSR), CLK8 | CS(1));
+	imm(0, a << 6, EXI_WRITE, 4);
+	WriteMem32(EXI(0, EXI_MAR), 0x1000);
+	WriteMem32(EXI(0, EXI_LEN), n);
+	WriteMem32(EXI(0, EXI_CR), DMA(EXI_READ));
+	wait(0);
+	WriteMem32(EXI(0, EXI_CSR), 0);
+}
+
+static u32 be32(const u8* p)
+{
+	return (p[0] << 24) | (p[1] << 16) | (p[2] << 8) | p[3];
+}
+
+//ipl rom fonts : the yay0 blobs at 0x1AFF00 (sjis , room 0x4D000) and 0x1FCF00 (ansi , room 0x3000)
+static void t_font()
+{
+	static const u32 base[2] = { 0x1AFF00, 0x1FCF00 };
+	static const u32 room[2] = { 0x4D000, 0x3000 };
+	const u8* blob[2] = { iplfont_sjis, iplfont_ansi };
+	u32 size[2] = { iplfont_sjis_size, iplfont_ansi_size };
+	u8 b[0x100];
+	gc_reset(0x80003100);
+	for (u32 f = 0; f < 2; f++)
+	{
+		CHECK(size[f] > 16 && size[f] <= room[f]);
+		CHECK(memcmp(blob[f], "Yay0", 4) == 0);
+		//decoded : header + width table + 2 bit sheets , 32 byte multiple
+		CHECK((be32(blob[f] + 4) & 31) == 0 && be32(blob[f] + 8) < be32(blob[f] + 12) && be32(blob[f] + 12) < size[f]);
+		//the start , the sdk reads 0x100 at a time
+		rom_dma(base[f], 0x100);
+		g_copy_out(b, 0x1000, 0x100);
+		CHECK(memcmp(b, blob[f], 0x100) == 0);
+		//the last bytes and the zeros after
+		u32 a = (size[f] - 0x40) & ~31u;
+		rom_dma(base[f] + a, 0x80);
+		g_copy_out(b, 0x1000, 0x80);
+		u32 bad = 0;
+		for (u32 i = 0; i < 0x80; i++)
+			bad += b[i] != (a + i < size[f] ? blob[f][a + i] : 0);
+		CHECK(bad == 0);
+		//immediate , unaligned
+		WriteMem32(EXI(0, EXI_CSR), CLK8 | CS(1));
+		imm(0, (base[f] + 5) << 6, EXI_WRITE, 4);
+		CHECK(imm(0, 0, EXI_READ, 4) == be32(blob[f] + 5));
+		WriteMem32(EXI(0, EXI_CSR), 0);
+	}
+	//--ipl-font-off : zeros
+	gc_cfg.ipl_font_off = true;
+	rom_dma(base[1], 0x20);
+	g_copy_out(b, 0x1000, 0x20);
+	u32 nz = 0;
+	for (u32 i = 0; i < 0x20; i++)
+		nz += b[i] != 0;
+	CHECK(nz == 0);
+	gc_cfg.ipl_font_off = false;
 }
 
 static void t_uart_ad16()
@@ -273,6 +335,7 @@ static int exi_tests()
 	t_csr();
 	t_rtc_irq();
 	t_sram();
+	t_font();
 	t_uart_ad16();
 	t_gecko();
 	gc_reset(0x80003100);

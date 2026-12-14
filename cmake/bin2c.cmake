@@ -1,0 +1,15 @@
+#a binary file as a const u8 array + its size , for the core (the ipl fonts)
+#cmake -DIN=file -DOUT=file.cpp -DNAME=sym [-DNOTE=text] -P bin2c.cmake , NOTE : a comment line (license)
+file(READ ${IN} hex HEX)
+string(LENGTH "${hex}" n)
+math(EXPR size "${n} / 2")
+#32 bytes a line
+string(REGEX REPLACE "([0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f])" "\\1\n" hex "${hex}")
+string(REGEX REPLACE "([0-9a-f][0-9a-f])" "0x\\1," arr "${hex}")
+get_filename_component(src ${IN} NAME)
+set(note "")
+if(NOTE)
+	set(note "//${NOTE}\n")
+endif()
+file(WRITE ${OUT} "//generated from ${src} by cmake/bin2c.cmake , do not edit\n${note}#include \"types.h\"\n"
+	"extern const u8 ${NAME}[] = {\n${arr}};\nextern const u32 ${NAME}_size = ${size};\n")

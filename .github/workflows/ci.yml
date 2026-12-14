@@ -54,6 +54,28 @@ jobs:
       #reference models behind hw-test expectations (ctest lint label)
       - run: for r in hw-tests/tools/*_ref.py; do python3 "$r" --check || exit 1; done
 
+  #ipl rom fonts : regenerating (pinned pillow + fonts) must give the committed blobs
+  iplfont:
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.12'
+      - uses: actions/cache@v6
+        with:
+          path: ~/.cache/pip
+          key: pip-iplfont-${{ hashFiles('tools/iplfont/requirements.txt') }}
+      - uses: actions/cache@v6
+        with:
+          path: ~/.cache/nullgc-iplfont
+          key: iplfont-fonts-dejavu2.37-notojp2.004
+      - run: "pip install --require-hashes --only-binary=:all: -r tools/iplfont/requirements.txt"
+      - run: python3 tools/iplfont/iplfont.py --fetch --check
+      - run: python3 tools/iplfont/test_iplfont.py
+
   target:
     name: ${{ matrix.target }}
     needs: changes
@@ -117,7 +139,7 @@ jobs:
   #the one check to require , skipped jobs count as passed
   ci-ok:
     if: ${{ !cancelled() }}
-    needs: [changes, format, target, hwtest-bins-fresh]
+    needs: [changes, format, iplfont, target, hwtest-bins-fresh]
     runs-on: ubuntu-24.04
     steps:
       - run: |
