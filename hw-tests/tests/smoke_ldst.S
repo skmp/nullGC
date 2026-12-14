@@ -18,6 +18,7 @@ b_buf:
 
 	TEST_BEGIN
 
+	nop
 	LI32 r20, d_words
 	LI32 r21, b_buf
 

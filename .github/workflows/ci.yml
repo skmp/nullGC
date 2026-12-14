@@ -13,6 +13,10 @@ permissions:
   contents: read
   pull-requests: read
 
+defaults:
+  run:
+    shell: bash
+
 jobs:
   #docs-only changes skip the build/test jobs , ci-ok still reports
   changes:
@@ -47,6 +51,7 @@ jobs:
       - run: python3 ovh/ovh.py --check
 
   target:
+    name: ${{ matrix.target }}
     needs: changes
     if: needs.changes.outputs.code == 'true'
     strategy:

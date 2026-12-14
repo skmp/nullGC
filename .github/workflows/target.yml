@@ -15,6 +15,11 @@ on:
         type: string
         default: ''
 
+#bash w/ pipefail , the tee'd steps must fail on the cmake exit code
+defaults:
+  run:
+    shell: bash
+
 env:
   ARM_TC: gcc-arm-10.2-2020.11-x86_64-arm-none-linux-gnueabihf
 
