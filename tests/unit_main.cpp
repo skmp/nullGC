@@ -1,6 +1,7 @@
 //ngc_unit runner , ngc_unit [name..] runs all or the named tests
 #include "unit.h"
 #include "gc/gc.h"
+#include "gc/gc_config.h"
 
 static unit_test* unit_list;
 unit_test::unit_test(const char* n, unit_test_fn* f)
@@ -26,6 +27,7 @@ int main(int argc, char** argv)
 	//fails stay visible if a later check crashes
 	setvbuf(stdout, 0, _IONBF, 0);
 
+	gc_config_init(&gc_cfg);
 	gc_set_cpu_core(GC_CPU_INTERPRETER);
 	if (!gc_init())
 	{

@@ -22,10 +22,21 @@ Without a cross gcc the root CMake runs the `hw_` tests on the prebuilt DOLs in 
 - `tools/elf2dol.py in.elf out.dol` makes a proper DOL (7 text + 11 data sections, bss, entry). Its file layout mirrors memory, so the old raw load at 0x80003000 also works. `elf2dol.py --dump x.dol` lists the sections.
 - `tests/smoke_*.S` and `tests/ext_*.S` are the phase 1 tests. Checks that caught CPU bugs fixed in phase 2 are marked `was:`.
 - The phase 2 tests are grouped by prefix: `int_*` integer, `ls_*` loads/stores/cache, `br_*` branches and CR, `sys_*` exceptions, SPRs and timers, `fp_*` scalar FP, `ps_*` paired singles and quantized loads/stores. Each file's header says where its expected values come from.
+- The phase 3 tests are named after the hardware block: `pi_irq`, `vi_timing`, `vi_xfb`, `si_pad`, `exi_ipl`, `exi_gecko`, `dsp_mail_aram`, `dsp_aidma`, `ai_counter`, `di_nodisc`, `di_read`, `boot_disc`. They are `//ngc-no-oracle` (qemu has no GameCube hardware); their expected values come from public register descriptions, and checks that only hold for nullGC's own choices (RTC from `--rtc`, scripted pads, the inquiry reply, ...) are marked in each header. `tools/vi_xfb_ref.py` computes `vi_xfb`'s frame CRCs independently (`--check` keeps it in step with the `.S`).
 - Every `tests/*.S` is a test, picked up by a glob, so adding one needs no CMake change. Markers on their own line in the source:
   - `//ngc-known-fail: 3,7` lists check ids that fail on nullGC for now. The `hw_` run passes only if exactly these fail.
   - `//ngc-disabled` registers the `hw_` run but disables it.
   - `//ngc-no-oracle` skips the qemu oracle build (paired singles and other Gekko-only ops, which qemu's 750 lacks).
+  - `//ngc-args: --usbgecko --rtc 0` adds arguments to the `nullGC_headless --test` run. Several lines add up.
+  - `//ngc-expect-stdout: <regex>` means the run's output must match the regex (CMake regex syntax). Each line adds one more regex.
+  - `//ngc-frame-crc: <field> <crc>` adds `--frame-crc`. The run must print `vi: field <field> crc <crc>`, a CRC32 (zlib's) of that VI field's YUYV bytes as they are in guest memory, line after line.
+  - `//ngc-gcm: [args]` also builds `<t>.gcm` next to the DOL, with `tools/mkgcm.py [--apploader apploader.elf] [args] <t>.dol <t>.gcm`. `apploader.elf` is built from `apploader.S` (and `apploader.ld`, if present, else text at 0x81200000) when that file exists. The run then boots the image with `--disc` and no DOL. `//ngc-gcm-with-dol` boots the DOL with the image inserted instead. Without `mkgcm.py` (or, with prebuilt DOLs, without the `.gcm` in `bins/`) the test is registered but disabled.
+  - Tests that use any of the last four markers run through `run_test.cmake`. It still requires the `--test` result to pass (exit code 0).
+- Exception helpers in `test.h`, for tests of interrupt sources (they need supervisor mode, which the DOL runs in):
+  - `T_EXC_STUB vec` defines a real-mode handler `t_exc_stub_<vec>`. It records the count, SRR0, SRR1 and TBL in `T_EXC_SLOT(vec)` (at 0x80002400 + (vec>>8)*16) and returns with MSR[EE] off, so a level interrupt that is still asserted doesn't re-enter. The test then checks the record, acks the device and turns EE back on.
+  - `T_EXC_ARM vec` installs the stub at the vector and clears its record. `T_EXC_INSTALL vec, handler` installs any handler.
+  - `T_EE_ON` / `T_EE_OFF` set and clear MSR[EE]. `T_EXC_COUNT reg, vec` loads the count.
+  - `tests/pi_irq.S` uses all of them (external interrupt from the PI bus error source, decrementer).
 - `crt0_linux.S`, `report_linux.c` build the same test bodies as linux ppc32 binaries (see Oracle).
 - `bins/` is the [nullgc-hwtest-bins](https://github.com/skmp/nullgc-hwtest-bins) submodule, the DOLs prebuilt.
 - `homebrew/bins/` is the [nullgc-homebrew-bins](https://github.com/skmp/nullgc-homebrew-bins) submodule, GPL homebrew DOLs with their sources. See `homebrew/SOURCES.md`.

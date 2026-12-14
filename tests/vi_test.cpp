@@ -1,0 +1,276 @@
+//vi : timing math from the regs , vct/hct from the scheduler clock , display interrupts , field
+//descriptors to video_out , bt.601 yuyv conversion , crc32
+#include "unit.h"
+#include "gc/gc.h"
+#include "gc/sched.h"
+#include "gc/pi/pi.h"
+#include "gc/vi/vi.h"
+#include "gc/host/video_out.h"
+#include "gc/mem/mem.h"
+#include "gc/mem/gmem.h"
+#include "gc/cpu_if.h"
+
+static int fails;
+#define CHECK(c) do { if (!(c)) { fails++; printf("FAIL %s:%d : %s\n",__FILE__,__LINE__,#c); } } while(0)
+
+#define VI(o) (0xCC002000 + (o))
+#define NTSC_HL 15444//429 samples * 36
+#define NTSC_LINE (2 * NTSC_HL)
+
+//runs the events up to cycle c (the cpu would be executing in between)
+static void run_to(u64 c)
+{
+	while (sched_next <= c)
+	{
+		if (sched_next > sched_cyc)
+			sched_cyc = sched_next;
+		sched_run_due();
+	}
+	sched_cyc = c;
+}
+
+static void regs(u16* r, u16 vtr, u32 htr0, u32 vto, u32 vte, u16 clk, u16 dcr)
+{
+	memset(r, 0, 0x80);
+	r[VI_VTR >> 1] = vtr;
+	r[VI_HTR0 >> 1] = (u16)(htr0 >> 16);
+	r[(VI_HTR0 >> 1) + 1] = (u16)htr0;
+	r[VI_VTO >> 1] = (u16)(vto >> 16);
+	r[(VI_VTO >> 1) + 1] = (u16)vto;
+	r[VI_VTE >> 1] = (u16)(vte >> 16);
+	r[(VI_VTE >> 1) + 1] = (u16)vte;
+	r[VI_CLK >> 1] = clk;
+	r[VI_DCR >> 1] = dcr;
+}
+
+static void t_math()
+{
+	u16 r[0x40];
+	vi_timing t;
+	//ntsc 480i : 525 half lines a field , 59.94 fields/s
+	regs(r, 0x0F06, 0x476901AD, 0x00030018, 0x00020019, 0, 1);
+	CHECK(vi_calc_timing(r, &t));
+	CHECK(t.hlw == 429 && t.spc == 36 && t.hl_cyc == NTSC_HL);
+	CHECK(t.hl_odd == 525 && t.hl_even == 525);
+	CHECK(t.frame_cyc == 1050ull * NTSC_HL);
+	CHECK(GEKKO_CLOCK * 1000ull / (t.hl_odd * t.hl_cyc) == 59940);
+	//pal 576i : 625 half lines of 432 samples , exactly 50 fields/s
+	regs(r, 0x11F5, 0x4B6A01B0, 0x00010023, 0x00000024, 0, 0x101);
+	CHECK(vi_calc_timing(r, &t));
+	CHECK(t.hl_odd == 625 && t.hl_even == 625);
+	CHECK(t.hl_odd * (u64)t.hl_cyc * 50 == GEKKO_CLOCK);
+	//240p : progressive , one 526 half line field per frame
+	regs(r, 0x0F06, 0x476901AD, 0x00040018, 0x00040018, 0, 5);
+	CHECK(vi_calc_timing(r, &t));
+	CHECK(t.hl_odd == 526 && t.hl_even == 0 && t.frame_cyc == 526ull * NTSC_HL);
+	//480p : 54 mhz , 1050 half lines at twice the sample rate
+	regs(r, 0x1E0C, 0x476901AD, 0x00060030, 0x00060030, 1, 5);
+	CHECK(vi_calc_timing(r, &t));
+	CHECK(t.spc == 18 && t.hl_odd == 1050 && t.frame_cyc == 1050ull * 429 * 18);
+	//off , in reset , no half line width
+	regs(r, 0x0F06, 0x476901AD, 0x00030018, 0x00020019, 0, 0);
+	CHECK(!vi_calc_timing(r, &t));
+	regs(r, 0x0F06, 0x476901AD, 0x00030018, 0x00020019, 0, 3);
+	CHECK(!vi_calc_timing(r, &t));
+	regs(r, 0x0F06, 0x47690000, 0x00030018, 0x00020019, 0, 1);
+	CHECK(!vi_calc_timing(r, &t));
+}
+
+static void ntsc480i()
+{
+	WriteMem16(VI(VI_DCR), VI_DCR_RST);
+	WriteMem16(VI(VI_VTR), 0x0F06);
+	WriteMem32(VI(VI_HTR0), 0x476901AD);
+	WriteMem32(VI(VI_VTO), 0x00030018);
+	WriteMem32(VI(VI_VTE), 0x00020019);
+	WriteMem16(VI(VI_DCR), VI_DCR_ENB);
+}
+
+static u32 hook_n;
+static u32 hook_f[8];
+static void hook(u32 f)
+{
+	if (hook_n < 8)
+		hook_f[hook_n] = f;
+	hook_n++;
+}
+
+static void t_beam()
+{
+	gc_reset(0x80003100);
+	run_to(1000);
+	ntsc480i();
+	u64 t0 = sched_now();
+	CHECK(ReadMem16(VI(VI_VCT)) == 1 && ReadMem16(VI(VI_HCT)) == 1);
+	CHECK(ReadMem32(VI(VI_VCT)) == 0x00010001);
+	run_to(t0 + 99 * NTSC_LINE + 5 * 36);
+	CHECK(ReadMem16(VI(VI_VCT)) == 100 && ReadMem16(VI(VI_HCT)) == 6);
+	//second field starts mid line 263
+	run_to(t0 + 525 * NTSC_HL);
+	CHECK(ReadMem16(VI(VI_VCT)) == 263 && ReadMem16(VI(VI_HCT)) == 430);
+	run_to(t0 + 1050 * NTSC_HL - 1);
+	CHECK(ReadMem16(VI(VI_VCT)) == 525 && ReadMem16(VI(VI_HCT)) == 858);
+	run_to(t0 + 1050 * NTSC_HL);
+	CHECK(ReadMem16(VI(VI_VCT)) == 1 && ReadMem16(VI(VI_HCT)) == 1);
+	//read only
+	WriteMem16(VI(VI_VCT), 77);
+	CHECK(ReadMem16(VI(VI_VCT)) == 1);
+	//rewriting the same timing keeps the beam where it is
+	run_to(t0 + 1050 * NTSC_HL + 40 * NTSC_LINE + 100);
+	u32 b = ReadMem32(VI(VI_VCT));
+	WriteMem32(VI(VI_VTO), 0x00030018);
+	WriteMem16(VI(VI_VTR), 0x0F06);
+	CHECK(ReadMem32(VI(VI_VCT)) == b);
+	//reset : frozen , out of reset : top of the odd field
+	WriteMem16(VI(VI_DCR), VI_DCR_RST | VI_DCR_ENB);
+	run_to(sched_now() + 12345);
+	CHECK(ReadMem32(VI(VI_VCT)) == b);
+	CHECK(vi_line_cycles() == 0);
+	WriteMem16(VI(VI_DCR), VI_DCR_ENB);
+	CHECK(ReadMem32(VI(VI_VCT)) == 0x00010001);
+	CHECK(vi_line_cycles() == NTSC_LINE && vi_field_lines() == 263);
+}
+
+static void t_di()
+{
+	gc_reset(0x80003100);
+	ntsc480i();
+	u64 t0 = sched_now();
+	//DI0 at line 100 sample 1 , DI1 at 300/430 , not enabled : DI2
+	WriteMem32(VI(VI_DI0), 0x10000000 | (100 << 16) | 1);
+	WriteMem32(VI(VI_DI1), 0x10000000 | (300 << 16) | 430);
+	WriteMem32(VI(VI_DI2), (50 << 16) | 1);
+	u64 at0 = t0 + 99 * NTSC_LINE;
+	run_to(at0 - 1);
+	CHECK(!(ReadMem32(0xCC003000) & PI_INT_VI));
+	run_to(at0);
+	CHECK(ReadMem32(VI(VI_DI0)) == (0x90000000 | (100 << 16) | 1));
+	CHECK(ReadMem32(0xCC003000) & PI_INT_VI);
+	CHECK(ReadMem32(VI(VI_DI2)) == ((50 << 16) | 1));
+	//writing 1 to the status keeps it , 0 acks
+	WriteMem16(VI(VI_DI0), 0x9064);
+	CHECK(ReadMem16(VI(VI_DI0)) == 0x9064);
+	WriteMem16(VI(VI_DI0), 0x1064);
+	CHECK(ReadMem16(VI(VI_DI0)) == 0x1064);
+	CHECK(!(ReadMem32(0xCC003000) & PI_INT_VI));
+	//DI1 , in the second field
+	u64 at1 = t0 + (299 * 858 + 429) * 36ull;
+	run_to(at1 - 1);
+	CHECK(!(ReadMem32(0xCC003000) & PI_INT_VI));
+	run_to(at1);
+	CHECK(ReadMem32(VI(VI_DI1)) & 0x80000000);
+	CHECK(ReadMem32(0xCC003000) & PI_INT_VI);
+	//disabling drops the line , the status stays
+	WriteMem16(VI(VI_DI1), 0x8000 | 300);
+	CHECK(!(ReadMem32(0xCC003000) & PI_INT_VI));
+	WriteMem32(VI(VI_DI1), 0);
+	//DI0 again one frame later
+	run_to(at0 + 1050 * NTSC_HL - 1);
+	CHECK(!(ReadMem32(0xCC003000) & PI_INT_VI));
+	run_to(at0 + 1050 * NTSC_HL);
+	CHECK(ReadMem32(0xCC003000) & PI_INT_VI);
+	WriteMem32(VI(VI_DI0), 0);
+	CHECK(!(ReadMem32(0xCC003000) & PI_INT_VI));
+	//past the end of the frame : never
+	WriteMem32(VI(VI_DI3), 0x10000000 | (600 << 16) | 1);
+	run_to(sched_now() + 1050 * NTSC_HL * 2);
+	CHECK(!(ReadMem32(0xCC003000) & PI_INT_VI));
+	WriteMem32(VI(VI_DI3), 0);
+}
+
+static void t_fields()
+{
+	gc_reset(0x80003100);
+	vo_enable(true);
+	vi_set_field_hook(hook);
+	ntsc480i();
+	u64 t0 = sched_now();
+	WriteMem32(VI(VI_TFBL), 0x10000000 | (0x00300000 >> 5) | (6 << 24));
+	WriteMem32(VI(VI_BFBL), 0x10000000 | ((0x00300000 + 1280) >> 5));
+	WriteMem16(VI(VI_HSW), (40 << 8) | 80);
+	hook_n = 0;
+	u32 n0 = vo_field_count();
+	run_to(t0 + 2 * 1050 * NTSC_HL - 1);
+	//the one starting at enable , then every 525 half lines
+	CHECK(hook_n == 4 && vo_field_count() - n0 == 4);
+	CHECK(hook_f[0] == 0 && hook_f[1] == 1 && hook_f[2] == 0 && hook_f[3] == 1);
+	const vo_frame* f = vo_take();
+	CHECK(f != 0);
+	if (f)
+	{
+		CHECK(f->f.field == 1 && f->f.interlaced == 1);
+		CHECK(f->f.xfb == 0x00300000 + 1280 && f->f.stride == 2560);
+		CHECK(f->f.width == 640 && f->f.height == 240 && f->f.rate_mhz == 59940);
+	}
+	run_to(t0 + 2 * 1050 * NTSC_HL);
+	f = vo_take();
+	CHECK(f && f->f.field == 0 && f->f.xfb == 0x00300000 + 12 && f->f.width == 634);
+	//progressive : every field is field 0 from TFBL
+	WriteMem32(VI(VI_VTE), 0x00030018);
+	WriteMem16(VI(VI_DCR), VI_DCR_ENB | VI_DCR_NIN);
+	hook_n = 0;
+	run_to(sched_now() + 525 * NTSC_HL * 3);
+	CHECK(hook_n == 3 && hook_f[1] == 0 && hook_f[2] == 0);
+	f = vo_take();
+	CHECK(f && f->f.interlaced == 0 && f->f.field == 0 && f->f.xfb == 0x00300000 + 12);
+	//off : blank fields keep coming at the ntsc rate
+	WriteMem16(VI(VI_DCR), 0);
+	hook_n = 0;
+	run_to(sched_now() + VI_IDLE_FIELD_CYC * 2);
+	CHECK(hook_n == 2);
+	f = vo_take();
+	CHECK(f && f->f.width == 0 && f->f.height == 0);
+	vi_set_field_hook(0);
+	vo_enable(false);
+}
+
+static u32 px(u8 y, u8 u, u8 v)
+{
+	u8 s[4] = { y, u, y, v };
+	u32 d[2];
+	vo_yuyv_to_xrgb(d, s, 2, 1);
+	return d[0];
+}
+
+static bool near(u32 c, u32 r, u32 g, u32 b)
+{
+	s32 dr = (s32)((c >> 16) & 0xFF) - (s32)r, dg = (s32)((c >> 8) & 0xFF) - (s32)g, db = (s32)(c & 0xFF) - (s32)b;
+	return (c >> 24) == 0xFF && dr >= -2 && dr <= 2 && dg >= -2 && dg <= 2 && db >= -2 && db <= 2;
+}
+
+static void t_yuv()
+{
+	//limited range : 16 black , 235 white , the primaries
+	CHECK(px(16, 128, 128) == 0xFF000000);
+	CHECK(px(235, 128, 128) == 0xFFFFFFFF);
+	CHECK(near(px(126, 128, 128), 128, 128, 128));
+	CHECK(near(px(81, 90, 240), 255, 0, 0));
+	CHECK(near(px(145, 54, 34), 0, 255, 0));
+	CHECK(near(px(41, 240, 110), 0, 0, 255));
+	//clamped
+	CHECK(px(0, 128, 128) == 0xFF000000);
+	CHECK(px(255, 128, 128) == 0xFFFFFFFF);
+	CHECK((px(255, 255, 255) & 0xFFFF00FF) == 0xFFFF00FF);
+	//a pair shares u/v , y per pixel
+	u8 s[8] = { 16, 128, 235, 128, 81, 90, 41, 240 };
+	u32 d[4];
+	vo_yuyv_to_xrgb(d, s, 4, 1);
+	CHECK(d[0] == 0xFF000000 && d[1] == 0xFFFFFFFF);
+	CHECK((d[2] & 0xFF0000) > (d[3] & 0xFF0000));
+	//crc32 check value
+	CHECK(vo_crc32(0, (const u8*)"123456789", 9) == 0xCBF43926);
+	CHECK(vo_crc32(vo_crc32(0, (const u8*)"1234", 4), (const u8*)"56789", 5) == 0xCBF43926);
+}
+
+static int vi_tests()
+{
+	fails = 0;
+	t_math();
+	t_beam();
+	t_di();
+	t_fields();
+	t_yuv();
+	gc_reset(0x80003100);
+	return fails;
+}
+UNIT_TEST(vi, vi_tests);

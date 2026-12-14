@@ -469,9 +469,9 @@ static void t_ea()
 }
 
 //7. mmio routing : pi regs through ea/phys/slow path , ram untouched
-static const u32 PI_FIFO_BASE = 0xCC00300C;
-static const u32 PI_FIFO_END = 0xCC003010;
-static const u32 PI_FIFO_WPTR = 0xCC003014;
+static const u32 R_FIFO_BASE = 0xCC00300C;
+static const u32 R_FIFO_END = 0xCC003010;
+static const u32 R_FIFO_WPTR = 0xCC003014;
 static const u32 GATHER = 0xCC008000;
 
 static void t_mmio()
@@ -481,21 +481,21 @@ static void t_mmio()
 		m_wr(i, 4, i ^ 0x5A5A0000);
 	sync_in(0, RAM_SIZE);
 
-	WriteMem32(PI_FIFO_BASE, 0x00200000);
-	WriteMem32(PI_FIFO_END, 0x00280000);
-	WriteMem32(PI_FIFO_WPTR, 0x00240000);
-	CHECK_EQ(ReadMem32(PI_FIFO_BASE), 0x00200000);
-	CHECK_EQ(ReadMem32(PI_FIFO_END), 0x00280000);
-	CHECK_EQ(ReadMem32(PI_FIFO_WPTR) & 0x1FFFFFFF, 0x00240000);
+	WriteMem32(R_FIFO_BASE, 0x00200000);
+	WriteMem32(R_FIFO_END, 0x00280000);
+	WriteMem32(R_FIFO_WPTR, 0x00240000);
+	CHECK_EQ(ReadMem32(R_FIFO_BASE), 0x00200000);
+	CHECK_EQ(ReadMem32(R_FIFO_END), 0x00280000);
+	CHECK_EQ(ReadMem32(R_FIFO_WPTR) & 0x1FFFFFFF, 0x00240000);
 	//physical alias of the mmio space
-	CHECK_EQ(ReadMem32(PI_FIFO_BASE & 0x1FFFFFFF), 0x00200000);
-	WriteMem32(PI_FIFO_END & 0x1FFFFFFF, 0x00290000);
-	CHECK_EQ(ReadMem32(PI_FIFO_END), 0x00290000);
+	CHECK_EQ(ReadMem32(R_FIFO_BASE & 0x1FFFFFFF), 0x00200000);
+	WriteMem32(R_FIFO_END & 0x1FFFFFFF, 0x00290000);
+	CHECK_EQ(ReadMem32(R_FIFO_END), 0x00290000);
 	//slow path abi hits the same regs
-	mem_slow_w32(PI_FIFO_BASE, 0x00210000);
-	CHECK_EQ(ReadMem32(PI_FIFO_BASE), 0x00210000);
-	CHECK_EQ(mem_slow_r32(PI_FIFO_BASE), 0x00210000);
-	CHECK_EQ(slow_rd(PI_FIFO_END, 4), 0x00290000);
+	mem_slow_w32(R_FIFO_BASE, 0x00210000);
+	CHECK_EQ(ReadMem32(R_FIFO_BASE), 0x00210000);
+	CHECK_EQ(mem_slow_r32(R_FIFO_BASE), 0x00210000);
+	CHECK_EQ(slow_rd(R_FIFO_END, 4), 0x00290000);
 
 	//nothing above landed in ram (0x0C00300C & 0x01FFFFFF == 0x300C etc)
 	cmp_all();
@@ -516,8 +516,8 @@ static void gp_put(u32 n, u64 v, bool slow)
 }
 static u32 gp_wptr()
 {
-	//allow a wrap toggle bit , only the address matters here
-	return ReadMem32(PI_FIFO_WPTR) & 0x1FFFFFFF;
+	//w/o the wrap bit (26) , only the address matters here
+	return ReadMem32(R_FIFO_WPTR) & 0x03FFFFFF;
 }
 //pops one burst off the expected stream into the model at dst
 static void gp_land(u32 dst)
@@ -540,9 +540,9 @@ static void t_gather()
 	const u32 fe = fb + 4 * 32 - 4;
 	g_fill(0, 0x00, RAM_SIZE);
 	g_fill(fb - 64, 0xEE, 64 + 4 * 32 + 128);
-	WriteMem32(PI_FIFO_BASE, fb);
-	WriteMem32(PI_FIFO_END, fe);
-	WriteMem32(PI_FIFO_WPTR, fb);
+	WriteMem32(R_FIFO_BASE, fb);
+	WriteMem32(R_FIFO_END, fe);
+	WriteMem32(R_FIFO_WPTR, fb);
 	snap_all();
 	CHECK_EQ(gp_wptr(), fb);
 
@@ -631,9 +631,9 @@ static void t_gather()
 
 	//rebase mid stream is not tested , but a fresh ring at another spot is
 	const u32 fb2 = 0x00001000;
-	WriteMem32(PI_FIFO_BASE, fb2);
-	WriteMem32(PI_FIFO_END, fb2 + 2 * 32 - 4);
-	WriteMem32(PI_FIFO_WPTR, fb2 + 32);
+	WriteMem32(R_FIFO_BASE, fb2);
+	WriteMem32(R_FIFO_END, fb2 + 2 * 32 - 4);
+	WriteMem32(R_FIFO_WPTR, fb2 + 32);
 	for (u32 i = 0; i < 16; i++)
 		gp_put(4, 0x01020304 * (i + 1), false);
 	gp_land(fb2 + 32);

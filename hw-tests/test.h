@@ -18,6 +18,16 @@
 
 #define T_ID_COUNT	9999		//checks executed != checks assembled (a branch skipped some)
 
+//exception records written by T_EXC_STUB handlers, one per vector (vec>>8), all u32
+#define T_EXC_REC	0x80002400
+#define T_EXC_SLOT(vec)	(T_EXC_REC+((vec)>>8)*16)
+#define T_X_COUNT	0x00		//times taken
+#define T_X_SRR0	0x04		//last srr0
+#define T_X_SRR1	0x08		//last srr1
+#define T_X_TBL		0x0C		//tbl when it was taken
+
+#define T_MSR_EE	0x8000
+
 #ifdef __ASSEMBLER__
 
 //r3-r8, lr and cr0 are clobbered by every check, keep test values in r9-r31
@@ -89,6 +99,82 @@ test_body:
 	.macro CLR_XER
 	li r0, 0
 	mtxer r0
+	.endm
+
+//exceptions/interrupts (supervisor, the dol runs in supervisor)
+//T_EXC_STUB vec : defines t_exc_stub_<vec> , a real mode handler that records count/srr0/srr1/tbl in
+//  T_EXC_SLOT(vec) and returns w/ msr[ee] off (srr1 ee cleared) , so a level interrupt that is still
+//  asserted does not re enter : the test checks the record , acks the device and turns ee back on
+//  it only uses sprg0/sprg1 (r3/r4 saved there) and touches no cr , place it in .text
+//T_EXC_INSTALL vec , handler : vector vec <- 'ba handler' (physical) , caches flushed , clobbers r3 r4
+//T_EXC_ARM vec : T_EXC_INSTALL of the stub + its record cleared , clobbers r3 r4
+//T_EE_ON / T_EE_OFF : msr[ee] , clobber r3
+//T_EXC_COUNT reg , vec : reg <- times vec was taken
+	.macro T_EXC_STUB vec
+	.text
+	.balign 4
+t_exc_stub_\vec:
+	mtspr 272, r3
+	mtspr 273, r4
+	lis r3, (T_EXC_SLOT(\vec) & 0x3FFFFFFF)@h
+	ori r3, r3, (T_EXC_SLOT(\vec) & 0x3FFFFFFF)@l
+	lwz r4, T_X_COUNT(r3)
+	addi r4, r4, 1
+	stw r4, T_X_COUNT(r3)
+	mfsrr0 r4
+	stw r4, T_X_SRR0(r3)
+	mftb r4
+	stw r4, T_X_TBL(r3)
+	mfsrr1 r4
+	stw r4, T_X_SRR1(r3)
+	rlwinm r4, r4, 0, 17, 15
+	mtsrr1 r4
+	mfspr r4, 273
+	mfspr r3, 272
+	rfi
+	.endm
+
+	.macro T_EXC_INSTALL vec, handler
+	LI32 r3, \handler
+	clrlwi r3, r3, 6
+	oris r3, r3, 0x4800
+	ori r3, r3, 2
+	LI32 r4, 0x80000000 + \vec
+	stw r3, 0(r4)
+	dcbst 0, r4
+	sync
+	icbi 0, r4
+	sync
+	isync
+	.endm
+
+	.macro T_EXC_ARM vec
+	T_EXC_INSTALL \vec, t_exc_stub_\vec
+	LI32 r4, T_EXC_SLOT(\vec)
+	li r3, 0
+	stw r3, T_X_COUNT(r4)
+	stw r3, T_X_SRR0(r4)
+	stw r3, T_X_SRR1(r4)
+	stw r3, T_X_TBL(r4)
+	.endm
+
+	.macro T_EE_ON
+	mfmsr r3
+	ori r3, r3, T_MSR_EE
+	mtmsr r3
+	isync
+	.endm
+
+	.macro T_EE_OFF
+	mfmsr r3
+	rlwinm r3, r3, 0, 17, 15
+	mtmsr r3
+	isync
+	.endm
+
+	.macro T_EXC_COUNT reg, vec
+	LI32 \reg, T_EXC_SLOT(\vec)
+	lwz \reg, T_X_COUNT(\reg)
 	.endm
 
 #else
