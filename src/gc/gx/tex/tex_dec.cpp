@@ -59,6 +59,18 @@ u32 tex_level_bytes(u32 fmt, u32 w, u32 h)
 	return bx * by * (fmt == TF_RGBA8 ? 64 : 32);
 }
 
+u32 tex_img_cost(u32 fmt, u32 w, u32 h, u32 nlev)
+{
+	u32 c = 0;
+	for (u32 l = 0; l < nlev; l++)
+	{
+		u32 lw = w >> l ? w >> l : 1, lh = h >> l ? h >> l : 1;
+		u32 d = lw * lh * 4, r = tex_level_bytes(fmt, lw, lh);
+		c += d > r ? d : r;
+	}
+	return c;
+}
+
 //widen n bit fields
 static INLINE u32 x4(u32 v)
 {

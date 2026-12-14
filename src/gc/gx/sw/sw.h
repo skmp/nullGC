@@ -6,7 +6,7 @@
 //webgpu and fpga renderers : 32x32 tile binning , rasterization (top left fill rule at the 12.4 su precision) ,
 //scissor (+ offset) , perspective correct attributes -> gx_quad -> tev (tev/) -> fog , alpha/z/blend/logic ,
 //dither , efb formats -> efb ; efb copies (xfb : y scale , gamma , rgb -> yuyv ; texture : all formats ,
-//box downscale , clear) ; cpu peek/poke . deterministic : integer or specified float math , same bits on
+//box downscale , clear) ; cpu peek/poke . deterministic : integer math per pixel (setup/) , same bits on
 //every host , threaded or inline
 //
 //reads : the snapshot bp (scissor , su/tc scale , pe regs , fog , copy regs , ...) , PE_CFG regs (peek/poke)

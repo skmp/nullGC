@@ -1,6 +1,6 @@
 #runs one hw-test DOL w/ the markers of its .S , ctest calls it (see the root CMakeLists.txt)
 #cmake -DNGC_EXE=nullGC_headless -DNGC_EMU=emu|args -DNGC_SRC=t.S -DNGC_DOL=t.dol [-DNGC_DISC=t.gcm [-DNGC_DISC_DOL=1]]
-#      [-DNGC_KNOWN=ids] -P run_test.cmake
+#      [-DNGC_KNOWN=ids] [-DNGC_XARGS=a|b] -P run_test.cmake , NGC_XARGS : more nullGC_headless args (| separated)
 #  //ngc-args: <args>              extra args , several lines add up
 #  //ngc-expect-stdout: <regex>    every one must match the output (cmake regex syntax)
 #  //ngc-frame-crc: <field> <crc>  adds --frame-crc , "vi: field <field> crc <crc>" must be printed
@@ -41,6 +41,10 @@ if(t_crc)
 	list(APPEND cmd --frame-crc)
 endif()
 list(APPEND cmd ${t_args})
+if(NGC_XARGS)
+	string(REPLACE "|" ";" x "${NGC_XARGS}")
+	list(APPEND cmd ${x})
+endif()
 if(NGC_DISC)
 	list(APPEND cmd --disc ${NGC_DISC})
 	if(NGC_DISC_DOL)

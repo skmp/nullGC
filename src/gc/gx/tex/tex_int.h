@@ -36,6 +36,14 @@ u32 tex_blk_hl(u32 fmt);
 //bytes of a w x h level (whole blocks)
 u32 tex_level_bytes(u32 fmt, u32 w, u32 h);
 
+//texture cache budget , the same rule in every renderer's cache (tex.cpp , webgpu/wg_tex.cpp) : an image
+//(levels 0 .. nlev - 1 of a w x h map) costs tex_img_cost , a miss w/ more than TEX_BUDGET cached drops
+//the whole cache first . the cost is the larger of the decoded (4 bytes a texel) and raw sizes per level ,
+//so the raw bytes of the cached images never pass TEX_BUDGET + TEX_COST_MAX
+#define TEX_BUDGET (96 << 20)
+#define TEX_COST_MAX (6 << 20)//1024 x 1024 , 11 levels
+u32 tex_img_cost(u32 fmt, u32 w, u32 h, u32 nlev);
+
 //where the blocks of a level come from
 struct tex_src
 {

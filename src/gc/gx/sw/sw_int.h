@@ -3,13 +3,11 @@
 #include "gc/gx/gx_regs.h"
 #include "gc/gx/tex/tex.h"
 #include "gc/gx/tev/tev.h"
+#include "gc/gx/setup/setup.h"
 
 //sw renderer internals (raster sw_raster.cpp , pe sw_pe.cpp , efb copies sw_copy.cpp , glue sw.cpp)
 
 #define SW_EFB_PIX (SW_EFB_W * SW_EFB_H)
-#define SW_TILE 32
-#define SW_TILES_X ((SW_EFB_W + SW_TILE - 1) / SW_TILE)
-#define SW_TILES_Y ((SW_EFB_H + SW_TILE - 1) / SW_TILE)
 
 //efb pixel formats , BP_PE_CTRL bits 0-2
 #define SW_PF_RGB8 0
@@ -34,14 +32,7 @@ struct sw_pe_t
 	bool dsta;
 	u8 dsta_v;
 	u32 lines;//field mask , bit 0 odd lines , bit 1 even
-	u32 fog;//0 off , else the fog type (2 linear , 4 exp , 5 exp2 , 6 backexp , 7 backexp2)
-	bool fog_ortho, fog_range;
-	f32 fog_a, fog_c;
-	s32 fog_bmag;
-	u32 fog_bsh;
-	s32 fog_center;//su pixels
-	u32 fog_k[10];
-	s32 fog_clr[3];
+	gx_fog fog;//setup/ , fog.type 0 : off
 };
 extern sw_pe_t sw_pe;
 //su pixel -> efb pixel : efb = su - ofs (scissor offset , sw_raster_setup)
@@ -61,9 +52,7 @@ static INLINE u32 sw_fmt(const gx_snap* st)
 
 void sw_raster_setup(const gx_snap* st);
 void sw_raster(const gx_tri* t, u32 n);
+void sw_raster_term();
 
 //BP_COPY : efb -> xfb / texture , clear
 void sw_copy(const gx_snap* st);
-
-//deterministic 2^x (x <= 0) , + - * only , same bits everywhere
-f64 sw_exp2(f64 x);

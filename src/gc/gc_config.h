@@ -26,7 +26,9 @@ struct gc_config
 	//gx
 	bool gx_inline;//--gx-inline : the cp fifo consumer runs on the cpu thread (deterministic) , default threaded
 	bool gx_watermarks;//--gx-watermarks : cp hi/lo watermark sr bits + cp irq (besides the back pressure)
-	const char* gx_backend;//--gx-backend name : sw (default) , null
+	const char* gx_backend;//--gx-backend name : sw (default) , null , webgpu , sw+webgpu (NGC_GX_WEBGPU builds)
+	const char* gx_compare;//--gx-compare every|sync : sw+webgpu compares the efbs after every draw/op/sync or every sync
+	const char* gx_compare_dump;//--gx-compare-dump prefix : sw+webgpu dumps both efbs on the first mismatch
 
 	//di
 	const char* disc_file;//--disc image : gcm image

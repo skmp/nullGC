@@ -18,7 +18,7 @@
 //fog (BP 0xEE-0xF2 , 0xE8-0xED) : ze = a / (b - zs) (perspective) or a * zs (ortho) w/ the regs' scaling ,
 //range adjust ze *= k[|x - center| / 32] / 256 , f = ze - c , then by type : linear f , exp 1 - 2^-8f ,
 //exp2 1 - 2^-8f^2 , backexp 2^-8(1-f) , backexp2 2^-8(1-f)^2 (f clamped 0-1 first) , applied to rgb as
-//f * 256 rounded : (c (256 - f) + fog f + 128) >> 8
+//f * 256 rounded : (c (256 - f) + fog f + 128) >> 8 . the integer model is setup/setup.h's (gx_fog_factor)
 #include "sw_int.h"
 #include "gc/gx/gx_cp.h"
 
@@ -67,15 +67,6 @@ u32 sw_efb_enc(u32 fmt, const u8 c[4])
 	}
 }
 
-//fog a/c : sign bit 19 , 8 bit exponent 11-18 , 11 bit mantissa 0-10 (the top of an ieee single)
-static f32 fog_f(u32 r)
-{
-	u32 b = (r & 0x7FFFF) << 12 | ((r >> 19) & 1) << 31;
-	f32 f;
-	memcpy(&f, &b, 4);
-	return f;
-}
-
 void sw_pe_setup(const gx_snap* st)
 {
 	const u32* bp = st->bp;
@@ -102,88 +93,7 @@ void sw_pe_setup(const gx_snap* st)
 	p.dsta = (bp[BP_CONST_ALPHA] >> 8) & 1;
 	p.dsta_v = (u8)bp[BP_CONST_ALPHA];
 	p.lines = bp[BP_FIELD_MASK] & 3;
-	u32 f3 = bp[BP_FOG0 + 3];
-	p.fog = (f3 >> 21) & 7;
-	if (p.fog == 1 || p.fog == 3)
-		p.fog = 0;
-	p.fog_ortho = (f3 >> 20) & 1;
-	p.fog_a = fog_f(bp[BP_FOG0]);
-	p.fog_c = fog_f(f3);
-	p.fog_bmag = (s32)(bp[BP_FOG0 + 1] & 0xFFFFFF);
-	p.fog_bsh = bp[BP_FOG0 + 2] & 31;
-	p.fog_range = (bp[BP_FOG_RANGE] >> 10) & 1;
-	p.fog_center = (s32)(bp[BP_FOG_RANGE] & 0x3FF);
-	for (u32 i = 0; i < 10; i++)
-		p.fog_k[i] = (bp[BP_FOG_RANGE_K + i / 2] >> ((i & 1) * 12)) & 0xFFF;
-	u32 fc = bp[BP_FOG_COLOR];
-	p.fog_clr[0] = (fc >> 16) & 255;
-	p.fog_clr[1] = (fc >> 8) & 255;
-	p.fog_clr[2] = fc & 255;
-}
-
-//2^x for x <= 0 : 2^n (exact) * 2^r , r in [0 , 1) by a polynomial (taylor of e^(r ln2) , 10 terms ,
-//error < 1e-9 , far below the 8 bit fog factor)
-f64 sw_exp2(f64 x)
-{
-	if (x < -64)
-		return 0;
-	s32 n = (s32)x;
-	if ((f64)n > x)
-		n--;
-	f64 r = (x - (f64)n) * 0.69314718055994531;
-	f64 t = 1, s = 1;
-	for (u32 i = 1; i <= 10; i++)
-	{
-		t = t * r / (f64)i;
-		s = s + t;
-	}
-	f64 m = 1;
-	for (s32 i = 0; i < -n; i++)
-		m = m * 0.5;
-	return s * m;
-}
-
-static u32 fog_factor(u32 x, u32 z)
-{
-	const sw_pe_t& p = sw_pe;
-	f32 ze;
-	if (p.fog_ortho)
-	{
-		ze = p.fog_a * (f32)(1u << p.fog_bsh) * ((f32)z / 16777216.0f);
-	}
-	else
-	{
-		s32 den = p.fog_bmag - (s32)(z >> p.fog_bsh);
-		ze = den > 0 ? p.fog_a * 16777216.0f / (f32)den : 1e30f;
-	}
-	if (p.fog_range)
-	{
-		s32 d = (s32)x + sw_ofs_x - p.fog_center;
-		d = d < 0 ? -d : d;
-		u32 i = (u32)d >> 5;
-		ze = ze * (f32)p.fog_k[i > 9 ? 9 : i] / 256.0f;
-	}
-	f64 f = (f64)(ze - p.fog_c);
-	f = !(f > 0) ? 0 : f > 1 ? 1
-	                         : f;
-	switch (p.fog)
-	{
-	case 4:
-		f = 1 - sw_exp2(-8 * f);
-		break;
-	case 5:
-		f = 1 - sw_exp2(-8 * f * f);
-		break;
-	case 6:
-		f = sw_exp2(-8 * (1 - f));
-		break;
-	case 7:
-		f = sw_exp2(-8 * (1 - f) * (1 - f));
-		break;
-	}
-	f = !(f > 0) ? 0 : f > 1 ? 1
-	                         : f;
-	return (u32)(f * 256 + 0.5);
+	gx_fog_setup(&p.fog, st);
 }
 
 static INLINE bool ztest(u32 func, u32 z, u32 old)
@@ -321,11 +231,11 @@ static void pixel(u32 x, u32 y, const u8* in, u32 z)
 {
 	const sw_pe_t& p = sw_pe;
 	u8 s[4] = { in[0], in[1], in[2], in[3] };
-	if (p.fog)
+	if (p.fog.type)
 	{
-		u32 f = fog_factor(x, z);
+		u32 f = gx_fog_factor(&p.fog, (s32)x, sw_ofs_x, z);
 		for (u32 c = 0; c < 3; c++)
-			s[c] = (u8)((s[c] * (256 - f) + p.fog_clr[c] * f + 128) >> 8);
+			s[c] = (u8)((s[c] * (256 - f) + p.fog.clr[c] * f + 128) >> 8);
 	}
 	u32* e = sw_efb + y * SW_EFB_W + x;
 	u8 d[4], o[4];

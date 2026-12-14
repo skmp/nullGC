@@ -1,0 +1,15 @@
+#the webgpu backend's wgsl : the files of IN (a | list , in that order) concatenated into one source , as a
+#const u8 array + its size (no terminator) , each file starts w/ a "//file: name" line (shader errors)
+#cmake "-DIN=a.wgsl|b.wgsl" -DOUT=file.cpp -DNAME=sym -P wgsl2c.cmake
+string(REPLACE "|" ";" files "${IN}")
+set(all "")
+foreach(f ${files})
+	file(READ ${f} t)
+	get_filename_component(n ${f} NAME)
+	string(APPEND all "//file: ${n}\n${t}")
+endforeach()
+get_filename_component(d ${OUT} DIRECTORY)
+file(WRITE ${d}/${NAME}.wgsl "${all}")
+set(IN ${d}/${NAME}.wgsl)
+set(NOTE "wgsl , MIT (nullGC) , from src/gc/gx/webgpu/wgsl")
+include(${CMAKE_CURRENT_LIST_DIR}/bin2c.cmake)
