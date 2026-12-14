@@ -66,17 +66,22 @@ jobs:
           - target: i686
             cmake-args: -DCMAKE_TOOLCHAIN_FILE=cmake/toolchains/i686-linux.cmake
             packages: gcc-multilib g++-multilib
+            test-packages: lib32stdc++6
           - target: ppc64be
             cmake-args: -DCMAKE_TOOLCHAIN_FILE=cmake/toolchains/ppc64be-linux.cmake
+            #qemu at configure time sets CMAKE_CROSSCOMPILING_EMULATOR , which registers the tests
             packages: g++-powerpc64-linux-gnu qemu-user-static
+            test-packages: qemu-user-static libstdc++6-ppc64-cross
           - target: armhf
             cmake-args: -DCMAKE_TOOLCHAIN_FILE=cmake/toolchains/armhf-mister.cmake
             packages: qemu-user-static
+            test-packages: qemu-user-static
     uses: ./.github/workflows/target.yml
     with:
       target: ${{ matrix.target }}
       cmake-args: ${{ matrix.cmake-args }}
       packages: ${{ matrix.packages }}
+      test-packages: ${{ matrix.test-packages }}
 
   #rebuilds hw-tests from source , must match the hw-tests/bins submodule byte for byte
   hwtest-bins-fresh:

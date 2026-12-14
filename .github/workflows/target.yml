@@ -10,7 +10,13 @@ on:
       cmake-args:
         required: true
         type: string
+      #build deps
       packages:
+        required: false
+        type: string
+        default: ''
+      #runtime deps of the smoke/test jobs (qemu , target libs)
+      test-packages:
         required: false
         type: string
         default: ''
@@ -77,7 +83,7 @@ jobs:
           submodules: true
       - uses: awalsh128/cache-apt-pkgs-action@v2
         with:
-          packages: ${{ inputs.packages }}
+          packages: ${{ inputs.test-packages }}
           version: 1
           empty_packages_behavior: ignore
       - if: inputs.target == 'armhf'
@@ -105,7 +111,7 @@ jobs:
           submodules: true
       - uses: awalsh128/cache-apt-pkgs-action@v2
         with:
-          packages: ${{ inputs.packages }}
+          packages: ${{ inputs.test-packages }}
           version: 1
           empty_packages_behavior: ignore
       - if: inputs.target == 'armhf'
