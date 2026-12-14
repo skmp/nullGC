@@ -41,6 +41,13 @@ struct gx_backend
 //the backends , gc_cfg.gx_backend picks one (--gx-backend name) , default sw
 extern gx_backend gx_be_null;
 extern gx_backend gx_be_sw;
+#ifdef NGC_GX_WEBGPU
+extern gx_backend gx_be_webgpu;//webgpu/
+extern gx_backend gx_be_cmp;//sw+webgpu
+#endif
 
 //the active one , set by gx_init
 extern gx_backend* gx_be;
+//a backend hit a host error it can't recover from (webgpu : uncaptured error , device lost) , message printed ,
+//emulation goes on but the output is suspect : the headless run exits w/ 3
+extern bool gx_be_failed;

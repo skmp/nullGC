@@ -26,6 +26,7 @@
 #define RING_MIN_BLOCK 256
 
 gx_backend* gx_be;
+bool gx_be_failed;
 
 static plat_mutex* gx_mtx;
 static plat_cond* gx_cv;//consumer waits : doorbell , unpark , stop
@@ -621,11 +622,24 @@ bool gx_init()
 		gx_be = &gx_be_sw;
 	else if (strcmp(b, "null") == 0)
 		gx_be = &gx_be_null;
-	else
+#ifdef NGC_GX_WEBGPU
+	else if (strcmp(b, "webgpu") == 0)
+		gx_be = &gx_be_webgpu;
+	else if (strcmp(b, "sw+webgpu") == 0)
+		gx_be = &gx_be_cmp;
+#else
+	else if (strcmp(b, "webgpu") == 0 || strcmp(b, "sw+webgpu") == 0)
 	{
-		printf("gx: unknown backend '%s' (sw , null)\n", b);
+		printf("gx: backend '%s' : not built (cmake -DNGC_GX_WEBGPU=ON)\n", b);
 		return false;
 	}
+#endif
+	else
+	{
+		printf("gx: unknown backend '%s' (sw , null , webgpu , sw+webgpu)\n", b);
+		return false;
+	}
+	gx_be_failed = false;
 	if (!gx_be->init())
 		return false;
 	gx_cp_init();

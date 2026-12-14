@@ -1,0 +1,91 @@
+//raster_main : workgroup i takes tile list entry i (tiles[4 + 4i] : tile , start , count) , invocation
+//(lx , ly) the quad at tile + (2lx , 2ly) , walks the tile's prims in order w/ its 4 efb pixels in fbc/fbz
+
+@compute @workgroup_size(16, 16)
+fn raster_main(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocation_id) lid: vec3<u32>) {
+	let te = 4u + wid.x * 4u;
+	let b = tiles[te];
+	let start = tiles[te + 1u];
+	let cnt = tiles[te + 2u];
+	let tx0 = i32(b % TILES_X) * 32;
+	let ty0 = i32(b / TILES_X) * 32;
+	let qx = tx0 + i32(lid.x) * 2;
+	let qy = ty0 + i32(lid.y) * 2;
+	let live = u32(qy) < EFB_H;
+	if (live) {
+		for (var i = 0u; i < 4u; i++) {
+			let a = u32(qy + i32(i >> 1u)) * EFB_W + u32(qx + i32(i & 1u));
+			fbc[i] = fb[a];
+			fbz[i] = fb[EFB_PIX + a];
+		}
+	}
+	var last = 0xFFFFFFFFu;
+	for (var j = 0u; j < cnt; j++) {
+		let p = tiles[TL_IDX + start + j] * PRIM_W;
+		let x0 = max(pwi(p, 0u), tx0);
+		let y0 = max(pwi(p, 1u), ty0);
+		let x1 = min(pwi(p, 2u), tx0 + 31);
+		let y1 = min(pwi(p, 3u), ty0 + 31);
+		if (!live || qx + 1 < x0 || qx > x1 || qy + 1 < y0 || qy > y1) {
+			continue;
+		}
+		q.x = qx;
+		q.y = qy;
+		let m = rs_cover(p, x0, y0, x1, y1);
+		if (m == 0u) {
+			continue;
+		}
+		let s = pw(p, PW_ST);
+		if (s != last) {
+			st_base = s * ST_W;
+			pe_setup();
+			tev_setup();
+			tex_setup();
+			last = s;
+		}
+		q.mask = m;
+		rs_attrs(p);
+		if (!pe_early()) {
+			continue;
+		}
+		tev_shade();
+		pe_late();
+	}
+	if (live) {
+		for (var i = 0u; i < 4u; i++) {
+			let a = u32(qy + i32(i >> 1u)) * EFB_W + u32(qx + i32(i & 1u));
+			fb[a] = fbc[i];
+			fb[EFB_PIX + a] = fbz[i];
+		}
+	}
+}
+
+//rs_probe (tests , tests/gx_wg_test.cpp) : the raster attributes of single pixels , prm word 0 = n probes ,
+//probe i : tiles[TL_IDX + 2i] prim index , tiles[TL_IDX + 2i + 1] px | py << 16 (efb , 16 bit signed) ;
+//out at outb[32i] : covered , z , clr[2][r g b a] , tc[8][s t]
+@compute @workgroup_size(64)
+fn rs_probe(@builtin(global_invocation_id) g: vec3<u32>) {
+	let i = g.x;
+	if (i >= prm_w(0u)) {
+		return;
+	}
+	let p = tiles[TL_IDX + 2u * i] * PRIM_W;
+	let xy = tiles[TL_IDX + 2u * i + 1u];
+	q.x = (bitcast<i32>(xy) << 16u) >> 16u;
+	q.y = bitcast<i32>(xy) >> 16u;
+	let m = rs_cover(p, q.x, q.y, q.x, q.y);
+	for (var k = 1u; k < 4u; k++) {
+		rs_e[k] = rs_e[0];
+	}
+	rs_attrs(p);
+	let o = i * 32u;
+	outb[o] = m & 1u;
+	outb[o + 1u] = q.z[0];
+	for (var c = 0u; c < 8u; c++) {
+		outb[o + 2u + c] = bitcast<u32>(q.clr[c >> 2u][0][c & 3u]);
+	}
+	for (var t = 0u; t < 8u; t++) {
+		outb[o + 10u + t * 2u] = bitcast<u32>(q.tc[t][0].x);
+		outb[o + 11u + t * 2u] = bitcast<u32>(q.tc[t][0].y);
+	}
+}
