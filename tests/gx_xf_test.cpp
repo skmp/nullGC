@@ -1,0 +1,719 @@
+//gx xf : transform , projection , viewport/su setup , clipping (near/far/guard band) , culling , primitive
+//assembly , lighting (diffuse fns , spot/specular attenuation , masks , sources , both channels) , texgen
+//(regular rows/forms/projections , matrix indices , color , emboss , dual tex post + normalize) , lines/points
+//expected values are worked out by hand from the gx math (see each test) , the xf is fed gx_vtx directly
+//(state through the fifo) and its triangles are caught w/ a capture backend
+#include "unit.h"
+#include "gx_util.h"
+#include "gc/gx/gx.h"
+#include "gc/gx/gx_cp.h"
+#include "gc/gx/backend.h"
+#include "gc/gx/xf/xf.h"
+#include <math.h>
+#include <vector>
+
+static int fails;
+#define CHECK GXT_CHECK
+#define CHECK_EQ GXT_EQ
+#define CHECK_NEAR(a, b, e) do { f32 _a = (a), _b = (b); if (!(fabsf(_a - _b) <= (e))) { fails++; printf("FAIL %s:%d : %s ~ %s : got %f want %f\n", __FILE__, __LINE__, #a, #b, _a, _b); } } while (0)
+
+#define R24 16777215.0f
+
+static std::vector<gx_tri> cap;
+static void cap_draw(const gx_snap* st, const gx_tri* t, u32 n)
+{
+	cap.insert(cap.end(), t, t + n);
+}
+
+static gx_backend be_cap;
+
+static void xf_f(u32 addr, std::initializer_list<f32> v)
+{
+	u32 w[16];
+	u32 n = 0;
+	for (f32 f : v)
+		memcpy(&w[n++], &f, 4);
+	gxt_xf(addr, n, w);
+}
+static void xf_u(u32 addr, u32 v)
+{
+	gxt_xf(addr, 1, &v);
+}
+
+//3x4 identity at row idx of the pos/tex matrices , 3x3 at the normal matrix (idx & 31)
+static void mtx_ident(u32 idx)
+{
+	xf_f(idx * 4, { 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0 });
+	xf_f(XF_NRM_MTX + (idx & 31) * 3, { 1, 0, 0, 0, 1, 0, 0, 0, 1 });
+}
+
+//viewport 640x480 at 0 , z range near 0 far 1 of 24 bits (the sdk's GX_SetViewport form)
+static void viewport()
+{
+	xf_f(XF_VIEWPORT, { 320, -240, R24, 342 + 320, 342 + 240, R24 });
+}
+
+//ortho identity : z' = z - 0.5 (z = 0 -> window z R24/2)
+static void ortho()
+{
+	xf_f(XF_PROJ, { 1, 0, 1, 0, 1, -0.5f });
+	xf_u(XF_PROJ_TYPE, 1);
+}
+
+//perspective , x/y unscaled , near 1 far 3
+static void persp()
+{
+	xf_f(XF_PROJ, { 1, 0, 1, 0, -0.5f, -1.5f });
+	xf_u(XF_PROJ_TYPE, 0);
+}
+
+//base state : ortho , pos/nrm matrix 0 identity , 1 color channel from the vertex , no texgens , no cull
+static void base()
+{
+	gxt_mode(true);
+	gxt_cp(CPR_VCD_LO, 0);
+	gxt_cp(CPR_VCD_HI, 0);
+	viewport();
+	ortho();
+	mtx_ident(0);
+	xf_u(XF_MATIDX_A, 0);
+	xf_u(XF_MATIDX_B, 0);
+	xf_u(XF_NUM_COLORS, 1);
+	xf_u(XF_COLOR_CTRL0, 1);
+	xf_u(XF_ALPHA_CTRL0, 1);
+	xf_u(XF_NUM_TEXGENS, 0);
+	xf_u(XF_DUALTEX, 0);
+	gxt_bp(BP_GENMODE, 0);
+	gxt_bp(BP_LINE_PT, 0);
+	gxt_flush();
+}
+
+static gx_vtx vx(f32 x, f32 y, f32 z = 0)
+{
+	gx_vtx v;
+	memset(&v, 0, sizeof(v));
+	v.pos[0] = x;
+	v.pos[1] = y;
+	v.pos[2] = z;
+	v.nrm[2] = 1;
+	for (u32 i = 0; i < 4; i++)
+		v.clr[0][i] = v.clr[1][i] = 255;
+	return v;
+}
+
+//the triangles of one draw
+static void draw(u32 prim, const std::vector<gx_vtx>& v)
+{
+	cap.clear();
+	gx_backend* old = gx_be;
+	gx_be = &be_cap;
+	xf_draw(prim, v.data(), (u32)v.size());
+	gx_tri_flush();
+	gx_be = old;
+}
+
+static s64 area(const gx_tri& t)
+{
+	return (s64)(t.v[1].x - t.v[0].x) * (t.v[2].y - t.v[0].y) - (s64)(t.v[2].x - t.v[0].x) * (t.v[1].y - t.v[0].y);
+}
+
+//su = (ndc * scale + offset) * 16
+#define SUX(n) ((s32)(((n) * 320 + 662) * 16))
+#define SUY(n) ((s32)((582 - (n) * 240) * 16))
+
+static void t_ortho()
+{
+	base();
+	draw(GX_PRIM_TRIS, { vx(0, 0), vx(0.5f, 0), vx(0.5f, 0.5f) });
+	CHECK_EQ(cap.size(), 1);
+	if (cap.size() != 1)
+		return;
+	const gx_tri& t = cap[0];
+	CHECK_EQ(t.v[0].x, SUX(0));
+	CHECK_EQ(t.v[0].y, SUY(0));
+	CHECK_EQ(t.v[1].x, SUX(0.5f));
+	CHECK_EQ(t.v[2].y, SUY(0.5f));
+	//822 , 462 : 13152 , 7392
+	CHECK_EQ(t.v[2].x, 13152);
+	CHECK_EQ(t.v[2].y, 7392);
+	CHECK_NEAR(t.v[0].z, R24 * 0.5f, 1);
+	CHECK_NEAR(t.v[0].w, 1, 0);
+	CHECK_NEAR(t.v[0].clr[0][0], 255, 0);
+	CHECK_NEAR(t.v[0].clr[1][0], 0, 0);
+	//subpixel : ndc 1/640 = half a pixel -> 8/16 , 1/1280 -> 4/16 , 1/5120 -> 1/16 (rounded to nearest)
+	draw(GX_PRIM_TRIS, { vx(1 / 640.0f, 0), vx(1 / 1280.0f, 1), vx(1 / 5120.0f, -1) });
+	CHECK_EQ(cap.size(), 1);
+	if (cap.size() == 1)
+	{
+		CHECK_EQ(cap[0].v[0].x, 662 * 16 + 8);
+		CHECK_EQ(cap[0].v[1].x, 662 * 16 + 4);
+		CHECK_EQ(cap[0].v[2].x, 662 * 16 + 1);
+	}
+}
+
+//(1 1 -2) : clip (1 1 -0.5 2) -> ndc (0.5 0.5 -0.25) -> window 822 462 , z 0.75 * R24
+static void t_persp()
+{
+	base();
+	persp();
+	gxt_flush();
+	draw(GX_PRIM_TRIS, { vx(1, 1, -2), vx(-1, 1, -2), vx(0, -1, -2) });
+	CHECK_EQ(cap.size(), 1);
+	if (cap.size() != 1)
+		return;
+	CHECK_EQ(cap[0].v[0].x, 822 * 16);
+	CHECK_EQ(cap[0].v[0].y, 462 * 16);
+	CHECK_NEAR(cap[0].v[0].z, R24 * 0.75f, 2);
+	CHECK_NEAR(cap[0].v[0].w, 2, 0);
+}
+
+//pos matrix index : the vertex's w/ the vcd bit , else XF_MATIDX_A
+static void t_matidx()
+{
+	base();
+	xf_f(3 * 4, { 1, 0, 0, 0.5f, 0, 1, 0, 0, 0, 0, 1, 0 });
+	xf_f(6 * 4, { 1, 0, 0, -0.5f, 0, 1, 0, 0, 0, 0, 1, 0 });
+	xf_u(XF_MATIDX_A, 6);
+	gxt_flush();
+	std::vector<gx_vtx> v = { vx(0, 0), vx(0, 0.5f), vx(0.2f, 0) };
+	for (auto& x : v)
+		x.pnmtx = 3;
+	draw(GX_PRIM_TRIS, v);
+	CHECK(cap.size() == 1 && cap[0].v[0].x == SUX(-0.5f));
+	gxt_cp(CPR_VCD_LO, 1);
+	gxt_flush();
+	draw(GX_PRIM_TRIS, v);
+	CHECK(cap.size() == 1 && cap[0].v[0].x == SUX(0.5f));
+}
+
+//screen clockwise (y down) = front : tl tr br in ndc (y up)
+static void t_cull()
+{
+	base();
+	std::vector<gx_vtx> cw = { vx(-0.5f, 0.5f), vx(0.5f, 0.5f), vx(0.5f, -0.5f) };
+	std::vector<gx_vtx> ccw = { vx(-0.5f, 0.5f), vx(0.5f, -0.5f), vx(0.5f, 0.5f) };
+	static const u32 want_cw[4] = { 1, 1, 0, 0 }, want_ccw[4] = { 1, 0, 1, 0 };
+	for (u32 m = 0; m < 4; m++)
+	{
+		gxt_bp(BP_GENMODE, m << 14);
+		gxt_flush();
+		draw(GX_PRIM_TRIS, cw);
+		CHECK_EQ(cap.size(), want_cw[m]);
+		if (cap.size())
+		{
+			CHECK(area(cap[0]) > 0);
+			CHECK_EQ(cap[0].flags, 0);
+		}
+		draw(GX_PRIM_TRIS, ccw);
+		CHECK_EQ(cap.size(), want_ccw[m]);
+		if (cap.size())
+			CHECK_EQ(cap[0].flags, GX_TRI_BACK);
+	}
+	//zero area is dropped
+	gxt_bp(BP_GENMODE, 0);
+	gxt_flush();
+	draw(GX_PRIM_TRIS, { vx(0, 0), vx(0.5f, 0.5f), vx(-0.5f, -0.5f) });
+	CHECK_EQ(cap.size(), 0);
+}
+
+static void t_assembly()
+{
+	base();
+	//quads : 2 quads -> 4 triangles , (0 1 2) (0 2 3)
+	std::vector<gx_vtx> q = { vx(-0.5f, 0.5f), vx(0.5f, 0.5f), vx(0.5f, -0.5f), vx(-0.5f, -0.5f) };
+	std::vector<gx_vtx> q2 = q;
+	q2.insert(q2.end(), q.begin(), q.end());
+	q2.push_back(vx(0, 0));//leftover
+	draw(GX_PRIM_QUADS, q2);
+	CHECK_EQ(cap.size(), 4);
+	if (cap.size() == 4)
+	{
+		CHECK_EQ(cap[1].v[0].x, SUX(-0.5f));
+		CHECK_EQ(cap[1].v[1].y, SUY(-0.5f));
+		CHECK_EQ(cap[1].v[2].x, SUX(-0.5f));
+		CHECK_EQ(cap[1].v[2].y, SUY(-0.5f));
+	}
+	draw(GX_PRIM_QUADS2, q);
+	CHECK_EQ(cap.size(), 2);
+	//strip : tl bl tr br -> 2 triangles , the same facing
+	draw(GX_PRIM_STRIP, { vx(-0.5f, 0.5f), vx(-0.5f, -0.5f), vx(0.5f, 0.5f), vx(0.5f, -0.5f), vx(1, 0.5f) });
+	CHECK_EQ(cap.size(), 3);
+	for (auto& t : cap)
+		CHECK_EQ(t.flags, cap[0].flags);
+	if (cap.size() == 3)
+	{
+		//odd triangle : (v2 v1 v3)
+		CHECK_EQ(cap[1].v[0].x, SUX(0.5f));
+		CHECK_EQ(cap[1].v[0].y, SUY(0.5f));
+		CHECK_EQ(cap[1].v[1].y, SUY(-0.5f));
+		CHECK_EQ(cap[1].v[1].x, SUX(-0.5f));
+	}
+	//fan : 5 vertices -> 3 triangles around v0
+	draw(GX_PRIM_FAN, { vx(0, 0), vx(0.5f, 0), vx(0.5f, -0.5f), vx(0, -0.5f), vx(-0.5f, -0.5f) });
+	CHECK_EQ(cap.size(), 3);
+	for (auto& t : cap)
+		CHECK(t.v[0].x == SUX(0) && t.v[0].y == SUY(0) && t.flags == cap[0].flags);
+	draw(GX_PRIM_TRIS, { vx(0, 0), vx(0.5f, 0) });
+	CHECK_EQ(cap.size(), 0);
+	//lines : 2 triangles each , strip n-1 lines , points 2 each , all w/ cull all
+	gxt_bp(BP_GENMODE, 3 << 14);
+	gxt_bp(BP_LINE_PT, 6 | 6 << 8);
+	gxt_flush();
+	draw(GX_PRIM_TRIS, q);
+	CHECK_EQ(cap.size(), 0);
+	draw(GX_PRIM_LINES, q);
+	CHECK_EQ(cap.size(), 4);
+	draw(GX_PRIM_LINESTRIP, q);
+	CHECK_EQ(cap.size(), 6);
+	for (auto& t : cap)
+		CHECK_EQ(t.flags, GX_TRI_LINE);
+	draw(GX_PRIM_POINTS, q);
+	CHECK_EQ(cap.size(), 8);
+	for (auto& t : cap)
+		CHECK_EQ(t.flags, GX_TRI_POINT);
+}
+
+//sum of the areas (2x su^2) of the triangles caught
+static f64 area_sum()
+{
+	f64 s = 0;
+	for (auto& t : cap)
+		s += (f64)(area(t) < 0 ? -area(t) : area(t));
+	return s;
+}
+
+static void t_clip()
+{
+	base();
+	persp();
+	gxt_flush();
+	//c is in front of near (z -0.5) : the triangle becomes a quad , 2 new vertices on the near plane (window z 0 , w 1)
+	draw(GX_PRIM_TRIS, { vx(-1, -1, -2), vx(1, -1, -2), vx(0, 1, -0.5f) });
+	CHECK_EQ(cap.size(), 2);
+	u32 on_near = 0;
+	for (auto& t : cap)
+		for (u32 i = 0; i < 3; i++)
+		{
+			CHECK(t.v[i].z >= -2 && t.v[i].w >= 1 - 1e-5f);
+			if (fabsf(t.v[i].z) < 2 && fabsf(t.v[i].w - 1) < 1e-5f)
+				on_near++;
+		}
+	CHECK_EQ(on_near, 3);//polygon a b b' c' -> (a b b') (a b' c')
+	//behind the far plane (z -4) : new vertices at window z R24 , w 3
+	draw(GX_PRIM_TRIS, { vx(-1, -1, -2), vx(1, -1, -2), vx(0, 1, -4) });
+	CHECK_EQ(cap.size(), 2);
+	u32 on_far = 0;
+	for (auto& t : cap)
+		for (u32 i = 0; i < 3; i++)
+		{
+			CHECK(t.v[i].z <= R24 + 2);
+			if (fabsf(t.v[i].z - R24) < 4 && fabsf(t.v[i].w - 3) < 1e-4f)
+				on_far++;
+		}
+	CHECK_EQ(on_far, 3);
+	//colors are interpolated linearly in clip space : the near point of the edge a (red 0) .. c (red 255) ,
+	//z -2 .. -0.5 crosses z -1 at 2/3
+	std::vector<gx_vtx> v = { vx(-1, -1, -2), vx(1, -1, -2), vx(0, 1, -0.5f) };
+	v[0].clr[0][0] = v[1].clr[0][0] = 0;
+	draw(GX_PRIM_TRIS, v);
+	bool found = false;
+	for (auto& t : cap)
+		for (u32 i = 0; i < 3; i++)
+			if (fabsf(t.v[i].w - 1) < 1e-5f)
+			{
+				CHECK_NEAR(t.v[i].clr[0][0], 170, 0.01f);
+				found = true;
+			}
+	CHECK(found);
+	//all of it outside : nothing
+	draw(GX_PRIM_TRIS, { vx(-1, -1, -0.5f), vx(1, -1, -0.5f), vx(0, 1, -0.2f) });
+	CHECK_EQ(cap.size(), 0);
+	//guard band : a huge ortho triangle covers the whole [0 , 2047]^2 window , clipped to it
+	ortho();
+	gxt_flush();
+	draw(GX_PRIM_TRIS, { vx(-100, -100), vx(100, -100), vx(0, 100) });
+	CHECK(cap.size() >= 2);
+	for (auto& t : cap)
+		for (u32 i = 0; i < 3; i++)
+			CHECK(t.v[i].x >= 0 && t.v[i].x <= 2047 * 16 && t.v[i].y >= 0 && t.v[i].y <= 2047 * 16);
+	CHECK_NEAR((f32)area_sum(), 2.0f * 32752.0f * 32752.0f, 2.0f * 32752.0f * 32752.0f * 1e-5f);
+}
+
+//lighting : light 0 , white material from the reg , no ambient , normal +z , vertex at the origin
+#define CC_MAT_VTX 1
+#define CC_LIGHT 2
+#define CC_L(i) ((i) < 4 ? 4u << (i) : 0x800u << ((i) - 4))
+#define CC_AMB_VTX 0x40
+#define CC_DIFF(d) ((d) << 7)
+#define CC_ATTN 0x200
+#define CC_SPOT 0x400
+
+static void light(u32 i, u32 clr, std::initializer_list<f32> a, std::initializer_list<f32> k, std::initializer_list<f32> pos, std::initializer_list<f32> dir)
+{
+	u32 b = XF_LIGHTS + i * 16;
+	xf_u(b + 3, clr);
+	xf_f(b + 4, a);
+	xf_f(b + 7, k);
+	xf_f(b + 10, pos);
+	xf_f(b + 13, dir);
+}
+
+static f32 lit(u32 ctl, u32 ch = 0, u32 comp = 0)
+{
+	xf_u(XF_COLOR_CTRL0 + ch, ctl);
+	gxt_flush();
+	std::vector<gx_vtx> v = { vx(0, 0), vx(0.001f, 0), vx(0.001f, -0.001f) };
+	draw(GX_PRIM_TRIS, v);
+	if (cap.size() != 1)
+	{
+		fails++;
+		printf("FAIL lit : %u triangles\n", (u32)cap.size());
+		return -1;
+	}
+	return cap[0].v[0].clr[ch][comp];
+}
+
+static void t_light()
+{
+	base();
+	xf_u(XF_MATERIAL0, 0xFFFFFFFF);
+	xf_u(XF_AMBIENT0, 0x000000FF);
+	//60 degrees from the normal , far away : n.l = 0.5
+	light(0, 0xFFFFFFFF, { 1, 0, 0 }, { 1, 0, 0 }, { 0, 0.8660254f * 1e4f, 0.5f * 1e4f }, { 0, 0, 1 });
+	CHECK_NEAR(lit(CC_LIGHT | CC_L(0) | CC_DIFF(2)), 127.5f, 0.05f);
+	CHECK_NEAR(lit(CC_LIGHT | CC_L(0) | CC_DIFF(1)), 127.5f, 0.05f);
+	CHECK_NEAR(lit(CC_LIGHT | CC_L(0) | CC_DIFF(0)), 255, 0.01f);
+	//not in the mask : ambient only
+	CHECK_NEAR(lit(CC_LIGHT | CC_L(1) | CC_DIFF(2)), 0, 0.01f);
+	//lighting off : the material
+	CHECK_NEAR(lit(CC_L(0) | CC_DIFF(2)), 255, 0.01f);
+	//light below (n.l = -0.5) , ambient 128 : clamp 128 , sign 128 - 127.5 , none 128 + 255 -> 255
+	xf_u(XF_AMBIENT0, 0x808080FF);
+	light(0, 0xFFFFFFFF, { 1, 0, 0 }, { 1, 0, 0 }, { 0, 0.8660254f * 1e4f, -0.5f * 1e4f }, { 0, 0, 1 });
+	CHECK_NEAR(lit(CC_LIGHT | CC_L(0) | CC_DIFF(2)), 128, 0.01f);
+	CHECK_NEAR(lit(CC_LIGHT | CC_L(0) | CC_DIFF(1)), 0.5f, 0.05f);
+	CHECK_NEAR(lit(CC_LIGHT | CC_L(0) | CC_DIFF(0)), 255, 0.01f);
+	//material x lit : material 0x80 , light 0.5 -> 128 * 0.5
+	xf_u(XF_AMBIENT0, 0x000000FF);
+	xf_u(XF_MATERIAL0, 0x80808080);
+	light(0, 0xFFFFFFFF, { 1, 0, 0 }, { 1, 0, 0 }, { 0, 0.8660254f * 1e4f, 0.5f * 1e4f }, { 0, 0, 1 });
+	CHECK_NEAR(lit(CC_LIGHT | CC_L(0) | CC_DIFF(2)), 64, 0.05f);
+	xf_u(XF_MATERIAL0, 0xFFFFFFFF);
+	//spot : light at (0 0 10) , direction (0 .6 .8) : cos 0.8 , angle a = (0 1 0) -> 0.8 , k (1 0 0)
+	light(0, 0xFFFFFFFF, { 0, 1, 0 }, { 1, 0, 0 }, { 0, 0, 10 }, { 0, 0.6f, 0.8f });
+	CHECK_NEAR(lit(CC_LIGHT | CC_L(0) | CC_ATTN | CC_SPOT), 204, 0.05f);
+	//distance : a (0.25 0 0) / k (0 0.05 0) at distance 10 -> 0.5
+	light(0, 0xFFFFFFFF, { 0.25f, 0, 0 }, { 0, 0.05f, 0 }, { 0, 0, 10 }, { 0, 0.6f, 0.8f });
+	CHECK_NEAR(lit(CC_LIGHT | CC_L(0) | CC_ATTN | CC_SPOT), 127.5f, 0.05f);
+	//distance squared : k (0 0 0.02) -> 0.25 / 2
+	light(0, 0xFFFFFFFF, { 0.25f, 0, 0 }, { 0, 0, 0.02f }, { 0, 0, 10 }, { 0, 0.6f, 0.8f });
+	CHECK_NEAR(lit(CC_LIGHT | CC_L(0) | CC_ATTN | CC_SPOT), 31.875f, 0.05f);
+	//angle term (cos^2) , spot behind (cos < 0 -> 0)
+	light(0, 0xFFFFFFFF, { 0, 0, 1 }, { 1, 0, 0 }, { 0, 0, 10 }, { 0, 0.6f, 0.8f });
+	CHECK_NEAR(lit(CC_LIGHT | CC_L(0) | CC_ATTN | CC_SPOT), 163.2f, 0.05f);
+	light(0, 0xFFFFFFFF, { 0, 1, 0 }, { 1, 0, 0 }, { 0, 0, 10 }, { 0, -0.6f, -0.8f });
+	CHECK_NEAR(lit(CC_LIGHT | CC_L(0) | CC_ATTN | CC_SPOT), 0, 0.01f);
+	//the cos itself clamps before the polynomial : cos^2 of -0.8 would be 0.64
+	light(0, 0xFFFFFFFF, { 0, 0, 1 }, { 1, 0, 0 }, { 0, 0, 10 }, { 0, -0.6f, -0.8f });
+	CHECK_NEAR(lit(CC_LIGHT | CC_L(0) | CC_ATTN | CC_SPOT), 0, 0.01f);
+	//specular : half angle (0 .6 .8) , n.h = 0.8 , a (0 0 1) -> 0.64 , k (1 0 0)
+	light(0, 0xFFFFFFFF, { 0, 0, 1 }, { 1, 0, 0 }, { 0, 0, 1e4f }, { 0, 0.6f, 0.8f });
+	CHECK_NEAR(lit(CC_LIGHT | CC_L(0) | CC_ATTN), 163.2f, 0.05f);
+	//k (0.5 0.5 0) : 0.64 / (0.5 + 0.4)
+	light(0, 0xFFFFFFFF, { 0, 0, 1 }, { 0.5f, 0.5f, 0 }, { 0, 0, 1e4f }, { 0, 0.6f, 0.8f });
+	CHECK_NEAR(lit(CC_LIGHT | CC_L(0) | CC_ATTN), 0.64f / 0.9f * 255, 0.05f);
+	//light behind the surface : 0
+	light(0, 0xFFFFFFFF, { 0, 0, 1 }, { 1, 0, 0 }, { 0, 0, -1e4f }, { 0, 0.6f, 0.8f });
+	CHECK_NEAR(lit(CC_LIGHT | CC_L(0) | CC_ATTN), 0, 0.01f);
+	//light colors per component , two lights summed , light 5 (the hi mask bits)
+	light(0, 0x40000000, { 1, 0, 0 }, { 1, 0, 0 }, { 0, 0, 1e4f }, { 0, 0, 1 });
+	light(5, 0x20FF0000, { 1, 0, 0 }, { 1, 0, 0 }, { 0, 0, 1e4f }, { 0, 0, 1 });
+	CHECK_NEAR(lit(CC_LIGHT | CC_L(0) | CC_L(5) | CC_DIFF(2), 0, 0), 96, 0.05f);
+	CHECK_NEAR(lit(CC_LIGHT | CC_L(0) | CC_L(5) | CC_DIFF(2), 0, 1), 255, 0.05f);
+	CHECK_NEAR(lit(CC_LIGHT | CC_L(5) | CC_DIFF(2), 0, 0), 32, 0.05f);
+	//vertex sources : material and ambient from the vertex color
+	xf_u(XF_COLOR_CTRL0, CC_MAT_VTX);
+	gxt_flush();
+	std::vector<gx_vtx> v = { vx(0, 0), vx(0.5f, 0), vx(0.5f, -0.5f) };
+	v[0].clr[0][0] = 200;
+	v[0].clr[0][1] = 100;
+	v[0].clr[0][3] = 7;
+	draw(GX_PRIM_TRIS, v);
+	CHECK(cap.size() == 1 && cap[0].v[0].clr[0][0] == 200 && cap[0].v[0].clr[0][1] == 100 && cap[0].v[0].clr[0][3] == 7);
+	//ambient from the vertex (200 100) + light 5 (32 255) on a reg material of 255
+	xf_u(XF_COLOR_CTRL0, CC_LIGHT | CC_AMB_VTX | CC_L(5) | CC_DIFF(2));
+	gxt_flush();
+	draw(GX_PRIM_TRIS, v);
+	CHECK(cap.size() == 1);
+	if (cap.size())
+	{
+		CHECK_NEAR(cap[0].v[0].clr[0][0], 232, 0.01f);
+		CHECK_NEAR(cap[0].v[0].clr[0][1], 255, 0.01f);
+	}
+	//alpha has its own ctrl : light alpha 0x40 , ambient alpha 0 , material reg alpha 0xFF
+	xf_u(XF_COLOR_CTRL0, 0);
+	xf_u(XF_AMBIENT0, 0);
+	xf_u(XF_ALPHA_CTRL0, CC_LIGHT | CC_L(0) | CC_DIFF(2));
+	light(0, 0x000000FF, { 1, 0, 0 }, { 1, 0, 0 }, { 0, 0, 1e4f }, { 0, 0, 1 });
+	CHECK_NEAR(lit(0, 0, 3), 255, 0.01f);
+	light(0, 0xFFFFFF40, { 1, 0, 0 }, { 1, 0, 0 }, { 0, 0, 1e4f }, { 0, 0, 1 });
+	CHECK_NEAR(lit(0, 0, 3), 64, 0.01f);
+	CHECK_NEAR(lit(0, 0, 0), 255, 0.01f);
+	//channel 1 : its own regs , only w/ 2 colors
+	xf_u(XF_NUM_COLORS, 2);
+	xf_u(XF_MATERIAL0 + 1, 0x10203040);
+	xf_u(XF_ALPHA_CTRL0 + 1, 0);
+	CHECK_NEAR(lit(0, 1, 0), 16, 0.01f);
+	CHECK_NEAR(lit(0, 1, 3), 64, 0.01f);
+	xf_u(XF_AMBIENT0 + 1, 0x000000FF);
+	light(2, 0x80808080, { 1, 0, 0 }, { 1, 0, 0 }, { 0, 0, 1e4f }, { 0, 0, 1 });
+	xf_u(XF_MATERIAL0 + 1, 0xFFFFFFFF);
+	CHECK_NEAR(lit(CC_LIGHT | CC_L(2) | CC_DIFF(2), 1, 2), 128, 0.01f);
+	//normals go through the normal matrix (here : a rotation of +z to +y) , then are renormalized
+	xf_f(XF_NRM_MTX, { 2, 0, 0, 0, 0, 2, 0, -2, 0 });
+	light(2, 0xFFFFFFFF, { 1, 0, 0 }, { 1, 0, 0 }, { 0, 1e4f, 0 }, { 0, 0, 1 });
+	CHECK_NEAR(lit(CC_LIGHT | CC_L(2) | CC_DIFF(2), 1, 0), 255, 0.01f);
+	light(2, 0xFFFFFFFF, { 1, 0, 0 }, { 1, 0, 0 }, { 0, 0, 1e4f }, { 0, 0, 1 });
+	CHECK_NEAR(lit(CC_LIGHT | CC_L(2) | CC_DIFF(2), 1, 0), 0, 0.01f);
+}
+
+#define TG_STQ 2
+#define TG_ABC1 4
+#define TG_TYPE(t) ((t) << 4)
+#define TG_ROW(r) ((r) << 7)
+#define TG_EMB(src, l) ((src) << 12 | (l) << 15)
+
+static const gx_tri* tg_draw(u32 ntex, std::vector<gx_vtx> v)
+{
+	xf_u(XF_NUM_TEXGENS, ntex);
+	gxt_flush();
+	draw(GX_PRIM_TRIS, v);
+	if (cap.size() != 1)
+	{
+		fails++;
+		printf("FAIL texgen : %u triangles\n", (u32)cap.size());
+		return 0;
+	}
+	return &cap[0];
+}
+
+static void t_texgen()
+{
+	base();
+	//tex matrix 30 : s = 2x + 0.25 , t = 3y + z , q = x + y + z + 1
+	xf_f(30 * 4, { 2, 0, 0, 0.25f, 0, 3, 1, 0, 1, 1, 1, 1 });
+	xf_u(XF_MATIDX_A, 30 << 6 | 30 << 12);
+	std::vector<gx_vtx> v = { vx(0.5f, 0.25f, 0.125f), vx(0, 0.5f), vx(0.5f, 0.5f) };
+	v[0].nrm[0] = 0.25f;
+	v[0].nrm[1] = -1;
+	v[0].nrm[2] = 0.5f;
+	v[0].tex[1][0] = 0.75f;
+	v[0].tex[1][1] = 2;
+	//pos , ab11 (z -> 1) , st : s = 1.25 , t = 0.75 + 1 , q = 1
+	xf_u(XF_TEXGEN, TG_ROW(0));
+	const gx_tri* t = tg_draw(1, v);
+	if (t)
+	{
+		CHECK_NEAR(t->v[0].tex[0][0], 1.25f, 1e-6f);
+		CHECK_NEAR(t->v[0].tex[0][1], 1.75f, 1e-6f);
+		CHECK_NEAR(t->v[0].tex[0][2], 1, 0);
+		CHECK_NEAR(t->v[0].tex[1][0], 0, 0);
+	}
+	//abc1 , stq : t = 0.875 , q = 1.875
+	xf_u(XF_TEXGEN, TG_ROW(0) | TG_ABC1 | TG_STQ);
+	t = tg_draw(1, v);
+	if (t)
+	{
+		CHECK_NEAR(t->v[0].tex[0][1], 0.875f, 1e-6f);
+		CHECK_NEAR(t->v[0].tex[0][2], 1.875f, 1e-6f);
+	}
+	//normal (object space) , abc1 : s = 0.75 , t = -2.5
+	xf_u(XF_TEXGEN, TG_ROW(1) | TG_ABC1);
+	t = tg_draw(1, v);
+	if (t)
+	{
+		CHECK_NEAR(t->v[0].tex[0][0], 0.75f, 1e-6f);
+		CHECK_NEAR(t->v[0].tex[0][1], -2.5f, 1e-6f);
+	}
+	//tex1 into texgen 1 (its matrix from the reg , 30) : (s t 1 1) -> s = 1.75 , t = 7
+	xf_u(XF_TEXGEN, 0);
+	xf_u(XF_TEXGEN + 1, TG_ROW(5 + 1) | TG_ABC1 | TG_STQ);
+	t = tg_draw(2, v);
+	if (t)
+	{
+		CHECK_NEAR(t->v[0].tex[1][0], 1.75f, 1e-6f);
+		CHECK_NEAR(t->v[0].tex[1][1], 7, 1e-6f);
+		CHECK_NEAR(t->v[0].tex[1][2], 4.75f, 1e-6f);
+	}
+	//texmtx index from the vertex (vcd bit 1 + coord) : texgen 1 w/ matrix 33 (scale 0.5)
+	xf_f(33 * 4, { 0.5f, 0, 0, 0, 0, 0.5f, 0, 0, 0, 0, 1, 0 });
+	gxt_cp(CPR_VCD_LO, 1 << 2);
+	for (auto& x : v)
+		x.texmtx[1] = 33;
+	t = tg_draw(2, v);
+	if (t)
+	{
+		CHECK_NEAR(t->v[0].tex[1][0], 0.375f, 1e-6f);
+		CHECK_NEAR(t->v[0].tex[1][1], 1, 1e-6f);
+		CHECK_NEAR(t->v[0].tex[1][2], 1, 1e-6f);
+	}
+	gxt_cp(CPR_VCD_LO, 0);
+	//color texgens : (r g 1) of the lit channel 0 / 1
+	v[0].clr[0][0] = 51;
+	v[0].clr[0][1] = 102;
+	v[0].clr[1][0] = 255;
+	v[0].clr[1][1] = 0;
+	xf_u(XF_NUM_COLORS, 2);
+	xf_u(XF_COLOR_CTRL0 + 1, 1);
+	xf_u(XF_TEXGEN, TG_TYPE(2) | TG_ROW(2));
+	xf_u(XF_TEXGEN + 1, TG_TYPE(3) | TG_ROW(2));
+	t = tg_draw(2, v);
+	if (t)
+	{
+		CHECK_NEAR(t->v[0].tex[0][0], 0.2f, 1e-6f);
+		CHECK_NEAR(t->v[0].tex[0][1], 0.4f, 1e-6f);
+		CHECK_NEAR(t->v[0].tex[0][2], 1, 0);
+		CHECK_NEAR(t->v[0].tex[1][0], 1, 1e-6f);
+		CHECK_NEAR(t->v[0].tex[1][1], 0, 1e-6f);
+	}
+	//emboss : texgen 1 = texgen 0 + (l.b , l.t) , light 3 far along +x , b (0.5 0 0) , t (0 0 1)
+	light(3, 0, { 1, 0, 0 }, { 1, 0, 0 }, { 1e5f, 0, 0 }, { 0, 0, 1 });
+	for (auto& x : v)
+	{
+		x.bin[0] = 0.5f;
+		x.tan[2] = 1;
+	}
+	xf_u(XF_TEXGEN, TG_ROW(0));
+	xf_u(XF_TEXGEN + 1, TG_TYPE(1) | TG_EMB(0, 3));
+	t = tg_draw(2, v);
+	if (t)
+	{
+		CHECK_NEAR(t->v[0].tex[1][0], 1.25f + 0.5f, 1e-4f);
+		CHECK_NEAR(t->v[0].tex[1][1], 1.75f, 1e-4f);
+		CHECK_NEAR(t->v[0].tex[1][2], 1, 0);
+	}
+	//dual tex : post matrix 2 (rows at 0x508) s' = 0.5 s + 0.125 , t' = t + q , q' = 2 , optional normalize
+	xf_u(XF_DUALTEX, 1);
+	xf_f(XF_POST_MTX + 8, { 0.5f, 0, 0, 0.125f, 0, 1, 1, 0, 0, 0, 0, 2 });
+	xf_u(XF_POST, 2);
+	xf_u(XF_TEXGEN, TG_ROW(0));
+	t = tg_draw(1, v);
+	if (t)
+	{
+		CHECK_NEAR(t->v[0].tex[0][0], 0.75f, 1e-6f);
+		CHECK_NEAR(t->v[0].tex[0][1], 2.75f, 1e-6f);
+		CHECK_NEAR(t->v[0].tex[0][2], 2, 0);
+	}
+	//normalized first : (1.25 1.75 1) / |.| (= 2.3895606)
+	xf_u(XF_POST, 2 | 0x100);
+	t = tg_draw(1, v);
+	if (t)
+	{
+		f32 l = sqrtf(1.25f * 1.25f + 1.75f * 1.75f + 1);
+		CHECK_NEAR(t->v[0].tex[0][0], 0.5f * 1.25f / l + 0.125f, 1e-5f);
+		CHECK_NEAR(t->v[0].tex[0][1], (1.75f + 1) / l, 1e-5f);
+	}
+	//texgens past XF_NUM_TEXGENS are 0
+	CHECK_NEAR(cap[0].v[0].tex[1][0], 0, 0);
+}
+
+static void t_line_point()
+{
+	base();
+	//4 pixel wide (24/6) horizontal line ndc (-0.5 , 0) .. (0.5 , 0) : window 502 .. 822 at y 582 , +-2 px in y
+	gxt_bp(BP_LINE_PT, 24 | 5 << 16);
+	gxt_bp(BP_TC_SCALE, 1 << 18);
+	xf_u(XF_NUM_TEXGENS, 2);
+	xf_u(XF_TEXGEN, TG_ROW(5));
+	xf_u(XF_TEXGEN + 1, TG_ROW(5));
+	xf_f(0, { 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0 });
+	gxt_flush();
+	std::vector<gx_vtx> v = { vx(-0.5f, 0), vx(0.5f, 0) };
+	draw(GX_PRIM_LINES, v);
+	CHECK_EQ(cap.size(), 2);
+	s32 ymin = 1 << 30, ymax = -ymin, xmin = ymin, xmax = ymax;
+	for (auto& t : cap)
+		for (u32 i = 0; i < 3; i++)
+		{
+			const gx_svtx& s = t.v[i];
+			ymin = s.y < ymin ? s.y : ymin;
+			ymax = s.y > ymax ? s.y : ymax;
+			xmin = s.x < xmin ? s.x : xmin;
+			xmax = s.x > xmax ? s.x : xmax;
+			//texcoord 0 has the offset (1) on the + side , texcoord 1 doesn't
+			CHECK_NEAR(s.tex[0][1], s.y > 582 * 16 ? 1.0f : 0.0f, 0);
+			CHECK_NEAR(s.tex[1][1], 0, 0);
+		}
+	CHECK_EQ(ymin, 580 * 16);
+	CHECK_EQ(ymax, 584 * 16);
+	CHECK_EQ(xmin, 502 * 16);
+	CHECK_EQ(xmax, 822 * 16);
+	CHECK_NEAR((f32)area_sum(), 2.0f * 320 * 16 * 4 * 16, 0);
+	//field aspect : x major lines half as tall
+	gxt_bp(BP_LINE_PT, 24 | 1 << 22);
+	gxt_flush();
+	draw(GX_PRIM_LINES, v);
+	CHECK_NEAR((f32)area_sum(), 2.0f * 320 * 16 * 2 * 16, 0);
+	//y major : widened in x , 1 pixel (6)
+	gxt_bp(BP_LINE_PT, 6);
+	gxt_flush();
+	draw(GX_PRIM_LINES, { vx(0, -0.5f), vx(0.1f, 0.5f) });
+	CHECK_EQ(cap.size(), 2);
+	CHECK_NEAR((f32)area_sum(), 2.0f * 240 * 16 * 1 * 16, 0);
+	//a line through the near plane is cut
+	persp();
+	gxt_flush();
+	draw(GX_PRIM_LINES, { vx(0, 0, -2), vx(0, 0.5f, 0) });
+	CHECK_EQ(cap.size(), 2);
+	for (auto& t : cap)
+		for (u32 i = 0; i < 3; i++)
+			CHECK(t.v[i].w >= 1 - 1e-5f);
+	ortho();
+	//2 pixel point (12/6) at ndc (0 0) : [661 , 663]^2 , point offsets 1/2 (sel 4) on coord 1 only
+	gxt_bp(BP_LINE_PT, 12 << 8 | 4 << 19);
+	gxt_bp(BP_TC_SCALE + 2, 1 << 19);
+	gxt_flush();
+	gx_vtx p = vx(0, 0);
+	p.tex[0][0] = p.tex[0][1] = 0.25f;
+	draw(GX_PRIM_POINTS, { p });
+	CHECK_EQ(cap.size(), 2);
+	for (auto& t : cap)
+		for (u32 i = 0; i < 3; i++)
+		{
+			const gx_svtx& s = t.v[i];
+			CHECK(s.x == 661 * 16 || s.x == 663 * 16);
+			CHECK(s.y == 581 * 16 || s.y == 583 * 16);
+			CHECK_NEAR(s.tex[1][0], s.x > 662 * 16 ? 0.75f : 0.25f, 0);
+			CHECK_NEAR(s.tex[1][1], s.y > 582 * 16 ? 0.75f : 0.25f, 0);
+			CHECK_NEAR(s.tex[0][0], 0.25f, 0);
+		}
+	CHECK_NEAR((f32)area_sum(), 2.0f * 32 * 32, 0);
+	//field aspect : 2 x 1
+	gxt_bp(BP_LINE_PT, 12 << 8 | 1 << 22);
+	gxt_flush();
+	draw(GX_PRIM_POINTS, { p });
+	CHECK_NEAR((f32)area_sum(), 2.0f * 32 * 16, 0);
+	//a point outside the near/far range is dropped
+	draw(GX_PRIM_POINTS, { vx(0, 0, 2) });
+	CHECK_EQ(cap.size(), 0);
+}
+
+static int gx_xf_tests()
+{
+	fails = 0;
+	be_cap = gx_be_null;
+	be_cap.name = "cap";
+	be_cap.draw = cap_draw;
+	t_ortho();
+	t_persp();
+	t_matidx();
+	t_cull();
+	t_assembly();
+	t_clip();
+	t_light();
+	t_texgen();
+	t_line_point();
+	gxt_mode(true);
+	return fails;
+}
+UNIT_TEST(gx_xf, gx_xf_tests);

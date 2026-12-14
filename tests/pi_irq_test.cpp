@@ -1,5 +1,5 @@
 //pi interrupt core : intsr/intmr , ack , rswst , ext exception delivery , raise from a second thread ,
-//cp/pe phase 3 stubs , mmio warn once
+//cp/pe regs , mmio warn once
 #include "unit.h"
 #include "gc/gc.h"
 #include "gc/sched.h"
@@ -165,12 +165,12 @@ static void t_narrow()
 	CHECK(!(ReadMem32(0xCC006000) & DI_SR_TCINT) && !(ReadMem32(0xCC006004) & DI_CVR_INT));
 }
 
-//efb peek/poke answers (stub till gx) , no bus error , an empty area latches one
+//efb peek/poke answers (the gx backend) , no bus error , an empty area latches one
 static void t_bus_error()
 {
 	gc_reset(0x80003100);
-	WriteMem32(0xC8001004, 0x12345678);
-	CHECK(ReadMem32(0xC8001004) == 0 && ReadMem16(0x083FF000) == 0);
+	WriteMem32(0xC8001004, 0x00345678);
+	CHECK(ReadMem32(0xC8001004) == 0x00345678 && ReadMem16(0x083FF000) == 0);
 	CHECK(!(ReadMem32(INTSR) & PI_INT_ERR));
 	ReadMem32(0xD0000000);
 	CHECK(ReadMem32(INTSR) & PI_INT_ERR);

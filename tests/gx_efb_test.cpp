@@ -1,0 +1,373 @@
+//gx sw renderer , efb copies + cpu peek/poke : xfb (yuyv , y scale , gamma , vertical filter , clamp) ,
+//texture copies in every copy format (block tiling , intensity , z source , 2x box downscale) , clear on
+//copy (update masks) , peek/poke format conversion + pe alpha read modes
+//expected values worked out by hand : bt.601 studio range rgb -> ycbcr (white 235/128/128 , red 82/90/240 ,
+//blue 41/240/110) , the gx texture block layouts (public texture format descriptions , yagcd)
+#include "unit.h"
+#include "gx_util.h"
+#include "gc/gc.h"
+#include "gc/gc_context.h"
+#include "gc/mem/mem.h"
+#include "gc/gx/gx.h"
+#include "gc/gx/gx_cp.h"
+#include "gc/gx/sw/sw_int.h"
+#include <math.h>
+
+static int fails;
+#define CHECK GXT_CHECK
+#define CHECK_EQ GXT_EQ
+
+#define DST 0x00500000
+
+static gx_snap S;
+static u32 seqc = 0x50000000;
+
+static void bp(u32 r, u32 v)
+{
+	S.bp[r] = v & 0xFFFFFF;
+	S.seq = ++seqc;
+}
+
+static void st_default()
+{
+	memset(&S, 0, sizeof(S));
+	bp(BP_BLEND, 0x18);
+	bp(BP_COPY_FILTER0, 21 << 12 | 22 << 18);
+	bp(BP_COPY_FILTER1, 21);
+	memset(sw_efb, 0, SW_EFB_PIX * 8);
+	g_fill(DST, 0xEE, 0x10000);
+}
+
+static void put(u32 x, u32 y, u32 rgb)
+{
+	sw_efb[y * SW_EFB_W + x] = rgb;
+}
+
+//copy src rect , dst , stride bytes , control
+static void copy(u32 x, u32 y, u32 w, u32 h, u32 stride, u32 ctrl)
+{
+	bp(BP_COPY_SRC, x | y << 10);
+	bp(BP_COPY_SIZE, (w - 1) | (h - 1) << 10);
+	bp(BP_COPY_DST, DST >> 5);
+	bp(BP_COPY_STRIDE, stride >> 5);
+	bp(BP_COPY, ctrl);
+	gx_be_sw.op(&S, BP_COPY);
+}
+
+#define XFB (1 << 14)
+
+static void t_xfb()
+{
+	st_default();
+	//16 wide : rows white , black , red , red/blue pairs
+	for (u32 x = 0; x < 16; x++)
+	{
+		put(x, 0, 0xFFFFFF);
+		put(x, 1, 0x000000);
+		put(x, 2, 0xFF0000);
+		put(x, 3, x & 1 ? 0x0000FF : 0xFF0000);
+	}
+	copy(0, 0, 16, 4, 32, XFB);
+	CHECK_EQ(g_r32(DST), 0xEB80EB80);
+	CHECK_EQ(g_r32(DST + 28), 0xEB80EB80);
+	CHECK_EQ(g_r32(DST + 32), 0x10801080);
+	CHECK_EQ(g_r32(DST + 64), 0x525A52F0);
+	//pair red , blue : y 82 , 41 , u (90 + 240 + 1) / 2 = 165 , v (240 + 110 + 1) / 2 = 175
+	CHECK_EQ(g_r32(DST + 96), 0x52A529AF);
+	//nothing past the 4 lines
+	CHECK_EQ(g_r32(DST + 128), 0xEEEEEEEE);
+	//y scale 256/128 : 7 lines , line i from source line i/2
+	g_fill(DST, 0xEE, 0x400);
+	bp(BP_COPY_YSCALE, 128);
+	copy(0, 0, 16, 4, 32, XFB | 1 << 10);
+	CHECK_EQ(g_r32(DST + 0 * 32), 0xEB80EB80);
+	CHECK_EQ(g_r32(DST + 1 * 32), 0xEB80EB80);
+	CHECK_EQ(g_r32(DST + 2 * 32), 0x10801080);
+	CHECK_EQ(g_r32(DST + 4 * 32), 0x525A52F0);
+	CHECK_EQ(g_r32(DST + 6 * 32), 0x52A529AF);
+	CHECK_EQ(g_r32(DST + 7 * 32), 0xEEEEEEEE);
+	//y scale bit clear : the reg is ignored
+	g_fill(DST, 0xEE, 0x400);
+	copy(0, 0, 16, 4, 32, XFB);
+	CHECK_EQ(g_r32(DST + 4 * 32), 0xEEEEEEEE);
+	//gamma 2.2 : gray 128 -> round (255 (128 / 255) ^ (1 / 2.2)) , y = (220 g + 4224) >> 8
+	st_default();
+	for (u32 x = 0; x < 16; x++)
+		put(x, 0, 0x808080);
+	copy(0, 0, 16, 1, 32, XFB | 2 << 7);
+	u32 g = (u32)floor(255 * pow(128 / 255.0, 1 / 2.2) + 0.5);
+	u32 yv = (220 * g + 4224) >> 8;
+	CHECK_EQ(g_r32(DST), yv << 24 | 0x80 << 16 | yv << 8 | 0x80);
+	copy(0, 0, 16, 1, 32, XFB | 1 << 7);
+	g = (u32)floor(255 * pow(128 / 255.0, 1 / 1.7) + 0.5);
+	yv = (220 * g + 4224) >> 8;
+	CHECK_EQ(g_r32(DST), yv << 24 | 0x80 << 16 | yv << 8 | 0x80);
+	//deflicker filter 8 8 10 12 10 8 8 : prev 16/64 , this 32/64 , next 16/64 ; rows white black white
+	st_default();
+	for (u32 x = 0; x < 16; x++)
+	{
+		put(x, 10, 0xFFFFFF);
+		put(x, 11, 0);
+		put(x, 12, 0xFFFFFF);
+		put(x, 9, 0);
+	}
+	bp(BP_COPY_FILTER0, 8 | 8 << 6 | 10 << 12 | 12 << 18);
+	bp(BP_COPY_FILTER1, 10 | 8 << 6 | 8 << 12);
+	//clamped at the rect : the top line's prev is itself (255 * 48 >> 6 = 191) , the middle 255 * 32 >> 6 = 127
+	copy(0, 10, 16, 3, 32, XFB | 3);
+	u32 y191 = (220 * 191 + 4224) >> 8, y127 = (220 * 127 + 4224) >> 8;
+	CHECK_EQ(g_r32(DST) >> 24, y191);
+	CHECK_EQ(g_r32(DST + 32) >> 24, y127);
+	CHECK_EQ(g_r32(DST + 64) >> 24, y191);
+	//not clamped : the top line's prev is efb line 9 (black) , 255 * 32 >> 6 = 127
+	copy(0, 10, 16, 3, 32, XFB);
+	CHECK_EQ(g_r32(DST) >> 24, y127);
+	//rgba6 source : 6 bit channels widened , 63 -> 255
+	st_default();
+	for (u32 x = 0; x < 16; x++)
+		put(x, 0, 0xFFFFFF);
+	bp(BP_PE_CTRL, SW_PF_RGBA6);
+	copy(0, 0, 16, 1, 32, XFB);
+	CHECK_EQ(g_r32(DST), 0xEB80EB80);
+}
+
+static void t_clear()
+{
+	st_default();
+	for (u32 y = 0; y < 8; y++)
+		for (u32 x = 0; x < 8; x++)
+		{
+			put(x, y, 0x123456);
+			SW_EFB_Z[y * SW_EFB_W + x] = 0x111111;
+		}
+	bp(BP_CLEAR_AR, 0x40 << 8 | 0xAA);
+	bp(BP_CLEAR_GB, 0xBB << 8 | 0xCC);
+	bp(BP_CLEAR_Z, 0xABCDEF);
+	bp(BP_ZMODE, 1 << 4);
+	copy(2, 2, 4, 4, 32, XFB | 1 << 11);
+	CHECK_EQ(sw_efb[2 * SW_EFB_W + 2], 0xAABBCC);
+	CHECK_EQ(sw_efb[5 * SW_EFB_W + 5], 0xAABBCC);
+	CHECK_EQ(sw_efb[6 * SW_EFB_W + 5], 0x123456);
+	CHECK_EQ(sw_efb[5 * SW_EFB_W + 1], 0x123456);
+	CHECK_EQ(SW_EFB_Z[3 * SW_EFB_W + 3], 0xABCDEF);
+	CHECK_EQ(SW_EFB_Z[3 * SW_EFB_W + 6], 0x111111);
+	//the copy read the old contents
+	CHECK_EQ(g_r32(DST) >> 24, (66 * 0x12 + 129 * 0x34 + 25 * 0x56 + 4224) >> 8);
+	//no z update , no color update : only alpha (rgba6)
+	st_default();
+	bp(BP_PE_CTRL, SW_PF_RGBA6);
+	put(0, 0, 0x123456);
+	SW_EFB_Z[0] = 0x111111;
+	bp(BP_CLEAR_AR, 0x40 << 8 | 0xAA);
+	bp(BP_CLEAR_Z, 0xABCDEF);
+	bp(BP_BLEND, 0x10);
+	copy(0, 0, 2, 2, 32, XFB | 1 << 11);
+	CHECK_EQ(sw_efb[0], (0x123456u & ~0x3Fu) | 0x10);
+	CHECK_EQ(SW_EFB_Z[0], 0x111111);
+}
+
+//texel byte offset of (x , y) in a w wide texture , block bw x bh of bsz bytes , bits per texel bpp
+static u32 tofs(u32 x, u32 y, u32 w, u32 bw, u32 bh, u32 bsz, u32 bpp)
+{
+	u32 nbx = (w + bw - 1) / bw;
+	u32 blk = (y / bh) * nbx + x / bw;
+	u32 i = (y % bh) * bw + x % bw;
+	return blk * bsz + i * bpp / 8;
+}
+
+static u32 tctrl(u32 tf, u32 inten = 0, u32 half = 0)
+{
+	return (tf & 7) << 4 | (tf >> 3) << 3 | inten << 15 | half << 9;
+}
+
+//efb 16x16 : r = 16x + y , g = 255 - 8y , b = x * 9 , alpha (rgba6) = (x + y) & 63 ; z = x << 16 | y << 8 | 7
+static void tpattern(u32 fmt)
+{
+	for (u32 y = 0; y < 16; y++)
+		for (u32 x = 0; x < 16; x++)
+		{
+			u8 c[4] = { (u8)(16 * x + y), (u8)(255 - 8 * y), (u8)(x * 9), (u8)(((x + y) & 63) << 2) };
+			sw_efb[y * SW_EFB_W + x] = sw_efb_enc(fmt, c);
+			SW_EFB_Z[y * SW_EFB_W + x] = x << 16 | y << 8 | 7;
+		}
+}
+
+static void t_tex()
+{
+	const u32 W = 16, H = 16;
+	st_default();
+	tpattern(SW_PF_RGB8);
+	//rgba8 : 4x4 blocks of 64 bytes , a r pairs then g b pairs , 4 blocks a row = 256 byte stride
+	copy(0, 0, W, H, 256, tctrl(6));
+	{
+		//the block , then the texel's 2 bytes in the a r half (+32 : the g b half)
+		u32 x = 5, y = 6, o = (y / 4) * 256 + (x / 4) * 64;
+		u32 i = (y % 4) * 4 + x % 4;
+		CHECK_EQ(g_r8(DST + o + i * 2), 255);
+		CHECK_EQ(g_r8(DST + o + i * 2 + 1), 16 * x + y);
+		CHECK_EQ(g_r8(DST + o + 32 + i * 2), 255 - 8 * y);
+		CHECK_EQ(g_r8(DST + o + 32 + i * 2 + 1), x * 9);
+	}
+	//rgb565 , 4x4 blocks of 32 bytes , 128 byte stride
+	copy(0, 0, W, H, 128, tctrl(4));
+	{
+		u32 x = 9, y = 13, o = tofs(x, y, W, 4, 4, 32, 16);
+		u32 r = 16 * x + y, gg = 255 - 8 * y, b = x * 9;
+		CHECK_EQ(g_r16(DST + o), (r >> 3) << 11 | (gg >> 2) << 5 | b >> 3);
+	}
+	//rgb5a3 : rgb8 alpha 255 -> the 555 form
+	copy(0, 0, W, H, 128, tctrl(5));
+	{
+		u32 x = 3, y = 2, o = tofs(x, y, W, 4, 4, 32, 16);
+		u32 r = 16 * x + y, gg = 255 - 8 * y, b = x * 9;
+		CHECK_EQ(g_r16(DST + o), 0x8000 | (r >> 3) << 10 | (gg >> 3) << 5 | b >> 3);
+	}
+	//i8 (intensity) , 8x4 blocks , 2 a row = 64 byte stride
+	copy(0, 0, W, H, 64, tctrl(1, 1));
+	{
+		u32 x = 11, y = 7, o = tofs(x, y, W, 8, 4, 32, 8);
+		u32 r = 16 * x + y, gg = 255 - 8 * y, b = x * 9;
+		CHECK_EQ(g_r8(DST + o), (66 * r + 129 * gg + 25 * b + 4224) >> 8);
+	}
+	//r8 w/o intensity : the same format number , red
+	copy(0, 0, W, H, 64, tctrl(1));
+	CHECK_EQ(g_r8(DST + tofs(11, 7, W, 8, 4, 32, 8)), 16 * 11 + 7);
+	//i4 / r4 : 8x8 blocks , first texel in the high nibble
+	copy(0, 0, W, H, 64, tctrl(0));
+	{
+		u32 o = tofs(6, 9, W, 8, 8, 32, 4);
+		CHECK_EQ(g_r8(DST + o), ((16 * 6 + 9) >> 4) << 4 | (16 * 7 + 9) >> 4);
+	}
+	//a8 , g8 , b8 , r8 (8)
+	copy(0, 0, W, H, 64, tctrl(7));
+	CHECK_EQ(g_r8(DST + tofs(2, 3, W, 8, 4, 32, 8)), 255);
+	copy(0, 0, W, H, 64, tctrl(9));
+	CHECK_EQ(g_r8(DST + tofs(2, 3, W, 8, 4, 32, 8)), 255 - 24);
+	copy(0, 0, W, H, 64, tctrl(10));
+	CHECK_EQ(g_r8(DST + tofs(2, 3, W, 8, 4, 32, 8)), 18);
+	copy(0, 0, W, H, 64, tctrl(8));
+	CHECK_EQ(g_r8(DST + tofs(2, 3, W, 8, 4, 32, 8)), 35);
+	//rg8 , gb8 , ra8 (16 bit , 4x4)
+	copy(0, 0, W, H, 128, tctrl(11));
+	CHECK_EQ(g_r16(DST + tofs(2, 3, W, 4, 4, 32, 16)), 35 << 8 | (255 - 24));
+	copy(0, 0, W, H, 128, tctrl(12));
+	CHECK_EQ(g_r16(DST + tofs(2, 3, W, 4, 4, 32, 16)), (255 - 24) << 8 | 18);
+	copy(0, 0, W, H, 128, tctrl(3));
+	CHECK_EQ(g_r16(DST + tofs(2, 3, W, 4, 4, 32, 16)), 255 << 8 | 35);
+	//rgba6 source : ia4 , ia8 w/ intensity , a from the efb
+	st_default();
+	tpattern(SW_PF_RGBA6);
+	bp(BP_PE_CTRL, SW_PF_RGBA6);
+	copy(0, 0, W, H, 128, tctrl(3, 1));
+	{
+		u8 c[4];
+		sw_efb_dec(SW_PF_RGBA6, sw_efb[3 * SW_EFB_W + 2], c);
+		u32 yv = (66 * c[0] + 129 * c[1] + 25 * c[2] + 4224) >> 8;
+		CHECK_EQ(c[3], 20);
+		CHECK_EQ(g_r16(DST + tofs(2, 3, W, 4, 4, 32, 16)), (u32)c[3] << 8 | yv);
+		copy(0, 0, W, H, 64, tctrl(2, 1));
+		CHECK_EQ(g_r8(DST + tofs(2, 3, W, 8, 4, 32, 8)), (c[3] & 0xF0) | yv >> 4);
+		//rgb5a3 translucent : a3 r4 g4 b4
+		copy(0, 0, W, H, 128, tctrl(5));
+		CHECK_EQ(g_r16(DST + tofs(2, 3, W, 4, 4, 32, 16)), (u32)(c[3] >> 5) << 12 | (u32)(c[0] >> 4) << 8 | (u32)(c[1] >> 4) << 4 | (u32)(c[2] >> 4));
+	}
+	//2x box downscale : 8x8 out of 16x16 , rgba8 , (2 , 1) = the mean of (4..5 , 2..3)
+	st_default();
+	tpattern(SW_PF_RGB8);
+	copy(0, 0, W, H, 128, tctrl(6, 0, 1));
+	{
+		u32 i = 1 * 4 + 2;
+		u32 r = (16 * 4 + 2 + 16 * 5 + 2 + 16 * 4 + 3 + 16 * 5 + 3 + 2) >> 2;
+		u32 gg = (2 * (255 - 16) + 2 * (255 - 24) + 2) >> 2;
+		u32 b = (2 * 36 + 2 * 45 + 2) >> 2;
+		CHECK_EQ(g_r8(DST + i * 2 + 1), r);
+		CHECK_EQ(g_r8(DST + 32 + i * 2), gg);
+		CHECK_EQ(g_r8(DST + 32 + i * 2 + 1), b);
+		//the second block of the row : 64 bytes on , then the next block row at the stride
+		CHECK_EQ(g_r8(DST + 64 + 1), (16 * 8 + 16 * 9 + 16 * 8 + 1 + 16 * 9 + 1 + 2) >> 2);
+		CHECK_EQ(g_r8(DST + 128 + 1), (16 * 0 + 8 + 16 * 1 + 8 + 16 * 0 + 9 + 16 * 1 + 9 + 2) >> 2);
+	}
+	//z source (pe format z24) : z24x8 , z16 , z8 , z8m , z8l , z16l , z4 ; z = x << 16 | y << 8 | 7
+	st_default();
+	tpattern(SW_PF_RGB8);
+	bp(BP_PE_CTRL, SW_PF_Z24);
+	copy(0, 0, W, H, 256, tctrl(6));
+	{
+		u32 x = 5, y = 6, i = (y % 4) * 4 + x % 4, o = (y / 4) * 256 + (x / 4) * 64;
+		CHECK_EQ(g_r8(DST + o + i * 2 + 1), x);
+		CHECK_EQ(g_r8(DST + o + 32 + i * 2), y);
+		CHECK_EQ(g_r8(DST + o + 32 + i * 2 + 1), 7);
+	}
+	copy(0, 0, W, H, 128, tctrl(3));
+	CHECK_EQ(g_r16(DST + tofs(5, 6, W, 4, 4, 32, 16)), 5 << 8 | 6);
+	copy(0, 0, W, H, 128, tctrl(11));
+	CHECK_EQ(g_r16(DST + tofs(5, 6, W, 4, 4, 32, 16)), 5 << 8 | 6);
+	copy(0, 0, W, H, 128, tctrl(12));
+	CHECK_EQ(g_r16(DST + tofs(5, 6, W, 4, 4, 32, 16)), 6 << 8 | 7);
+	copy(0, 0, W, H, 64, tctrl(1));
+	CHECK_EQ(g_r8(DST + tofs(5, 6, W, 8, 4, 32, 8)), 5);
+	copy(0, 0, W, H, 64, tctrl(9));
+	CHECK_EQ(g_r8(DST + tofs(5, 6, W, 8, 4, 32, 8)), 6);
+	copy(0, 0, W, H, 64, tctrl(10));
+	CHECK_EQ(g_r8(DST + tofs(5, 6, W, 8, 4, 32, 8)), 7);
+	//intensity is not applied to z
+	copy(0, 0, W, H, 64, tctrl(1, 1));
+	CHECK_EQ(g_r8(DST + tofs(5, 6, W, 8, 4, 32, 8)), 5);
+	//z4 : z >> 20 , 0 for x < 16
+	copy(0, 0, W, H, 64, tctrl(0));
+	CHECK_EQ(g_r8(DST + tofs(4, 6, W, 8, 8, 32, 4)), 0);
+	//not a copy format : nothing written
+	g_fill(DST, 0xEE, 0x100);
+	copy(0, 0, W, H, 64, tctrl(14));
+	CHECK_EQ(g_r32(DST), 0xEEEEEEEE);
+}
+
+static void t_peek()
+{
+	gc_context* c = gc_ctx();
+	gx_bp.bp[BP_PE_CTRL] = SW_PF_RGB8;
+	c->pe.cfg[4] = 0;
+	WriteMem32(0xC8000000 | 5 << 2 | 7 << 12, 0x11223344);
+	CHECK_EQ(sw_efb[7 * SW_EFB_W + 5], 0x223344);
+	CHECK_EQ(ReadMem32(0xC8000000 | 5 << 2 | 7 << 12), 0x00223344);
+	c->pe.cfg[4] = 1;
+	CHECK_EQ(ReadMem32(0xC8000000 | 5 << 2 | 7 << 12), 0xFF223344);
+	c->pe.cfg[4] = 2;
+	CHECK_EQ(ReadMem32(0xC8000000 | 5 << 2 | 7 << 12), 0xFF223344);
+	//rgba6 : truncated on poke , widened on peek
+	gx_bp.bp[BP_PE_CTRL] = SW_PF_RGBA6;
+	WriteMem32(0xC8000000 | 6 << 2 | 7 << 12, 0x80FF4000);
+	CHECK_EQ(sw_efb[7 * SW_EFB_W + 6], 63u << 18 | 16 << 12 | 32);
+	CHECK_EQ(ReadMem32(0xC8000000 | 6 << 2 | 7 << 12), 0x82FF4100);
+	//rgb565
+	gx_bp.bp[BP_PE_CTRL] = SW_PF_RGB565;
+	WriteMem32(0xC8000000 | 7 << 2 | 7 << 12, 0x00FF8008);
+	CHECK_EQ(sw_efb[7 * SW_EFB_W + 7], 31u << 11 | 32 << 5 | 1);
+	CHECK_EQ(ReadMem32(0xC8000000 | 7 << 2 | 7 << 12), 0xFFFF8208);
+	//z
+	WriteMem32(0xC8400000 | 5 << 2 | 7 << 12, 0x01ABCDEF);
+	CHECK_EQ(ReadMem32(0xC8400000 | 5 << 2 | 7 << 12), 0x00ABCDEF);
+	//outside the efb : reads 0 , writes dropped
+	WriteMem32(0xC8000000 | 700 << 2 | 7 << 12, 0x11223344);
+	CHECK_EQ(ReadMem32(0xC8000000 | 700 << 2 | 7 << 12), 0);
+	gx_bp.bp[BP_PE_CTRL] = 0;
+	c->pe.cfg[4] = 0;
+}
+
+static int gx_efb_tests()
+{
+	fails = 0;
+	gxt_mode(true);
+	if (gx_be != &gx_be_sw)
+	{
+		printf("gx_efb : sw backend not active , skipped\n");
+		return 0;
+	}
+	t_xfb();
+	t_clear();
+	t_tex();
+	t_peek();
+	gc_reset(0x80003100);
+	return fails;
+}
+UNIT_TEST(gx_efb, gx_efb_tests);
