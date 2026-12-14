@@ -1,0 +1,226 @@
+#include "video_out.h"
+#include "gc/gc.h"
+#include "gc/gc_config.h"
+#include "gc/mem/gmem.h"
+#include "platform/plat.h"
+
+#define VO_BUF_SIZE (VO_MAX_W * 2 * VO_MAX_H)
+
+//triple buffer : emu fills wr , publishes it as rdy , the frontend swaps rdy for rd
+static vo_frame vo_buf[3];
+static vo_frame* vo_wr;
+static vo_frame* vo_rdy;
+static vo_frame* vo_rd;
+static bool vo_new;
+static bool vo_enabled;
+static plat_mutex* vo_lock;
+static u32 vo_fields;
+static bool vo_pace;
+static u64 vo_pace_t;//us , when the next field is due
+static u32* vo_rgb;
+
+static u32 crc_tab[256];
+
+u32 vo_crc32(u32 crc, const u8* p, u32 n)
+{
+	crc = ~crc;
+	while (n--)
+		crc = crc_tab[(crc ^ *p++) & 0xFF] ^ (crc >> 8);
+	return ~crc;
+}
+
+static INLINE u8 clamp8(s32 v)
+{
+	return v < 0 ? 0 : v > 255 ? 255
+	                           : (u8)v;
+}
+
+//16.16 fixed point : r = 1.164(y-16) + 1.596(v-128) , g = 1.164(y-16) - 0.392(u-128) - 0.813(v-128) ,
+//b = 1.164(y-16) + 2.017(u-128) , each pixel pair shares u/v
+void vo_yuyv_to_xrgb(u32* dst, const u8* src, u32 w, u32 h)
+{
+	for (u32 i = 0; i < w * h / 2; i++)
+	{
+		s32 u = src[1] - 128;
+		s32 v = src[3] - 128;
+		s32 cr = 104595 * v;
+		s32 cg = -25690 * u - 53281 * v;
+		s32 cb = 132186 * u;
+		for (u32 k = 0; k < 2; k++)
+		{
+			s32 y = 76284 * (src[k * 2] - 16) + 32768;
+			*dst++ = 0xFF000000 | (clamp8((y + cr) >> 16) << 16) | (clamp8((y + cg) >> 16) << 8) | clamp8((y + cb) >> 16);
+		}
+		src += 4;
+	}
+}
+
+static void vo_snap(vo_frame* d, const vo_field* f)
+{
+	d->f = *f;
+	u32 n = f->width * 2;
+	u8* p = d->yuyv;
+	for (u32 y = 0; y < f->height; y++, p += n)
+	{
+		u32 pa = f->xfb + y * f->stride;
+		if (pa < RAM_SIZE && n <= RAM_SIZE - pa)
+			g_copy_out(p, pa, n);
+		else
+			memset(p, 0, n);
+	}
+}
+
+static void vo_dump(const vo_frame* d, const char* file)
+{
+	u32 w = d->f.width, h = d->f.height;
+	plat_file* o = plat_file_open(file, PLAT_FILE_CREATE);
+	if (!o)
+	{
+		printf("vi: can't write %s\n", file);
+		return;
+	}
+	char hdr[32];
+	int hl = snprintf(hdr, sizeof(hdr), "P6\n%u %u\n255\n", w, h);
+	u64 ofs = plat_file_write(o, 0, hdr, (u32)hl);
+	u8 line[VO_MAX_W * 3];
+	for (u32 y = 0; y < h; y++)
+	{
+		vo_yuyv_to_xrgb(vo_rgb, d->yuyv + y * w * 2, w, 1);
+		for (u32 x = 0; x < w; x++)
+		{
+			line[x * 3 + 0] = (u8)(vo_rgb[x] >> 16);
+			line[x * 3 + 1] = (u8)(vo_rgb[x] >> 8);
+			line[x * 3 + 2] = (u8)vo_rgb[x];
+		}
+		ofs += plat_file_write(o, ofs, line, w * 3);
+	}
+	plat_file_close(o);
+	printf("vi: field %u (%ux%u) -> %s\n", d->seq - 1, w, h, file);
+}
+
+static void vo_do_pace(u32 rate_mhz)
+{
+	if (rate_mhz == 0)
+		rate_mhz = 59940;
+	u64 period = 1000000000ull / rate_mhz;
+	u64 now = plat_time_us();
+	//far behind (paused , slow host , first field) : restart the clock instead of running fast
+	if (vo_pace_t == 0 || now > vo_pace_t + 100000)
+		vo_pace_t = now;
+	else if (vo_pace_t > now)
+		plat_sleep_us((u32)(vo_pace_t - now));
+	vo_pace_t += period;
+}
+
+void vo_post(const vo_field* in)
+{
+	vo_field f = *in;
+	if (f.width > VO_MAX_W)
+		f.width = VO_MAX_W;
+	if (f.height > VO_MAX_H)
+		f.height = VO_MAX_H;
+	f.width &= ~1;
+	u32 n = vo_fields++;
+
+	bool dump = gc_cfg.dump_frame == (s64)n && gc_cfg.dump_file;
+	if (vo_enabled || gc_cfg.frame_crc || dump)
+	{
+		vo_snap(vo_wr, &f);
+		vo_wr->seq = n + 1;
+		if (gc_cfg.frame_crc)
+			printf("vi: field %u crc 0x%08X\n", n, vo_crc32(0, vo_wr->yuyv, f.width * 2 * f.height));
+		if (dump)
+			vo_dump(vo_wr, gc_cfg.dump_file);
+		if (vo_enabled)
+		{
+			plat_mutex_lock(vo_lock);
+			vo_frame* t = vo_rdy;
+			vo_rdy = vo_wr;
+			vo_wr = t;
+			vo_new = true;
+			plat_mutex_unlock(vo_lock);
+		}
+	}
+
+	if (gc_cfg.frames && n + 1 >= gc_cfg.frames)
+	{
+		printf("vi: %u fields , stopping\n", n + 1);
+		gc_stop_emu();
+	}
+
+	if (vo_pace)
+		vo_do_pace(f.rate_mhz);
+}
+
+u32 vo_field_count()
+{
+	return vo_fields;
+}
+
+void vo_enable(bool en)
+{
+	vo_enabled = en;
+}
+
+const vo_frame* vo_take()
+{
+	if (!vo_enabled)
+		return 0;
+	const vo_frame* rv = 0;
+	plat_mutex_lock(vo_lock);
+	if (vo_new)
+	{
+		vo_frame* t = vo_rd;
+		vo_rd = vo_rdy;
+		vo_rdy = t;
+		vo_new = false;
+		rv = vo_rd;
+	}
+	plat_mutex_unlock(vo_lock);
+	return rv;
+}
+
+void vo_set_pacing(bool on)
+{
+	vo_pace = on;
+	vo_pace_t = 0;
+}
+
+void vo_init()
+{
+	for (u32 i = 0; i < 256; i++)
+	{
+		u32 c = i;
+		for (u32 k = 0; k < 8; k++)
+			c = (c & 1) ? (c >> 1) ^ 0xEDB88320 : c >> 1;
+		crc_tab[i] = c;
+	}
+	vo_lock = plat_mutex_create();
+	for (u32 i = 0; i < 3; i++)
+		vo_buf[i].yuyv = (u8*)calloc(VO_BUF_SIZE, 1);
+	vo_rgb = (u32*)calloc(VO_MAX_W, 4);
+	vo_wr = &vo_buf[0];
+	vo_rdy = &vo_buf[1];
+	vo_rd = &vo_buf[2];
+}
+
+void vo_reset()
+{
+	vo_fields = 0;
+	vo_pace_t = 0;
+	vo_new = false;
+}
+
+void vo_term()
+{
+	for (u32 i = 0; i < 3; i++)
+	{
+		free(vo_buf[i].yuyv);
+		vo_buf[i].yuyv = 0;
+	}
+	free(vo_rgb);
+	vo_rgb = 0;
+	if (vo_lock)
+		plat_mutex_destroy(vo_lock);
+	vo_lock = 0;
+}

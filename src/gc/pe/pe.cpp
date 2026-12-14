@@ -1,13 +1,111 @@
 #include "pe.h"
+#include "gc/gc_context.h"
+#include "gc/mmio.h"
+#include "gc/pi/pi.h"
+
+#define pe (gc_ctx()->pe)
+
+//levels to the pi , status & enable
+//re checked after setting them , a raise on the other thread in between is not lost
+static void pe_irq_update()
+{
+	u16 s = __atomic_load_n(&pe.isr, __ATOMIC_ACQUIRE);
+	for (;;)
+	{
+		pi_irq_set(PI_INT_PE_TOKEN, (s & PE_ISR_TOKEN) && (s & PE_ISR_TOKEN_EN));
+		pi_irq_set(PI_INT_PE_FINISH, (s & PE_ISR_FINISH) && (s & PE_ISR_FINISH_EN));
+		u16 n = __atomic_load_n(&pe.isr, __ATOMIC_ACQUIRE);
+		if (n == s)
+			break;
+		s = n;
+	}
+}
+
+void pe_raise_token(u16 token)
+{
+	__atomic_store_n(&pe.token, token, __ATOMIC_RELEASE);
+	__atomic_fetch_or(&pe.isr, (u16)PE_ISR_TOKEN, __ATOMIC_ACQ_REL);
+	pe_irq_update();
+}
+
+void pe_raise_finish()
+{
+	__atomic_fetch_or(&pe.isr, (u16)PE_ISR_FINISH, __ATOMIC_ACQ_REL);
+	pe_irq_update();
+}
+
+static u16 pe_r16(u32 off)
+{
+	if (off < PE_ISR)
+		return pe.cfg[off >> 1];
+	if (off >= PE_PERF && off < PE_PERF_END)
+		return 0;
+	switch (off)
+	{
+	case PE_ISR:
+		return __atomic_load_n(&pe.isr, __ATOMIC_ACQUIRE);
+	case PE_TOKEN:
+		return __atomic_load_n(&pe.token, __ATOMIC_ACQUIRE);
+	}
+	mmio_unknown(MMIO_PE, off, 2, false, 0);
+	return 0;
+}
+
+static void pe_w16(u32 off, u16 v)
+{
+	if (off < PE_ISR)
+	{
+		pe.cfg[off >> 1] = v;
+		return;
+	}
+	if (off >= PE_PERF && off < PE_PERF_END)
+		return;
+	switch (off)
+	{
+	case PE_ISR: {
+		//enables written , status bits acked by 1
+		u16 o = __atomic_load_n(&pe.isr, __ATOMIC_ACQUIRE);
+		u16 n;
+		do
+		{
+			n = (u16)((o & (PE_ISR_TOKEN | PE_ISR_FINISH) & ~v) | (v & (PE_ISR_TOKEN_EN | PE_ISR_FINISH_EN)));
+		}
+		while (!__atomic_compare_exchange_n(&pe.isr, &o, n, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE));
+		pe_irq_update();
+		return;
+	}
+	case PE_TOKEN:
+		__atomic_store_n(&pe.token, v, __ATOMIC_RELEASE);
+		return;
+	}
+	mmio_unknown(MMIO_PE, off, 2, true, v);
+}
+
+u32 pe_read(u32 off, u32 sz)
+{
+	return mmio_rd16(off, sz, pe_r16);
+}
+
+//narrow write merge source : w/o the write 1 to clear status bits (they would ack)
+static u16 pe_peek16(u32 off)
+{
+	u16 v = pe_r16(off);
+	return off == PE_ISR ? (u16)(v & ~(PE_ISR_TOKEN | PE_ISR_FINISH)) : v;
+}
+
+void pe_write(u32 off, u32 v, u32 sz)
+{
+	mmio_wr16(off, v, sz, pe_peek16, pe_w16);
+}
 
 bool pe_init()
 {
-	memset(pe_regs, 0, sizeof(pe_regs));
 	return true;
 }
 
 void pe_reset()
 {
+	memset(&pe, 0, sizeof(pe));
 }
 
 void pe_term()

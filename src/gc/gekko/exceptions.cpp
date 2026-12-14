@@ -1,5 +1,6 @@
 #include "exceptions.h"
 #include "gc/sched.h"
+#include "gc/pi/pi.h"
 
 extern std::atomic<bool> b_cpu_run;
 
@@ -31,10 +32,10 @@ void exc_unpend(u32 bits)
 	gc_ctx()->exc_pending &= ~bits;
 }
 
-//phase 3 : pi interrupt cause & mask
+//pi interrupt cause & mask
 u32 ext_irq_pending()
 {
-	return 0;
+	return pi_irq_active();
 }
 
 void ext_irq_changed()

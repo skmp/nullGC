@@ -1,57 +1,102 @@
 #include "gc.h"
+#include "gc_config.h"
+#include "gc_context.h"
 #include "cpu_if.h"
-#include "gc/bootrom/fake.h"
+#include "gc/bootrom/boot.h"
 
 #include "gc/mem/mem.h"
 #include "gc/cp/cp.h"
-#include "gc/ai/ai.h"
-#include "gc/di/di.h"
-#include "gc/exi/exi.h"
-#include "gc/streamif/stream_if.h"
-#include "gc/si/si.h"
-#include "gc/pi/pi.h"
 #include "gc/pe/pe.h"
 #include "gc/vi/vi.h"
+#include "gc/pi/pi.h"
+#include "gc/mi/mi.h"
+#include "gc/dsp/dsp.h"
+#include "gc/di/di.h"
+#include "gc/si/si.h"
+#include "gc/exi/exi.h"
+#include "gc/ai/ai.h"
+#include "gc/host/video_out.h"
+#include "gc/host/audio_out.h"
+#include "gc/host/pad_in.h"
 #include "gc/sched.h"
 
+gc_config gc_cfg;
+
+void gc_config_init(gc_config* c)
+{
+	memset(c, 0, sizeof(*c));
+	c->dump_frame = -1;
+	c->pads = 1;
+}
+
+//the blocks , init/reset in this order , term in the opposite one
+struct gc_block
+{
+	bool (*init)();
+	void (*reset)();
+	void (*term)();
+};
+static const gc_block gc_blocks[] = {
+	{ pi_init, pi_reset, pi_term },
+	{ mi_init, mi_reset, mi_term },
+	{ cp_init, cp_reset, cp_term },
+	{ pe_init, pe_reset, pe_term },
+	{ vi_init, vi_reset, vi_term },
+	{ dsp_init, dsp_reset, dsp_term },
+	{ ai_init, ai_reset, ai_term },
+	{ di_init, di_reset, di_term },
+	{ si_init, si_reset, si_term },
+	{ exi_init, exi_reset, exi_term },
+};
+#define GC_BLOCKS (sizeof(gc_blocks) / sizeof(gc_blocks[0]))
+static u32 gc_blocks_up;
+
 //init im , in an order so everything needed is inited
-//we reset em on the same order and terminate em on the oposite order
+//false if something can't start (bad file args) , gc_term cleans up what was inited
 bool gc_init()
 {
 	fverify(mem_init());
 	verify(cpu != 0);
 	fverify(cpu->init());
 
+	vo_init();
+	if (!audio_out_init() || !pad_in_init())
+		return false;
+
 	//here starts the fun
-	fverify(cp_init());
-	fverify(ai_init());
-	fverify(di_init());
-	fverify(exi_init());
-	fverify(stream_if_init());
-	fverify(si_init());
-	fverify(pi_init());
-	fverify(pe_init());
-	fverify(vi_init());
+	for (gc_blocks_up = 0; gc_blocks_up < GC_BLOCKS; gc_blocks_up++)
+	{
+		if (!gc_blocks[gc_blocks_up].init())
+			return false;
+	}
 
 	return true;
 }
 
-//reset in the same order as they are inited
+//reset in the same order as they are inited , the blocks get zeroed state
 void gc_reset(u32 reset_vector)
 {
 	sched_reset();
 	mem_reset();
 	cpu->reset(reset_vector);
 
-	cp_reset();
-	ai_reset();
-	di_reset();
-	exi_reset();
-	stream_if_reset();
-	si_reset();
-	pi_reset();
-	pe_reset();
-	vi_reset();
+	gc_context* c = gc_ctx();
+	memset(&c->cp, 0, sizeof(c->cp));
+	memset(&c->pe, 0, sizeof(c->pe));
+	memset(&c->vi, 0, sizeof(c->vi));
+	memset(&c->pi, 0, sizeof(c->pi));
+	memset(&c->mi, 0, sizeof(c->mi));
+	memset(&c->dsp, 0, sizeof(c->dsp));
+	memset(&c->di, 0, sizeof(c->di));
+	memset(&c->si, 0, sizeof(c->si));
+	memset(&c->exi, 0, sizeof(c->exi));
+	memset(&c->ai, 0, sizeof(c->ai));
+
+	vo_reset();
+	audio_out_reset();
+	pad_in_reset();
+	for (u32 i = 0; i < GC_BLOCKS; i++)
+		gc_blocks[i].reset();
 
 	//after everything is ready , boot the bootrom (fake one here , just inits regs/mem/spr/mmr)
 	bootrom_fakeboot();
@@ -60,15 +105,12 @@ void gc_reset(u32 reset_vector)
 //terminate in oposite order that they are inited
 void gc_term()
 {
-	cp_term();
-	ai_term();
-	di_term();
-	exi_term();
-	stream_if_term();
-	si_term();
-	pi_term();
-	pe_term();
-	vi_term();
+	while (gc_blocks_up)
+		gc_blocks[--gc_blocks_up].term();
+
+	pad_in_term();
+	audio_out_term();
+	vo_term();
 
 	cpu->term();
 	mem_term();
@@ -104,6 +146,11 @@ void gc_waitend()
 void gc_stop()
 {
 	*cpu->cpu_running = false;
+}
+void gc_stop_emu()
+{
+	*cpu->cpu_running = false;
+	sched_break();
 }
 bool gc_running()
 {

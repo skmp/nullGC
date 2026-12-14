@@ -1,0 +1,38 @@
+#pragma once
+#include "types.h"
+
+//run configuration , filled from the command line (nullGC.cpp) before gc_init , read only after
+//the blocks read what they need in their _init/_reset
+struct gc_config
+{
+	//video (host/video_out)
+	u32 frames;//--frames N : stop after N presented vi fields , 0 = run
+	s64 dump_frame;//--dump-frame N file.ppm : field N (0 based) as a ppm , -1 = off
+	const char* dump_file;
+	bool frame_crc;//--frame-crc : "vi: field N crc 0x........" per presented field
+	bool unthrottled;//--unthrottled : no realtime pacing (headless never paces)
+
+	//si / pads (host/pad_in)
+	u32 pads;//--pads N : standard controllers on ports 1..N (0-4) , default 1
+	const char* input_file;//--input file : scripted pad input (headless)
+
+	//exi
+	bool usbgecko;//--usbgecko : usb gecko on slot b (ch1 dev0)
+	bool rtc_set;//--rtc SECONDS : rtc value (seconds since 2000-01-01) at reset instead of host time
+	u32 rtc;
+	const char* sram_file;//--sram file : sram load/save
+
+	//di
+	const char* disc_file;//--disc image : gcm image
+
+	//audio (host/audio_out)
+	const char* wav_file;//--wav file : also write the audio sink stream
+
+	//boot
+	const char* dol_file;//dol to boot , 0 = boot the disc
+};
+
+extern gc_config gc_cfg;
+
+//defaults
+void gc_config_init(gc_config* c);

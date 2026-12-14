@@ -7,12 +7,11 @@
 #include "timer.h"
 
 #include "gc/sched.h"
-#include "gc/vi/vi.h"
 #include "gc/mem/mem.h"
 
 //core cycles per instruction , flat for now
 #define CPU_CPI (1)
-//longest run w/o returning to the loop (stop flag , max cycles , vi)
+//longest run w/o returning to the loop (stop flag , max cycles , interrupts raised on other threads)
 #define CPU_SLICE (2048)
 
 std::atomic<bool> b_cpu_run(true);
@@ -44,10 +43,9 @@ void int_cpu_term()
 	ngc_log("cpu term");
 }
 
-//vi still counts cycles (phase 3 moves it to its own events)
+//bounds a run , the loop then sees gc_stop and pi_irq_raise from other threads
 static void slice_event(u32 param, u32 late)
 {
-	UpdateVI(CPU_SLICE + late);
 	slice_ev = sched_in(CPU_SLICE, slice_event, 0);
 }
 

@@ -66,8 +66,8 @@ static INLINE bool priv_check()
 //async
 void exc_pend(u32 bits);
 void exc_unpend(u32 bits);
-//external interrupt line (pi , phase 3) , level , not latched
-//it is polled only between run slices , pi must call ext_irq_changed() when it raises the line
+//external interrupt line , pi (intsr & intmr) , level , not latched
+//it is polled only between run slices , pi calls ext_irq_changed() when it raises the line
 u32 ext_irq_pending();
 //the external line may have gone up , if msr[ee] the loop stops and polls it now
 void ext_irq_changed();

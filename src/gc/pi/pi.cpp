@@ -1,13 +1,138 @@
 #include "pi.h"
+#include "gc/gc.h"
+#include "gc/gc_context.h"
+#include "gc/mmio.h"
+#include "gc/gekko/exceptions.h"
+
+#define pi (gc_ctx()->pi)
+
+//set on threads other than the emulation one
+static __thread bool pi_async;
+
+void pi_irq_thread_async()
+{
+	pi_async = true;
+}
+
+u32 pi_irq_active()
+{
+	return __atomic_load_n(&pi.intsr, __ATOMIC_ACQUIRE) & __atomic_load_n(&pi.intmr, __ATOMIC_ACQUIRE) & PI_INT_MASK;
+}
+
+void pi_irq_raise(u32 bits)
+{
+	u32 old = __atomic_fetch_or(&pi.intsr, bits, __ATOMIC_ACQ_REL);
+	if (!pi_async && (~old & bits & pi.intmr))
+		ext_irq_changed();
+}
+
+void pi_irq_lower(u32 bits)
+{
+	__atomic_fetch_and(&pi.intsr, ~bits, __ATOMIC_ACQ_REL);
+}
+
+void pi_bus_error(u32 addr)
+{
+	pi_irq_raise(PI_INT_ERR);
+}
+
+void pi_reset_switch(bool pressed)
+{
+	__atomic_store_n(&pi.rsw_pressed, pressed ? 1 : 0, __ATOMIC_RELEASE);
+	if (pressed)
+		pi_irq_raise(PI_INT_RSW);
+}
+
+static u32 pi_r32(u32 off)
+{
+	switch (off)
+	{
+	case PI_INTSR:
+		return __atomic_load_n(&pi.intsr, __ATOMIC_ACQUIRE) | (__atomic_load_n(&pi.rsw_pressed, __ATOMIC_ACQUIRE) ? 0 : PI_RSWST);
+	case PI_INTMR:
+		return pi.intmr;
+	case PI_FIFO_BASE:
+		return pi.fifo_base;
+	case PI_FIFO_END:
+		return pi.fifo_end;
+	case PI_FIFO_WPTR:
+		return pi.fifo_wptr;
+	case PI_FIFO_RESET:
+		return pi.fifo_reset;
+	case PI_RESET:
+		return pi.reset;
+	case PI_REVISION:
+		return PI_REVISION_VALUE;
+	}
+	mmio_unknown(MMIO_PI, off, 4, false, 0);
+	return 0;
+}
+
+static void pi_w32(u32 off, u32 v)
+{
+	switch (off)
+	{
+	case PI_INTSR:
+		__atomic_fetch_and(&pi.intsr, ~(v & PI_INT_W1C), __ATOMIC_ACQ_REL);
+		return;
+	case PI_INTMR:
+		__atomic_store_n(&pi.intmr, v & PI_INT_MASK, __ATOMIC_RELEASE);
+		ext_irq_changed();
+		return;
+	case PI_FIFO_BASE:
+		pi.fifo_base = v & PI_FIFO_ADDR;
+		return;
+	case PI_FIFO_END:
+		pi.fifo_end = v & PI_FIFO_ADDR;
+		return;
+	case PI_FIFO_WPTR:
+		pi.fifo_wptr = v & (PI_FIFO_ADDR | PI_FIFO_WRAP);
+		return;
+	case PI_FIFO_RESET:
+		//fifo abort/reset , stored only (the cpu side pipe has nothing in flight)
+		pi.fifo_reset = v;
+		return;
+	case PI_RESET:
+		printf("pi: reset reg <- 0x%X\n", v);
+		pi.reset = v & PI_RESET_INIT;
+		if (!(v & PI_RESET_SYS))
+		{
+			printf("pi: hot reset requested , stopping\n");
+			gc_stop_emu();
+		}
+		return;
+	case PI_REVISION:
+		return;
+	}
+	mmio_unknown(MMIO_PI, off, 4, true, v);
+}
+
+u32 pi_read(u32 off, u32 sz)
+{
+	return mmio_rd32(off, sz, pi_r32);
+}
+
+//narrow write merge source : w/o the write 1 to clear bits (they would ack)
+static u32 pi_peek32(u32 off)
+{
+	u32 v = pi_r32(off);
+	return off == PI_INTSR ? (v & ~PI_INT_W1C) : v;
+}
+
+void pi_write(u32 off, u32 v, u32 sz)
+{
+	mmio_wr32(off, v, sz, pi_peek32, pi_w32);
+}
 
 bool pi_init()
 {
-	memset(pi_regs, 0, sizeof(pi_regs));
 	return true;
 }
 
 void pi_reset()
 {
+	memset(&pi, 0, sizeof(pi));
+	pi.reset = PI_RESET_INIT;
 }
 
 void pi_term()

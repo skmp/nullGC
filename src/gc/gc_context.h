@@ -1,6 +1,16 @@
 #pragma once
 #include "types.h"
 #include "gc/mem/gmem.h"
+#include "gc/cp/cp_state.h"
+#include "gc/pe/pe_state.h"
+#include "gc/vi/vi_state.h"
+#include "gc/pi/pi_state.h"
+#include "gc/mi/mi_state.h"
+#include "gc/dsp/dsp_state.h"
+#include "gc/di/di_state.h"
+#include "gc/si/si_state.h"
+#include "gc/exi/exi_state.h"
+#include "gc/ai/ai_state.h"
 #include <stddef.h>
 
 //emulator context , lives in the guest memory allocation at mem_base+GC_CTX_OFS
@@ -87,12 +97,18 @@ struct gc_context
 	//lr , ctr , .. are in here
 	u32 spr[1024];
 
-	//mmio register blocks , byte reversed on le like ram (see rarr_ptr)
-	u8 cp_regs[0x1000];
-	u8 pe_regs[0x1000];
-	u8 vi_regs[0x1000];
-	u8 pi_regs[0x1000];
-	u8 ai_regs[0x1000];
+	//mmio blocks , typed host endian state , each block's <blk>_state.h
+	//zeroed by gc_reset before the <blk>_reset hooks , big buffers (aram , disc , sram) live outside
+	cp_state cp;
+	pe_state pe;
+	vi_state vi;
+	pi_state pi;
+	mi_state mi;
+	dsp_state dsp;
+	di_state di;
+	si_state si;
+	exi_state exi;
+	ai_state ai;
 
 	alignas(64) gx_shared gx;
 };

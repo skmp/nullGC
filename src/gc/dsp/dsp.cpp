@@ -1,0 +1,428 @@
+#include "dsp.h"
+#include "dsp_core.h"
+#include "gc/gc_context.h"
+#include "gc/mmio.h"
+#include "gc/sched.h"
+#include "gc/cpu_if.h"
+#include "gc/pi/pi.h"
+#include "gc/ai/ai.h"
+#include "gc/host/audio_out.h"
+
+#define dsp (gc_ctx()->dsp)
+
+//aram , guest byte order , outside the context
+static u8* aram;
+static const dsp_core* core = &dsp_core_hle;
+
+//ai dma output , frames queued for the audio sink
+#define AID_Q_FRAMES 256
+static s16 aid_q[AID_Q_FRAMES * 2];
+static u32 aid_qn;
+static u32 aid_qrate;
+
+static void dsp_update_irq()
+{
+	u32 c = dsp.csr;
+	pi_irq_set(PI_INT_DSP, (c & (c >> 1) & DSP_CSR_W1C) != 0);
+}
+
+//core side
+bool dspif_running()
+{
+	return dsp.booted && !(dsp.csr & DSP_CSR_HALT);
+}
+
+bool dspif_cpu_mail_valid()
+{
+	return dsp.cmb_valid != 0;
+}
+
+u32 dspif_cpu_mail_take()
+{
+	dsp.cmb_valid = 0;
+	return dsp.cmb;
+}
+
+bool dspif_mail_busy()
+{
+	return dsp.dmb_valid != 0;
+}
+
+bool dspif_mail_post(u32 mail)
+{
+	if (dsp.dmb_valid)
+		return false;
+	dsp.dmb = mail;
+	dsp.dmb_valid = 1;
+	return true;
+}
+
+void dspif_raise_int()
+{
+	dsp.csr |= DSP_CSR_DSPINT;
+	dsp_update_irq();
+}
+
+const u8* dspif_aram()
+{
+	return aram;
+}
+
+//aram dma , 32 byte blocks , main memory past ram reads 0 / drops writes ,
+//aram past the internal 16 mb (no expansion) the same
+static void ar_copy(u32 mm, u32 ar, u32 len, bool to_mram)
+{
+	for (u32 i = 0; i < len; i += 32)
+	{
+		u32 m = (mm + i) & 0x03FFFFE0;
+		u32 a = (ar + i) & 0x03FFFFE0;
+		bool m_ok = m + 32 <= RAM_SIZE;
+		bool a_ok = a + 32 <= ARAM_SIZE;
+		if (to_mram)
+		{
+			if (!m_ok)
+				continue;
+			if (a_ok)
+				g_copy_in(m, aram + a, 32);
+			else
+				g_fill(m, 0, 32);
+		}
+		else if (a_ok)
+		{
+			if (m_ok)
+				g_copy_out(aram + a, m, 32);
+			else
+				memset(aram + a, 0, 32);
+		}
+	}
+}
+
+static void ar_finish()
+{
+	sched_cancel(dsp.ar_ev);
+	dsp.ar_ev = 0;
+	ar_copy(dsp.ar_job_mm, dsp.ar_job_ar, dsp.ar_job_cnt & 0x03FFFFE0, (dsp.ar_job_cnt >> 31) != 0);
+	dsp.ar_busy = 0;
+	//the count runs down to 0 , the direction bit stays
+	dsp.ar_cnt &= 0x80000000;
+	dsp.csr |= DSP_CSR_ARINT;
+	dsp_update_irq();
+}
+
+static void ar_done(u32 param, u32 late)
+{
+	dsp.ar_ev = 0;
+	ar_finish();
+}
+
+static void ar_start()
+{
+	//a new dma while one runs : the running one completes first
+	u32 cnt = dsp.ar_cnt;
+	if (dsp.ar_busy)
+		ar_finish();
+	dsp.ar_cnt = cnt;
+	dsp.ar_job_mm = dsp.ar_mm;
+	dsp.ar_job_ar = dsp.ar_ar;
+	dsp.ar_job_cnt = dsp.ar_cnt;
+	u32 len = dsp.ar_cnt & 0x03FFFFE0;
+	dsp.ar_busy = 1;
+	dsp.ar_ev = sched_in(ARAM_DMA_SETUP + (u64)len * ARAM_DMA_CYC_B, ar_done, 0);
+}
+
+//ai dma : 32 byte blocks of be s16 stereo (l , r) , 8 frames each , at the ai dma rate
+//AIDINT when a buffer starts (start/length latched) , so the next one can be programmed while it plays
+void dsp_aid_flush()
+{
+	if (aid_qn)
+		audio_sink_push(aid_q, aid_qn, aid_qrate);
+	aid_qn = 0;
+}
+
+static u64 aid_block_cyc()
+{
+	//8 frames : 81000 @ 48k , 121500 @ 32k
+	return 8ull * GEKKO_CLOCK / ai_dma_rate();
+}
+
+static void aid_latch()
+{
+	dsp.aid_addr = dsp.aid_start & 0x03FFFFE0;
+	dsp.aid_left = dsp.aid_ctl & 0x7FFF;
+	dsp.csr |= DSP_CSR_AIDINT;
+	dsp_update_irq();
+}
+
+static void aid_stop()
+{
+	sched_cancel(dsp.aid_ev);
+	dsp.aid_ev = 0;
+	dsp.aid_run = 0;
+	dsp_aid_flush();
+}
+
+static void aid_tick(u32 param, u32 late)
+{
+	dsp.aid_ev = 0;
+	u32 rate = ai_dma_rate();
+	if (aid_qn && rate != aid_qrate)
+		dsp_aid_flush();
+	aid_qrate = rate;
+	u32 a = dsp.aid_addr;
+	s16* q = aid_q + aid_qn * 2;
+	if (a + 32 <= RAM_SIZE)
+	{
+		for (u32 i = 0; i < 16; i++)
+			q[i] = (s16)g_r16(a + i * 2);
+	}
+	else
+		memset(q, 0, 16 * sizeof(s16));
+	aid_qn += 8;
+	if (aid_qn == AID_Q_FRAMES)
+		dsp_aid_flush();
+	dsp.aid_addr = (a + 32) & 0x03FFFFE0;
+	if (dsp.aid_left)
+		dsp.aid_left--;
+	if (dsp.aid_left == 0)
+	{
+		aid_latch();
+		//a 0 length buffer plays nothing , wait for a new one
+		if (dsp.aid_left == 0)
+		{
+			aid_stop();
+			return;
+		}
+	}
+	dsp.aid_ev = sched_add(sched_now() - late + aid_block_cyc(), aid_tick, 0);
+}
+
+static void aid_ctl_write(u16 v)
+{
+	dsp.aid_ctl = v;
+	if ((v & 0x8000) && !dsp.aid_run)
+	{
+		aid_latch();
+		if (dsp.aid_left == 0)
+			return;
+		dsp.aid_run = 1;
+		dsp.aid_ev = sched_in(aid_block_cyc(), aid_tick, 0);
+	}
+	else if (!(v & 0x8000) && dsp.aid_run)
+		aid_stop();
+}
+
+//csr
+static u16 csr_read()
+{
+	u64 now = sched_now();
+	u32 v = dsp.csr;
+	if (now < dsp.res_end)
+		v |= DSP_CSR_RES;
+	if (now < dsp.init_end)
+		v |= DSP_CSR_INIT;
+	if (dsp.ar_busy)
+		v |= DSP_CSR_DMA;
+	return (u16)v;
+}
+
+//the dsp starts once it is out of reset and not halted
+static void dsp_check_start()
+{
+	if (dsp.booted || (dsp.csr & DSP_CSR_HALT))
+		return;
+	dsp.booted = 1;
+	core->start((dsp.csr & DSP_CSR_BOOTROM) != 0);
+}
+
+static void csr_write(u16 v)
+{
+	u64 now = sched_now();
+	u32 old = dsp.csr;
+	if (v & DSP_CSR_RES)
+	{
+		dsp.res_end = now + DSP_RES_CYC;
+		dsp.booted = 0;
+		dsp.cmb_valid = 0;
+		dsp.dmb_valid = 0;
+		core->reset();
+	}
+	u32 c = (old & ~DSP_CSR_RW) | (v & DSP_CSR_RW);
+	c &= ~(v & DSP_CSR_W1C);
+	dsp.csr = c;
+	//boot select dropped : the init code is copied from aram
+	if ((old & DSP_CSR_BOOTROM) && !(c & DSP_CSR_BOOTROM))
+		dsp.init_end = now + DSP_INIT_CYC;
+	if (dsp.booted && ((old ^ c) & DSP_CSR_HALT))
+		core->halt((c & DSP_CSR_HALT) != 0);
+	dsp_check_start();
+	if ((v & DSP_CSR_PIINT) && dspif_running())
+		core->cpu_int();
+	dsp_update_irq();
+}
+
+//side = false : no read side effects (narrow write merges)
+static u16 dsp_r16_x(u32 off, bool side)
+{
+	switch (off)
+	{
+	case DSP_CMB_HI:
+		return (u16)(((dsp.cmb_hi) & 0x7FFF) | (dsp.cmb_valid ? 0x8000 : 0));
+	case DSP_CMB_LO:
+		return (u16)dsp.cmb;
+	case DSP_DMB_HI:
+		return (u16)(((dsp.dmb >> 16) & 0x7FFF) | (dsp.dmb_valid ? 0x8000 : 0));
+	case DSP_DMB_LO:
+		if (side && dsp.dmb_valid)
+		{
+			dsp.dmb_valid = 0;
+			core->dsp_mail_read();
+		}
+		return (u16)dsp.dmb;
+	case DSP_CSR:
+		return side ? csr_read() : (u16)(csr_read() & ~(DSP_CSR_W1C | DSP_CSR_RES));
+	case DSP_AR_SIZE:
+		return dsp.ar_size;
+	case DSP_AR_MODE:
+		//bit 0 : aram ready
+		return dsp.ar_mode | 1;
+	case DSP_AR_REFRESH:
+		return dsp.ar_refresh;
+	case DSP_AR_MM_HI:
+		return (u16)(dsp.ar_mm >> 16);
+	case DSP_AR_MM_LO:
+		return (u16)dsp.ar_mm;
+	case DSP_AR_AR_HI:
+		return (u16)(dsp.ar_ar >> 16);
+	case DSP_AR_AR_LO:
+		return (u16)dsp.ar_ar;
+	case DSP_AR_CNT_HI:
+		return (u16)(dsp.ar_cnt >> 16);
+	case DSP_AR_CNT_LO:
+		return (u16)dsp.ar_cnt;
+	case DSP_AID_HI:
+		return (u16)(dsp.aid_start >> 16);
+	case DSP_AID_LO:
+		return (u16)dsp.aid_start;
+	case DSP_AID_CTL:
+		return dsp.aid_ctl;
+	case DSP_AID_LEFT:
+		return dsp.aid_left;
+	//unused halves of 32 bit accesses (0x08 + csr , 0x34 + ai dma control , 0x38 + blocks left)
+	case 0x08:
+	case 0x34:
+	case 0x38:
+		return 0;
+	}
+	if (side)
+		mmio_unknown(MMIO_DSP, off, 2, false, 0);
+	return 0;
+}
+
+static u16 dsp_r16(u32 off)
+{
+	return dsp_r16_x(off, true);
+}
+
+static u16 dsp_peek16(u32 off)
+{
+	return dsp_r16_x(off, false);
+}
+
+static void dsp_w16(u32 off, u16 v)
+{
+	switch (off)
+	{
+	case DSP_CMB_HI:
+		dsp.cmb_hi = v;
+		return;
+	case DSP_CMB_LO:
+		dsp.cmb = (dsp.cmb_hi << 16) | v;
+		dsp.cmb_valid = 1;
+		core->cpu_mail();
+		return;
+	case DSP_DMB_HI:
+	case DSP_DMB_LO:
+		//read only on the cpu side
+		return;
+	case DSP_CSR:
+		csr_write(v);
+		return;
+	case DSP_AR_SIZE:
+		dsp.ar_size = v;
+		return;
+	case DSP_AR_MODE:
+		dsp.ar_mode = v;
+		return;
+	case DSP_AR_REFRESH:
+		dsp.ar_refresh = v;
+		return;
+	case DSP_AR_MM_HI:
+		dsp.ar_mm = (dsp.ar_mm & 0xFFFF) | ((u32)(v & 0x03FF) << 16);
+		return;
+	case DSP_AR_MM_LO:
+		dsp.ar_mm = (dsp.ar_mm & 0xFFFF0000) | (v & 0xFFE0);
+		return;
+	case DSP_AR_AR_HI:
+		dsp.ar_ar = (dsp.ar_ar & 0xFFFF) | ((u32)(v & 0x03FF) << 16);
+		return;
+	case DSP_AR_AR_LO:
+		dsp.ar_ar = (dsp.ar_ar & 0xFFFF0000) | (v & 0xFFE0);
+		return;
+	case DSP_AR_CNT_HI:
+		dsp.ar_cnt = (dsp.ar_cnt & 0xFFFF) | ((u32)(v & 0x83FF) << 16);
+		return;
+	case DSP_AR_CNT_LO:
+		dsp.ar_cnt = (dsp.ar_cnt & 0xFFFF0000) | (v & 0xFFE0);
+		ar_start();
+		return;
+	case DSP_AID_HI:
+		dsp.aid_start = (dsp.aid_start & 0xFFFF) | ((u32)(v & 0x03FF) << 16);
+		return;
+	case DSP_AID_LO:
+		dsp.aid_start = (dsp.aid_start & 0xFFFF0000) | (v & 0xFFE0);
+		return;
+	case DSP_AID_CTL:
+		aid_ctl_write(v);
+		return;
+	case DSP_AID_LEFT:
+	case 0x08:
+	case 0x34:
+	case 0x38:
+		return;
+	}
+	mmio_unknown(MMIO_DSP, off, 2, true, v);
+}
+
+u32 dsp_read(u32 off, u32 sz)
+{
+	return mmio_rd16(off, sz, dsp_r16);
+}
+
+void dsp_write(u32 off, u32 v, u32 sz)
+{
+	mmio_wr16(off, v, sz, dsp_peek16, dsp_w16);
+}
+
+bool dsp_init()
+{
+	aram = (u8*)malloc(ARAM_SIZE);
+	return aram != 0;
+}
+
+//power on : the dsp halted in reset , rom boot selected , aram refresh as the ipl leaves it
+void dsp_reset()
+{
+	memset(aram, 0, ARAM_SIZE);
+	aid_qn = 0;
+	aid_qrate = 0;
+	dsp.csr = DSP_CSR_HALT | DSP_CSR_BOOTROM;
+	dsp.ar_refresh = 156;
+	core->reset();
+}
+
+void dsp_term()
+{
+	dsp_aid_flush();
+	free(aram);
+	aram = 0;
+}

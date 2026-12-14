@@ -35,8 +35,28 @@ void plat_cond_broadcast(plat_cond* c);
 
 //time
 void plat_sleep_ms(u32 ms);
+void plat_sleep_us(u32 us);
 //monotonic
 u64 plat_time_us();
+//wall clock , seconds since 1970-01-01 utc
+s64 plat_time_unix();
+//local time offset from utc in seconds (for an rtc that keeps local time)
+s32 plat_time_utc_ofs();
+
+//files , random access , 64 bit offsets (disc images , sram , memcards , dumps)
+struct plat_file;
+enum plat_file_mode
+{
+	PLAT_FILE_READ,//existing , read only
+	PLAT_FILE_RW,//existing , read/write
+	PLAT_FILE_CREATE//created or truncated , read/write
+};
+plat_file* plat_file_open(const char* path, plat_file_mode mode);
+void plat_file_close(plat_file* f);
+u64 plat_file_size(plat_file* f);
+//bytes transferred , short at eof/error
+u32 plat_file_read(plat_file* f, u64 ofs, void* dst, u32 len);
+u32 plat_file_write(plat_file* f, u64 ofs, const void* src, u32 len);
 
 //host pages
 size_t plat_page_size();

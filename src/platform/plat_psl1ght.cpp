@@ -2,6 +2,7 @@
 #include "plat.h"
 
 //TODO: psl1ght backend , untested target
+//files: sysFsOpen/sysFsLseek/sysFsRead/sysFsWrite (sys/file.h) , needs __thread (pi.cpp , pi_irq_thread_async)
 //threads: sysThreadCreate/sysThreadJoin (sys/thread.h)
 //mutex/cond: sysMutexCreate/Lock/Unlock , sysCondCreate/Wait/Signal (sys/mutex.h , sys/cond.h)
 //time: sysUsleep , sysGetSystemTime

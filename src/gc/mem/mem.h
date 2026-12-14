@@ -8,8 +8,6 @@ bool mem_init();
 void mem_reset();
 void mem_term();
 
-bool LoadDol(const char* filename, u32* entry = 0);
-
 //ea accesses , ram inline , everything else through the slow path
 static INLINE u8 ReadMem8(u32 ea)
 {

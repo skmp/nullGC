@@ -4,7 +4,7 @@
 #include "gc/gekko/spr.h"
 
 //cpu write gather pipe , stores to 0xCC008000 (any size) append here
-//every full 32 bytes go to ram at the pi fifo wptr (pi 0x0C base , 0x10 end , 0x14 wptr)
+//every full 32 bytes go to ram at the pi fifo wptr (gc_ctx()->pi , fifo_base/end/wptr , see pi.h)
 //the buffer is laid out like ram (reversed on le) , so a burst is one memcpy
 //fill/buf are at fixed [mem_base+CTX_OFS(gp_*)] , a jit can inline gp_append
 
@@ -24,11 +24,6 @@ static INLINE bool gp_gather_on()
 {
 	return (HID2 & HID2_WPE) && (WPAR & WPAR_GB_ADDR) == GP_ADDR;
 }
-
-//pi_regs offsets
-#define GP_PI_BASE 0x0C
-#define GP_PI_END 0x10
-#define GP_PI_WPTR 0x14
 
 //flushes all full bursts
 void gp_burst();
