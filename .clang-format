@@ -1,8 +1,6 @@
 # tuned by min-diff search against drk's 2006 sources (e391d92, nullGC/nullGC/*.cpp/*.h,
 # generated decoder tables excluded): 82.8% of original lines survive a reformat unchanged.
-# for new code only, do not mass-reformat existing files.
-# advisory only : it still re-spaces drk's tight `a=b` / `f(a,b)` / `x+y` style (~1 in 5 lines),
-# so don't run new code through it wholesale , match the surrounding code by hand.
+# enforced tree-wide (ctest format_check, CI), pinned to clang-format 23.1.5 (pip clang-format==23.1.5).
 BasedOnStyle: Microsoft
 UseTab: ForIndentation
 IndentWidth: 4
