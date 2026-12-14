@@ -27,6 +27,8 @@ set(T_EXT ext_int ext_ldst)
 
 set(T_CFLAGS -mcpu=750 -mbig-endian -ffreestanding -nostdlib -fno-pic -fno-builtin -fno-stack-protector
 	-Wa,-mregnames -Wa,--noexecstack -I${T_DIR})
+#hw-tests/bins must be byte identical across checkouts
+list(APPEND T_CFLAGS -ffile-prefix-map=${T_DIR}=. -ffile-prefix-map=${T_OUT}=.)
 get_filename_component(T_GCC_NAME ${NGC_PPC_GCC} NAME)
 if(T_GCC_NAME MATCHES "powerpc64")
 	list(APPEND T_CFLAGS -m32)
@@ -63,6 +65,7 @@ foreach(t ${T_SMOKE} ${T_EXT})
 			COMMENT "hw-tests: ${t}_linux.elf" VERBATIM)
 		list(APPEND T_DOLS ${T_OUT}/${t}_linux.elf)
 		add_test(NAME hw_oracle_${t} COMMAND ${NGC_PPC_QEMU} -cpu 750 ${T_OUT}/${t}_linux.elf)
+		set_tests_properties(hw_oracle_${t} PROPERTIES LABELS full)
 	endif()
 endforeach()
 

@@ -1,5 +1,7 @@
 # nullGC
 
+[![ci](https://github.com/skmp/nullGC/actions/workflows/ci.yml/badge.svg)](https://github.com/skmp/nullGC/actions/workflows/ci.yml)
+
 ## Status (2026)
 
 Development has restarted. The goal is a portable GameCube emulator whose primary target is MiSTer, where the ARM side runs the CPU and an FPGA renderer draws.
@@ -96,6 +98,8 @@ build/nullGC file.dol
 - `nullGC_headless` is the same program without SDL. ctest uses it.
 - Cross builds take a toolchain file, e.g. `-DCMAKE_TOOLCHAIN_FILE=cmake/toolchains/armhf-mister.cmake`. They build the core and `nullGC_headless`, and ctest runs them under qemu-user when it is installed.
 - `python3 ovh/ovh.py` regenerates the decoder after `ovh/gekko_ops.txt` changes.
+- Clone with `--recursive`, or run `git submodule update --init`. The submodules hold the prebuilt hw-tests DOLs (`hw-tests/bins`) and the homebrew test DOLs (`hw-tests/homebrew/bins`), so ctest needs no cross gcc.
+- CI (GitHub Actions) checks clang-format, then builds gcc, clang, i686, ppc64be and armhf with `-Werror` and runs ctest on each. ppc64be and armhf run under qemu-user.
 - The 2006 Visual Studio 2005 projects (with SDL 1.2) and the C# `nullGC_ohv` are gone. They are in the history.
 
 ## History
