@@ -6,5 +6,6 @@
 /hw-tests/build*/
 *.elf
 *.dol
+*.gcm
 *.o
 __pycache__/

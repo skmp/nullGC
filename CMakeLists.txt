@@ -102,6 +102,13 @@ enable_testing()
 if(Python3_Interpreter_FOUND)
 	add_test(NAME ovh_check COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/ovh/ovh.py --check)
 	set_tests_properties(ovh_check PROPERTIES LABELS "full;lint")
+	#reference models behind hw-test expectations (frame crcs etc) , hw-tests/tools/*_ref.py --check
+	file(GLOB NGC_REF_PY CONFIGURE_DEPENDS ${CMAKE_SOURCE_DIR}/hw-tests/tools/*_ref.py)
+	foreach(r ${NGC_REF_PY})
+		get_filename_component(n ${r} NAME_WE)
+		add_test(NAME ${n} COMMAND ${Python3_EXECUTABLE} ${r} --check)
+		set_tests_properties(${n} PROPERTIES LABELS "full;lint")
+	endforeach()
 endif()
 
 #clang-format check , only w/ the pinned 23.1.5
@@ -138,14 +145,24 @@ if(NOT NGC_HW_TEST_DOLS)
 	message(STATUS "no hw_ tests: needs a ppc cross gcc or hw-tests/bins (git submodule update --init)")
 endif()
 if(NOT CMAKE_CROSSCOMPILING OR CMAKE_CROSSCOMPILING_EMULATOR)
-	#one hw_<t> per DOL , markers in hw-tests/tests/<t>.S (see hw-tests/CMakeLists.txt):
-	#  //ngc-known-fail: ids  known failing checks (or NGC_KNOWN_<t> here) , the run fails if the set changes
-	#  //ngc-disabled         registered but not run
+	#one hw_<t> per DOL , markers in hw-tests/tests/<t>.S (see hw-tests/CMakeLists.txt) , one per line:
+	#  //ngc-known-fail: ids        known failing checks (or NGC_KNOWN_<t> here) , the run fails if the set changes
+	#  //ngc-disabled               registered but not run
+	#  //ngc-args: <args>           extra nullGC_headless args (several lines add up)
+	#  //ngc-expect-stdout: <re>    the output must match the (cmake) regex , each line one more regex
+	#  //ngc-frame-crc: <field> <crc>  w/ --frame-crc , field <field> must have crc <crc> (several lines ok)
+	#  //ngc-gcm: [args]            boots <t>.gcm (built next to the DOL) w/ --disc instead of the DOL
+	#  //ngc-gcm-with-dol           ngc-gcm , but boot the DOL w/ the disc inserted
+	#the last four run through hw-tests/run_test.cmake , the exit code still has to be the --test pass (0)
 	foreach(dol ${NGC_HW_TEST_DOLS})
 		get_filename_component(t ${dol} NAME_WE)
+		get_filename_component(t_dir ${dol} DIRECTORY)
 		set(t_src ${CMAKE_SOURCE_DIR}/hw-tests/tests/${t}.S)
 		set(t_known ${NGC_KNOWN_${t}})
 		set(t_disabled)
+		set(t_wrap)
+		set(t_gcm)
+		set(t_gcm_dol)
 		if(EXISTS ${t_src})
 			file(STRINGS ${t_src} t_kf REGEX "^[ \t]*//ngc-known-fail:")
 			foreach(l ${t_kf})
@@ -158,8 +175,29 @@ if(NOT CMAKE_CROSSCOMPILING OR CMAKE_CROSSCOMPILING_EMULATOR)
 				endif()
 			endforeach()
 			file(STRINGS ${t_src} t_disabled REGEX "^[ \t]*//ngc-disabled")
+			file(STRINGS ${t_src} t_wrap REGEX "^[ \t]*//ngc-(args|expect-stdout|frame-crc|gcm)")
+			file(STRINGS ${t_src} t_gcm REGEX "^[ \t]*//ngc-gcm(:|$)")
+			file(STRINGS ${t_src} t_gcm_dol REGEX "^[ \t]*//ngc-gcm-with-dol")
 		endif()
-		if(t_known)
+		if(t_gcm_dol)
+			set(t_gcm ON)
+		endif()
+		#disc image missing (no mkgcm.py / not in bins) : registered , disabled
+		if(t_gcm AND NOT EXISTS ${t_dir}/${t}.gcm AND NOT NGC_HW_TESTS)
+			set(t_disabled ON)
+		elseif(t_gcm AND NGC_HW_TESTS AND NOT EXISTS ${CMAKE_SOURCE_DIR}/hw-tests/tools/mkgcm.py)
+			set(t_disabled ON)
+		endif()
+		if(t_wrap)
+			string(REPLACE ";" "|" t_emu "${CMAKE_CROSSCOMPILING_EMULATOR}")
+			set(t_disc)
+			if(t_gcm)
+				set(t_disc ${t_dir}/${t}.gcm)
+			endif()
+			add_test(NAME hw_${t} COMMAND ${CMAKE_COMMAND} -DNGC_EXE=$<TARGET_FILE:nullGC_headless> "-DNGC_EMU=${t_emu}"
+				-DNGC_SRC=${t_src} -DNGC_DOL=${dol} -DNGC_DISC=${t_disc} -DNGC_DISC_DOL=${t_gcm_dol} -DNGC_KNOWN=${t_known}
+				-P ${CMAKE_SOURCE_DIR}/hw-tests/run_test.cmake)
+		elseif(t_known)
 			add_test(NAME hw_${t} COMMAND nullGC_headless --test --known-fail ${t_known} ${dol})
 		else()
 			add_test(NAME hw_${t} COMMAND nullGC_headless --test ${dol})
@@ -171,13 +209,17 @@ if(NOT CMAKE_CROSSCOMPILING OR CMAKE_CROSSCOMPILING_EMULATOR)
 		endif()
 	endforeach()
 
-	#homebrew (hw-tests/homebrew/bins submodule) , runs N cycles , passes if the last guest i/o before the end is the expected one
-	#(a stable spin on hw phase 3 adds) and nothing invalid/unimplemented ran ; a crash or non zero exit fails
-	#240p : libogc init (pi/exi/si/ar) , then spins on the dsp csr (0xCC00500A) waiting for the dsp , reached at ~450k cycles
-	#swiss : loader stub , rfi to real mode , dsp reset , then the lzma unpack (~300M cycles , silent) , checked early in the unpack
+	#homebrew (hw-tests/homebrew/bins submodule) , runs N cycles w/ --trace-mmio , passes if the last hw register access
+	#before the end is the expected one (a stable spin) and nothing invalid/unimplemented ran ; a crash or non zero exit fails
+	#240p : libogc init (pi/exi/dsp/ar/si) , vi init , si poll setup (0x6430 , ~24M cycles) , then the main thread is silent
+	#while the vi retrace handler runs every field (di1 ack) ; checked at 32M after a full retrace following the si setup.
+	#later (~140M , field 17) gx init ends with a draw done (bp 0x45 = 2 via the gather pipe) and it waits for pe finish (phase 4)
+	#swiss : loader stub (gc check : the pi bus error on 0x10000000) , rfi to real mode , dsp reset ,
+	#then the lzma unpack (~300M cycles , silent) , checked early in the unpack. past it (~400M+) swiss runs dsp/si/vi init ,
+	#clears its xfb (black fields from ~field 52) and probes si channels every retrace
 	set(NGC_HB ${CMAKE_SOURCE_DIR}/hw-tests/homebrew/bins)
-	set(NGC_HB_240p 240p/240pSuite-1.10b.dol 600000 "Unkown AI Read from 0xCC00500A \\[2\\]")
-	set(NGC_HB_swiss swiss/swiss_r2174.dol 1000000 "Unkown AI Read from 0xC005008 \\[4\\]")
+	set(NGC_HB_240p 240p/240pSuite-1.10b.dol 32000000 "mmio: w32 0xCC006430 = 0xF60280\n.*\nmmio: w16 0xCC002034 = 0x1001\nmmio: r16 0xCC002038 = 0x0\nmmio: r16 0xCC00203C = 0x0\nmmio: r16 0xCC00203C = 0x0")
+	set(NGC_HB_swiss swiss/swiss_r2174.dol 1000000 "mmio: r32 0x0C005008 = 0x[0-9A-F]+")
 	foreach(t 240p swiss)
 		list(GET NGC_HB_${t} 0 dol)
 		list(GET NGC_HB_${t} 1 cycles)
@@ -185,8 +227,8 @@ if(NOT CMAKE_CROSSCOMPILING OR CMAKE_CROSSCOMPILING_EMULATOR)
 		if(EXISTS ${NGC_HB}/${dol})
 			#PASS_REGULAR_EXPRESSION ignores the exit code , the wrapper prints it
 			add_test(NAME hb_${t} COMMAND sh -c "\"$@\"; r=$?; [ $r = 0 ] || echo \"hb: exit $r\"" sh
-				${CMAKE_CROSSCOMPILING_EMULATOR} $<TARGET_FILE:nullGC_headless> --halt-on-invalid --max-cycles ${cycles} ${NGC_HB}/${dol})
-			set_tests_properties(hb_${t} PROPERTIES LABELS full TIMEOUT 30
+				${CMAKE_CROSSCOMPILING_EMULATOR} $<TARGET_FILE:nullGC_headless> --trace-mmio --halt-on-invalid --max-cycles ${cycles} ${NGC_HB}/${dol})
+			set_tests_properties(hb_${t} PROPERTIES LABELS full TIMEOUT 60
 				PASS_REGULAR_EXPRESSION "\n${stop}\ncpu thread term" FAIL_REGULAR_EXPRESSION "hb: exit;not implemented")
 		endif()
 	endforeach()
