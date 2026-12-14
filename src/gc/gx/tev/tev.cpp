@@ -15,7 +15,7 @@
 //  pixel output : the last stage's results clamped 0..255
 //  ras : color channel 0/1 (clamped to u8) , 5 bump alpha , 6 bump alpha | its top 3 bits , others 0
 //  tex : 0 in a stage w/o texture ; konst selections 8-11 (and 12-15 for alpha) read 0
-//texcoords : texels w/ GX_TC_FRAC (7) fraction bits , s32 , floats floored , saturated to +-2^24
+//texcoords : texels w/ GX_TC_FRAC (7) fraction bits , s32 , saturated to +-2^24 (the raster's , setup/setup.h)
 //indirect :
 //  ind stage k : coords of its texcoord >> scale (bp 0x25/0x26) , sampled from its map
 //  per tev stage (bp 0x10+s) : the ind texel's a , b , g are s , t , u ; format 8/5/4/3 bits keeps the low
@@ -194,17 +194,7 @@ void tev_setup(tev_ctx* t, const gx_snap* st)
 	t->zop = (bp[BP_ZTEX1] >> 2) & 3;
 }
 
-//texels -> s17.7 , floored , saturated
 #define TC_LIM (1 << 24)
-static INLINE s32 tc_fix(f32 v)
-{
-	f32 f = v * (f32)(1 << GX_TC_FRAC);
-	if (!(f >= -(f32)TC_LIM))
-		return f != f ? 0 : -TC_LIM;
-	if (f >= (f32)TC_LIM)
-		return TC_LIM - 1;
-	return (s32)floorf(f);
-}
 
 //texcoord c of the quad as s17.7 , converted when first used
 static INLINE void tc_need(s32 tc[8][4][2], u32* ok, const gx_quad* in, u32 c)
@@ -213,8 +203,8 @@ static INLINE void tc_need(s32 tc[8][4][2], u32* ok, const gx_quad* in, u32 c)
 		return;
 	for (u32 p = 0; p < 4; p++)
 	{
-		tc[c][p][0] = tc_fix(in->tc[c][p][0]);
-		tc[c][p][1] = tc_fix(in->tc[c][p][1]);
+		tc[c][p][0] = in->tc[c][p][0];
+		tc[c][p][1] = in->tc[c][p][1];
 	}
 	*ok |= 1 << c;
 }

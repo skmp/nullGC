@@ -41,6 +41,7 @@ static void sw_term()
 	if (sw_tex)
 		tex_destroy(sw_tex);
 	tex_term();
+	sw_raster_term();
 	free(sw_efb);
 	sw_efb = 0;
 	sw_tex = 0;

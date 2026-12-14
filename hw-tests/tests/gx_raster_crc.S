@@ -7,10 +7,13 @@
 //the self checks : the background's corner colors
 //register layouts from public gx/vi register descriptions (yagcd) , the fog parameters the sdk way for
 //near 1 far 3 fog 1..3 : a 0.75 / 2^2 , b 1.5 = 0.75 * 2^1 (mantissa 0.75 * 2^23 , shift 2) , c 0.5
+//re-pinned in phase 5 (integer per pixel model , gx/setup/setup.h) : 1421 background pixels whose red is
+//exactly n + 0.5 now round up (the f64 barycentrics had them at n + 0.4999..) , and the fog factor is exact
+//integer math instead of a rounded single (1 step off for 124 of the 2^24 z values w/ these parameters)
 //ngc-no-oracle
 //ngc-args: --frame-crc
-//ngc-expect-stdout: vi: field [0-9]+ crc 0xCE5BD27D
-//ngc-expect-stdout: vi: field [0-9]+ crc 0xFA6B5927
+//ngc-expect-stdout: vi: field [0-9]+ crc 0x7B67DB8A
+//ngc-expect-stdout: vi: field [0-9]+ crc 0xF6561E06
 #include "test.h"
 #include "gx.h"
 #include "tests/gx_raster.inc"

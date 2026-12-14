@@ -249,12 +249,12 @@ static void t_persp()
 	//p1 = (l1 / w1) / (l0 / w0 + l1 / w1 + l2 / w2)
 	f64 l1 = 31.5 / 64;
 	f64 p1 = (l1 / 3) / ((1 - l1) + l1 / 3);
-	CHECK(fabs(last_q.tc[0][1][0] - p1 * 256) < 1e-3);
+	CHECK(fabs(last_q.tc[0][1][0] - p1 * 256 * 128) <= 1);
 	CHECK_EQ(last_q.clr[0][1][0], (s32)floor(p1 * 255 + 0.5));
 	//pixel 0 of the quad is outside the scissor but gets its attributes (lod)
 	l1 = 30.5 / 64;
 	f64 m1 = (l1 / 3) / ((1 - l1) + l1 / 3);
-	CHECK(fabs(last_q.tc[0][0][0] - m1 * 256) < 1e-3);
+	CHECK(fabs(last_q.tc[0][0][0] - m1 * 256 * 128) <= 1);
 	//s and q both 2 at b , 1 elsewhere : s/q 1 everywhere
 	b.tex[0][0] = 2;
 	b.tex[0][2] = 2;
@@ -262,8 +262,8 @@ static void t_persp()
 	c.tex[0][0] = 1;
 	persp_st(1);
 	tri(a, b, c);
-	CHECK(fabs(last_q.tc[0][1][0] - 256) < 1e-3);
-	CHECK(fabs(last_q.tc[0][0][0] - 256) < 1e-3);
+	CHECK_EQ(last_q.tc[0][1][0], 256 * 128);
+	CHECK_EQ(last_q.tc[0][0][0], 256 * 128);
 	//z is linear in screen space : 0 .. 0x100000 over 64 pixels
 	persp_st(0);
 	tri(V(0, 0, 0xFFFFFFFF, 0, 1), V(64, 0, 0xFFFFFFFF, 1048576.0f, 3), V(0, 64, 0xFFFFFFFF, 0, 1));

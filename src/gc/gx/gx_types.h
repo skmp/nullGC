@@ -68,7 +68,7 @@ struct gx_snap
 //pixel i of the quad is (x + (i & 1) , y + (i >> 1))
 #define GX_QUAD_PX(i) ((i) & 1)
 #define GX_QUAD_PY(i) ((i) >> 1)
-//texcoords are texel units w/ GX_TC_FRAC fraction bits once tev makes them fixed point (tev/tev.h , tex/tex.h)
+//texcoords are texel units w/ GX_TC_FRAC fraction bits (s17.7 , saturated to +-2^24 , setup/setup.h)
 #define GX_TC_FRAC 7
 struct gx_quad
 {
@@ -76,7 +76,7 @@ struct gx_quad
 	u32 mask;//covered pixels , bit i
 	u32 z[4];//24 bit , interpolated window z (clamped)
 	s32 clr[2][4][4];//[chan][pixel][r g b a] , 0-255 (rasterized lit colors)
-	f32 tc[8][4][2];//[texcoord][pixel][s t] = (s/q , t/q) * the BP_TC_SCALE size , texel units
+	s32 tc[8][4][2];//[texcoord][pixel][s t] = (s/q , t/q) * the BP_TC_SCALE size , texels , GX_TC_FRAC bits
 };
 
 //tev -> pe/efb

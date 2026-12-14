@@ -13,6 +13,8 @@
 #include "gc/gx/gx_cp.h"
 #include "gc/gx/tev/tev.h"
 
+//texels -> the quad's s17.7
+#define TC(v) ((s32)((v) * (1 << GX_TC_FRAC)))
 static int fails;
 #define CHECK GXT_CHECK
 #define CHECK_EQ GXT_EQ
@@ -509,8 +511,8 @@ static void t_konst_swap()
 	order(0, 2, 1, 1, 0);
 	for (u32 p = 0; p < 4; p++)
 	{
-		q.tc[1][p][0] = 5.5f + (f32)p;
-		q.tc[1][p][1] = 9.25f;
+		q.tc[1][p][0] = TC(5.5f + (f32)p);
+		q.tc[1][p][1] = TC(9.25f);
 	}
 	bp(BP_TEV_COLOR, cenv(ZERO, ZERO, ZERO, TEXC));
 	bp(BP_TEV_ALPHA, aenv(XZERO, XZERO, XZERO, XTEX, DPREV, 0, 0, 1, 0, 0, 0));
@@ -628,10 +630,10 @@ static void t_ztex()
 	order(0, 1, 0, 1, 0);
 	for (u32 p = 0; p < 4; p++)
 	{
-		q.tc[0][p][0] = 2.0f + (f32)p;//r = 2 + p
-		q.tc[0][p][1] = 100.0f;//g = 100
-		q.tc[0][p][1] += 0.5f;//a = 64
-		q.tc[0][p][0] += 0.25f;//b = 32
+		q.tc[0][p][0] = TC(2.0f + (f32)p);//r = 2 + p
+		q.tc[0][p][1] = TC(100.0f);//g = 100
+		q.tc[0][p][1] += 64;//a = 64
+		q.tc[0][p][0] += 32;//b = 32
 	}
 	//z8 replace , bias 0x10
 	bp(BP_ZTEX0, 0x10);
@@ -676,12 +678,12 @@ static void t_indirect()
 	bp(BP_IND_SCALE0, 1 | 2 << 4);
 	for (u32 p = 0; p < 4; p++)
 	{
-		q.tc[2][p][0] = 10.0f + (f32)p;
-		q.tc[2][p][1] = -10.0f;
-		q.tc[3][p][0] = 1.0f;
-		q.tc[3][p][1] = 1.0f;
-		q.tc[0][p][0] = 20.5f + (f32)p;
-		q.tc[0][p][1] = 3.0f;
+		q.tc[2][p][0] = TC(10.0f + (f32)p);
+		q.tc[2][p][1] = TC(-10.0f);
+		q.tc[3][p][0] = TC(1.0f);
+		q.tc[3][p][1] = TC(1.0f);
+		q.tc[0][p][0] = TC(20.5f + (f32)p);
+		q.tc[0][p][1] = TC(3.0f);
 		//ind texel : r (unused) , g = u , b = t , a = s
 		ind_texel[p][0] = 0xFF;
 		ind_texel[p][1] = 0x80;
@@ -748,7 +750,7 @@ static void t_indirect()
 	}
 	//wrap 256 of a negative coord : -10 -> 246
 	for (u32 p = 0; p < 4; p++)
-		q.tc[0][p][0] = -10.0f;
+		q.tc[0][p][0] = TC(-10.0f);
 	bp(BP_IND_CMD, icmd(0, 0, 0, 0, 0, 1, 0, 0));
 	run();
 	CHECK_EQ(rec[0][0][0], 246 * 128);
@@ -759,8 +761,8 @@ static void t_indirect()
 	//every wrap size on s and t : 499 = 0x1F3 leaves a different remainder for each
 	for (u32 p = 0; p < 4; p++)
 	{
-		q.tc[0][p][0] = 499.0f;
-		q.tc[0][p][1] = 499.0f;
+		q.tc[0][p][0] = TC(499.0f);
+		q.tc[0][p][1] = TC(499.0f);
 	}
 	for (u32 w = 1; w <= 5; w++)
 	{
@@ -773,8 +775,8 @@ static void t_indirect()
 	//dynamic s matrix (mid 5 , scale of matrix 0 , e 18 -> * 2) : (tc.s , tc.t) * s offset / 256 * 2
 	for (u32 p = 0; p < 4; p++)
 	{
-		q.tc[0][p][0] = 8.0f;
-		q.tc[0][p][1] = -4.0f;
+		q.tc[0][p][0] = TC(8.0f);
+		q.tc[0][p][1] = TC(-4.0f);
 	}
 	bp(BP_IND_CMD, icmd(0, 0, 1, 0, 5, 0, 0, 0));
 	run();
@@ -800,8 +802,8 @@ static void t_indirect()
 	ksel(1, 0, 0);
 	for (u32 p = 0; p < 4; p++)
 	{
-		q.tc[1][p][0] = 50.0f;
-		q.tc[1][p][1] = 60.0f;
+		q.tc[1][p][0] = TC(50.0f);
+		q.tc[1][p][1] = TC(60.0f);
 	}
 	bp(BP_IND_CMD, icmd(0, 0, 3, 0, 1, 0, 0, 0));
 	bp(BP_IND_CMD + 1, icmd(0, 0, 3, 0, 1, 6, 6, 1));
