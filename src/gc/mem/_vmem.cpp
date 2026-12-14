@@ -4,6 +4,7 @@
 //new memory mapping code ..."_vmem" ... Don't ask where i got the name , it somehow poped on my head :p
 //
 #include "_vmem.h"
+#include "gc/pi/pi.h"
 //#define printf(  )
 
 //top registed handler
@@ -22,34 +23,40 @@ _vmem_WriteMem32FP* _vmem_WF32[0x1000];
 //upper 16b of the address
 u16 _vmem_MemInfo[0x10000];
 
-//default mem handlers ;)
+//default mem handlers ;) , the pi latches a bus error for them
 //defualt read handlers
 u32 _vmem_ReadMem8_not_mapped(u32 addresss)
 {
+	pi_bus_error(addresss);
 	printf("Read8 from 0x%X, not mapped [_vmem default handler]\n", addresss);
 	return 0xD3;
 }
 u32 _vmem_ReadMem16_not_mapped(u32 addresss)
 {
+	pi_bus_error(addresss);
 	printf("Read16 from 0x%X, not mapped [_vmem default handler]\n", addresss);
 	return 0xC0D3;
 }
 u32 _vmem_ReadMem32_not_mapped(u32 addresss)
 {
+	pi_bus_error(addresss);
 	printf("Read32 from 0x%X, not mapped [_vmem default handler]\n", addresss);
 	return 0xDEADC0D3;
 }
 //defualt write handers
 void _vmem_WriteMem8_not_mapped(u32 addresss, u32 data)
 {
+	pi_bus_error(addresss);
 	printf("Write8 to 0x%X=0x%X, not mapped [_vmem default handler]\n", addresss, data);
 }
 void _vmem_WriteMem16_not_mapped(u32 addresss, u32 data)
 {
+	pi_bus_error(addresss);
 	printf("Write16 to 0x%X=0x%X, not mapped [_vmem default handler]\n", addresss, data);
 }
 void _vmem_WriteMem32_not_mapped(u32 addresss, u32 data)
 {
+	pi_bus_error(addresss);
 	printf("Write32 to 0x%X=0x%X, not mapped [_vmem default handler]\n", addresss, data);
 }
 //code to register handlers

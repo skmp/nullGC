@@ -1,6 +1,6 @@
 #pragma once
 #include "types.h"
-//init emulation
+//init emulation , reads gc_cfg , false if it can't start (gc_term after)
 bool gc_init();
 //reset emulation
 void gc_reset(u32 reset_vector);
@@ -14,8 +14,10 @@ void gc_pause();
 void gc_unpause();
 //wait emulation thread to end
 void gc_waitend();
-//ask the emulation thread to stop , any thread
+//ask the emulation thread to stop , any thread (seen at the next run slice)
 void gc_stop();
+//emulation thread (devices , events) : stop after the current instruction
+void gc_stop_emu();
 //false once the cpu has stopped
 bool gc_running();
 //reset only the cpu , to start at the dol entry point

@@ -5,6 +5,9 @@
 #  //ngc-known-fail: 3,7   these check ids fail on nullGC for now (the run fails if the set changes)
 #  //ngc-disabled          nullGC run is registered but disabled
 #  //ngc-no-oracle         no qemu-ppc -cpu 750 oracle run (paired singles, gekko only ops)
+#  //ngc-gcm: [args]       also build <t>.gcm , tools/mkgcm.py [--apploader apploader.elf] [args] <t>.dol <t>.gcm
+#                          (apploader.elf from apploader.S + apploader.ld when they exist) , the run boots it
+#nullGC run markers (args , expected stdout , frame crcs) : see the root CMakeLists.txt
 cmake_minimum_required(VERSION 3.16)
 project(ngc_hw_tests NONE)
 
@@ -46,6 +49,24 @@ set(T_COMMON ${T_DIR}/test.h ${T_DIR}/t_lib.S)
 set(T_DOLS)
 set(NGC_HW_TEST_DOLS)
 
+#optional disc image tool + test apploader (the di tests)
+set(T_MKGCM ${T_DIR}/tools/mkgcm.py)
+set(T_APPLOADER)
+if(EXISTS ${T_DIR}/apploader.S)
+	set(T_APPLOADER ${T_OUT}/apploader.elf)
+	set(t_ld -Wl,-Ttext=0x81200000)
+	set(t_ld_dep)
+	if(EXISTS ${T_DIR}/apploader.ld)
+		set(t_ld -T ${T_DIR}/apploader.ld)
+		set(t_ld_dep ${T_DIR}/apploader.ld)
+	endif()
+	add_custom_command(OUTPUT ${T_APPLOADER}
+		COMMAND ${NGC_PPC_GCC} ${T_CFLAGS} -static -no-pie ${t_ld} -Wl,--build-id=none
+			-o ${T_APPLOADER} ${T_DIR}/apploader.S
+		DEPENDS ${T_DIR}/apploader.S ${t_ld_dep} ${T_DIR}/test.h
+		COMMENT "hw-tests: apploader.elf" VERBATIM)
+endif()
+
 foreach(t ${T_TESTS})
 	add_custom_command(OUTPUT ${T_OUT}/${t}.elf
 		COMMAND ${NGC_PPC_GCC} ${T_CFLAGS} -static -no-pie -T ${T_DIR}/gc.ld -Wl,--build-id=none
@@ -59,6 +80,23 @@ foreach(t ${T_TESTS})
 	list(APPEND T_DOLS ${T_OUT}/${t}.dol)
 	list(APPEND NGC_HW_TEST_DOLS ${T_OUT}/${t}.dol)
 	file(STRINGS ${T_DIR}/tests/${t}.S t_no_oracle REGEX "^[ \t]*//ngc-no-oracle")
+
+	#disc image next to the dol
+	file(STRINGS ${T_DIR}/tests/${t}.S t_gcm REGEX "^[ \t]*//ngc-gcm(:|$)")
+	if(t_gcm AND EXISTS ${T_MKGCM})
+		list(GET t_gcm 0 t_gcm)
+		string(REGEX REPLACE "^[ \t]*//ngc-gcm:?[ \t]*" "" t_gcm "${t_gcm}")
+		separate_arguments(t_gcm UNIX_COMMAND "${t_gcm}")
+		set(t_app)
+		if(T_APPLOADER)
+			set(t_app --apploader ${T_APPLOADER})
+		endif()
+		add_custom_command(OUTPUT ${T_OUT}/${t}.gcm
+			COMMAND ${Python3_EXECUTABLE} ${T_MKGCM} ${t_app} ${t_gcm} ${T_OUT}/${t}.dol ${T_OUT}/${t}.gcm
+			DEPENDS ${T_OUT}/${t}.dol ${T_MKGCM} ${T_APPLOADER}
+			COMMENT "hw-tests: ${t}.gcm" VERBATIM)
+		list(APPEND T_DOLS ${T_OUT}/${t}.gcm)
+	endif()
 
 	#same body as a linux ppc32 binary, qemu's 750 model is the oracle for the expected values
 	if(NGC_PPC_QEMU AND T_GCC_NAME MATCHES "linux" AND NOT t_no_oracle)

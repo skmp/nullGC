@@ -1,6 +1,10 @@
 #ifndef __PSL1GHT__
+//64 bit off_t on 32 bit hosts (disc images)
+#define _FILE_OFFSET_BITS 64
 #include "plat.h"
 #include <stdlib.h>
+#include <fcntl.h>
+#include <sys/stat.h>
 #include <errno.h>
 #include <time.h>
 #include <pthread.h>
@@ -133,11 +137,96 @@ void plat_sleep_ms(u32 ms)
 	while (nanosleep(&ts, &ts) != 0 && errno == EINTR)
 		;
 }
+void plat_sleep_us(u32 us)
+{
+	timespec ts;
+	ts.tv_sec = us / 1000000;
+	ts.tv_nsec = (long)(us % 1000000) * 1000;
+	while (nanosleep(&ts, &ts) != 0 && errno == EINTR)
+		;
+}
 u64 plat_time_us()
 {
 	timespec ts;
 	clock_gettime(CLOCK_MONOTONIC, &ts);
 	return (u64)ts.tv_sec * 1000000 + (u64)ts.tv_nsec / 1000;
+}
+s64 plat_time_unix()
+{
+	return (s64)time(0);
+}
+s32 plat_time_utc_ofs()
+{
+	time_t t = time(0);
+	tm lt;
+	if (!localtime_r(&t, &lt))
+		return 0;
+	return (s32)lt.tm_gmtoff;
+}
+
+//files
+struct plat_file
+{
+	int fd;
+};
+
+plat_file* plat_file_open(const char* path, plat_file_mode mode)
+{
+	int fl = mode == PLAT_FILE_READ ? O_RDONLY : mode == PLAT_FILE_RW ? O_RDWR
+	                                                                  : (O_RDWR | O_CREAT | O_TRUNC);
+	int fd = open(path, fl | O_CLOEXEC, 0644);
+	if (fd < 0)
+		return 0;
+	plat_file* f = (plat_file*)malloc(sizeof(plat_file));
+	if (!f)
+	{
+		close(fd);
+		return 0;
+	}
+	f->fd = fd;
+	return f;
+}
+void plat_file_close(plat_file* f)
+{
+	if (!f)
+		return;
+	close(f->fd);
+	free(f);
+}
+u64 plat_file_size(plat_file* f)
+{
+	struct stat st;
+	if (fstat(f->fd, &st) != 0)
+		return 0;
+	return (u64)st.st_size;
+}
+u32 plat_file_read(plat_file* f, u64 ofs, void* dst, u32 len)
+{
+	u32 done = 0;
+	while (done < len)
+	{
+		ssize_t r = pread(f->fd, (u8*)dst + done, len - done, (off_t)(ofs + done));
+		if (r < 0 && errno == EINTR)
+			continue;
+		if (r <= 0)
+			break;
+		done += (u32)r;
+	}
+	return done;
+}
+u32 plat_file_write(plat_file* f, u64 ofs, const void* src, u32 len)
+{
+	u32 done = 0;
+	while (done < len)
+	{
+		ssize_t r = pwrite(f->fd, (const u8*)src + done, len - done, (off_t)(ofs + done));
+		if (r < 0 && errno == EINTR)
+			continue;
+		if (r <= 0)
+			break;
+		done += (u32)r;
+	}
+	return done;
 }
 
 //host pages

@@ -1,4 +1,4 @@
-//phase 1 implementation tests : host layout , stream , mmio arrays , dol loader , xfb read
+//implementation tests : host layout , stream , mmio lanes , dol loader , xfb snapshot
 //the black box spec checks are in gmem_spec_test.cpp
 #include "unit.h"
 #include "gc/gc.h"
@@ -6,9 +6,11 @@
 #include "gc/mem/gpipe.h"
 #include "gc/gc_context.h"
 #include "gc/gekko/regs.h"
-#include "gc/pi/regs.h"
-#include "gc/vi/regs.h"
-#include "gc/vi/fb_mailbox.h"
+#include "gc/gc_config.h"
+#include "gc/pi/pi.h"
+#include "gc/cp/cp.h"
+#include "gc/bootrom/boot.h"
+#include "gc/host/video_out.h"
 
 static int fails;
 #define CHECK(c) do { if (!(c)) { fails++; printf("FAIL %s:%d : %s\n",__FILE__,__LINE__,#c); } } while(0)
@@ -61,19 +63,27 @@ static void t_stream()
 	CHECK(memcmp(back, src, 13) == 0);
 }
 
-static void t_mmio_arrays()
+static void t_mmio_lanes()
 {
-	//reversed register arrays : wide writes read back as be halves/bytes
-	WriteMem32(0xCC002030, 0xAABBCCDD);
-	CHECK(ReadMem16(0xCC002030) == 0xAABB);
-	CHECK(ReadMem16(0xCC002032) == 0xCCDD);
-	CHECK(ReadMem8(0xCC002033) == 0xDD);
-	CHECK(reg_32(vi_regs, 0x30) == 0xAABBCCDD);
-	CHECK(reg_16(vi_regs, 0x32) == 0xCCDD);
-	CHECK(reg_8(vi_regs, 0x30) == 0xAA);
-	VI_DPV = 0x1234;
-	CHECK(ReadMem16(VI_DPV_addr) == 0x1234);
-	CHECK(ReadMem32(0xCC00202C) == (0x12340000u | ReadMem16(0xCC00202E)));
+	//32 bit block (pi fifo base) : 16/8 bit reads are lanes , narrow writes merge
+	WriteMem32(0xCC00300C, 0x01234560);
+	CHECK(ReadMem16(0xCC00300C) == 0x0123);
+	CHECK(ReadMem16(0xCC00300E) == 0x4560);
+	CHECK(ReadMem8(0xCC00300D) == 0x23);
+	WriteMem16(0xCC00300C, 0x0055);
+	CHECK(ReadMem32(0xCC00300C) == 0x00554560);
+	CHECK(gc_ctx()->pi.fifo_base == 0x00554560);
+	//16 bit block (cp fifo base , lo half at the lower offset) : a 32 bit access is the pair
+	WriteMem32(0xCC000020, 0xAAA0BBBB);
+	CHECK(ReadMem16(0xCC000020) == 0xAAA0);
+	CHECK(ReadMem16(0xCC000022) == 0xBBBB);
+	CHECK(gc_ctx()->cp.fifo[CP_F_BASE] == 0xBBBBAAA0);
+	WriteMem8(0xCC000021, 0x11);
+	CHECK(ReadMem32(0xCC000020) == 0xAA11BBBB);
+	//cp idle bits always read set
+	CHECK((ReadMem16(0xCC000000) & (CP_SR_RD_IDLE | CP_SR_CMD_IDLE)) == (CP_SR_RD_IDLE | CP_SR_CMD_IDLE));
+	cp_reset();
+	pi_reset();
 }
 
 static void t_ram_edge()
@@ -106,7 +116,8 @@ static void t_gather64()
 	for (u32 i = 0; i < 8; i++)
 		mem_slow_w32(0x0C008000, 0x30313233 + i * 0x04040404);
 	CHECK(g_r32(0x400020) == 0x30313233);
-	CHECK(ReadMem32(0xCC003014) == 0x00400000);
+	//back to base , wrap bit set
+	CHECK(ReadMem32(0xCC003014) == (0x00400000 | PI_FIFO_WRAP));
 }
 
 #if NGC_FASTMEM_WINDOW && defined(__linux__)
@@ -245,19 +256,34 @@ static void t_dol()
 
 static void t_xfb()
 {
-	//DrawFB walks the xfb words w/ the stream reader
-	fb_mailbox_enable(true);
-	for (u32 i = 0; i < FB_WIDTH * FB_HEIGHT; i += 997)
-		g_w32(0x500000 + i * 4, 0x00010203 * i);
-	DrawFB(0x500000);
-	static u32 fb[FB_WIDTH * FB_HEIGHT];
-	CHECK(fb_mailbox_take(fb));
-	bool ok = true;
-	for (u32 i = 0; i < FB_WIDTH * FB_HEIGHT; i++)
-		if (fb[i] != g_r32(0x500000 + i * 4))
-			ok = false;
-	CHECK(ok);
-	fb_mailbox_enable(false);
+	//vo_post snapshots the field's lines (stride apart) in guest byte order , crc over them
+	const u32 xfb = 0x500000, w = 8, h = 3, stride = 64;
+	u8 exp[w * 2 * h];
+	for (u32 y = 0; y < h; y++)
+		for (u32 x = 0; x < w * 2; x++)
+		{
+			exp[y * w * 2 + x] = (u8)(y * 37 + x * 5 + 1);
+			g_w8(xfb + y * stride + x, exp[y * w * 2 + x]);
+		}
+	vo_enable(true);
+	vo_field f = { xfb, stride, w, h, 0, 0, 59940 };
+	u32 n = vo_field_count();
+	vo_post(&f);
+	CHECK(vo_field_count() == n + 1);
+	const vo_frame* fr = vo_take();
+	CHECK(fr && fr->f.width == w && fr->f.height == h && fr->seq == n + 1);
+	CHECK(fr && memcmp(fr->yuyv, exp, sizeof(exp)) == 0);
+	CHECK(vo_take() == 0);
+	vo_enable(false);
+	//zlib crc32("123456789")
+	CHECK(vo_crc32(0, (const u8*)"123456789", 9) == 0xCBF43926);
+	//bt.601 limited : black , white , a saturated red-ish pair
+	u8 px[12] = { 16, 128, 16, 128, 235, 128, 235, 128, 81, 90, 81, 240 };
+	u32 rgb[6];
+	vo_yuyv_to_xrgb(rgb, px, 6, 1);
+	CHECK(rgb[0] == 0xFF000000 && rgb[1] == 0xFF000000);
+	CHECK(rgb[2] == 0xFFFFFFFF && rgb[3] == 0xFFFFFFFF);
+	CHECK((rgb[4] >> 16 & 0xFF) >= 0xFC && (rgb[4] >> 8 & 0xFF) <= 4 && (rgb[4] & 0xFF) <= 4);
 }
 
 static int gmem_impl_tests()
@@ -267,7 +293,7 @@ static int gmem_impl_tests()
 	t_layout();
 	t_window();
 	t_stream();
-	t_mmio_arrays();
+	t_mmio_lanes();
 	t_ram_edge();
 	t_gather64();
 	t_dol();

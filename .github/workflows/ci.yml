@@ -51,6 +51,8 @@ jobs:
       - run: pip install clang-format==23.1.5
       - run: scripts/format_check.sh
       - run: python3 ovh/ovh.py --check
+      #reference models behind hw-test expectations (ctest lint label)
+      - run: for r in hw-tests/tools/*_ref.py; do python3 "$r" --check || exit 1; done
 
   target:
     name: ${{ matrix.target }}

@@ -1,0 +1,97 @@
+#include "audio_out.h"
+#include "gc/gc_config.h"
+#include "platform/plat.h"
+
+static audio_sink_fn* sink;
+static plat_file* wav;
+static u64 wav_bytes;
+static u32 wav_rate;
+
+static void wr_le32(u8* p, u32 v)
+{
+	p[0] = (u8)v;
+	p[1] = (u8)(v >> 8);
+	p[2] = (u8)(v >> 16);
+	p[3] = (u8)(v >> 24);
+}
+
+//44 byte pcm header , sizes patched at close
+static void wav_header()
+{
+	u8 h[44];
+	u32 len = wav_bytes > 0xFFFFFFD3ull ? 0xFFFFFFD3u : (u32)wav_bytes;
+	memcpy(h, "RIFF", 4);
+	wr_le32(h + 4, 36 + len);
+	memcpy(h + 8, "WAVEfmt ", 8);
+	wr_le32(h + 16, 16);
+	wr_le32(h + 20, 1 | (2 << 16));//pcm , 2 channels
+	wr_le32(h + 24, wav_rate);
+	wr_le32(h + 28, wav_rate * 4);
+	wr_le32(h + 32, 4 | (16 << 16));//block align , bits
+	memcpy(h + 36, "data", 4);
+	wr_le32(h + 40, len);
+	plat_file_write(wav, 0, h, 44);
+}
+
+void audio_sink_push(const s16* lr, u32 frames, u32 rate)
+{
+	if (wav)
+	{
+		if (wav_rate == 0)
+		{
+			wav_rate = rate;
+			wav_header();
+		}
+		else if (rate != wav_rate)
+		{
+			static bool warned;
+			if (!warned)
+				printf("audio: rate %u -> %u , the wav keeps %u\n", wav_rate, rate, wav_rate);
+			warned = true;
+		}
+		u8 buf[1024];
+		u32 n = frames * 2;
+		for (u32 i = 0; i < n;)
+		{
+			u32 k = 0;
+			for (; k < sizeof(buf) && i < n; k += 2, i++)
+			{
+				buf[k] = (u8)lr[i];
+				buf[k + 1] = (u8)((u16)lr[i] >> 8);
+			}
+			wav_bytes += plat_file_write(wav, 44 + wav_bytes, buf, k);
+		}
+	}
+	if (sink)
+		sink(lr, frames, rate);
+}
+
+void audio_sink_set(audio_sink_fn* fn)
+{
+	sink = fn;
+}
+
+bool audio_out_init()
+{
+	if (!gc_cfg.wav_file)
+		return true;
+	wav = plat_file_open(gc_cfg.wav_file, PLAT_FILE_CREATE);
+	if (!wav)
+		printf("audio: can't write %s\n", gc_cfg.wav_file);
+	return wav != 0;
+}
+
+void audio_out_reset()
+{
+}
+
+void audio_out_term()
+{
+	if (!wav)
+		return;
+	if (wav_rate == 0)
+		wav_rate = 32000;
+	wav_header();
+	plat_file_close(wav);
+	wav = 0;
+}

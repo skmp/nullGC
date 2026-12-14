@@ -2,7 +2,10 @@
 //
 #include "types.h"
 #include "gc/gc.h"
+#include "gc/gc_config.h"
+#include "gc/mmio.h"
 #include "gc/mem/mem.h"
+#include "gc/bootrom/boot.h"
 #ifdef NGC_FRONTEND_SDL
 #include "frontend/sdl/sdl_frontend.h"
 #endif
@@ -14,10 +17,24 @@
 
 static void usage()
 {
-	printf("usage: nullGC [--headless] [--max-cycles N] [--test] [--known-fail id,id,..] [--halt-on-invalid] file.dol\n");
-	printf("  --test        stop on 'b .' , print the hw-tests result block , exit 0 pass / 1 fail / 2 no result\n");
-	printf("  --known-fail  with --test , these failing check ids (and only these) still count as a pass\n");
-	printf("  --halt-on-invalid  log + stop on an invalid/unimplemented opcode instead of a program exception (--test does this)\n");
+	printf("usage: nullGC [options] [file.dol]\n");
+	printf("  --headless          no window (nullGC_headless always)\n");
+	printf("  --max-cycles N      stop after N cpu cycles\n");
+	printf("  --test              stop on 'b .' , print the hw-tests result block , exit 0 pass / 1 fail / 2 no result\n");
+	printf("  --known-fail ids    with --test , these failing check ids (and only these) still count as a pass\n");
+	printf("  --halt-on-invalid   log + stop on an invalid/unimplemented opcode instead of a program exception (--test does this)\n");
+	printf("  --trace-mmio        print every hw register access\n");
+	printf("  --frames N          stop after N vi fields\n");
+	printf("  --dump-frame N f    write vi field N (0 based) to f as a ppm\n");
+	printf("  --frame-crc         print a crc32 of every presented vi field\n");
+	printf("  --unthrottled       no realtime pacing in the window\n");
+	printf("  --pads N            standard controllers on ports 1..N (default 1)\n");
+	printf("  --input file        scripted pad input (see gc/host/pad_in.h)\n");
+	printf("  --usbgecko          usb gecko in memory card slot b\n");
+	printf("  --rtc SECONDS       rtc at reset , seconds since 2000-01-01 (default : host time)\n");
+	printf("  --sram file         load/save the sram there\n");
+	printf("  --disc image        gcm disc image , boots it when no dol is given\n");
+	printf("  --wav file          write the audio output there\n");
 }
 
 static bool in_list(u32* list, u32 cnt, u32 v)
@@ -75,6 +92,14 @@ static int test_result(u32* known, u32 known_cnt)
 	return 1;
 }
 
+//strtoul w/ the whole string a number
+static bool num_arg(const char* a, u64* v)
+{
+	char* e;
+	*v = strtoull(a, &e, 0);
+	return *a && *e == 0;
+}
+
 int main(int argc, char* argv[])
 {
 	bool headless = false;
@@ -83,7 +108,8 @@ int main(int argc, char* argv[])
 	u64 max_cycles = 0;
 	u32 known[64];
 	u32 known_cnt = 0;
-	const char* file = 0;
+	gc_config* cfg = &gc_cfg;
+	gc_config_init(cfg);
 
 #ifndef NGC_FRONTEND_SDL
 	headless = true;
@@ -91,15 +117,59 @@ int main(int argc, char* argv[])
 
 	for (int i = 1; i < argc; i++)
 	{
-		if (strcmp(argv[i], "--headless") == 0)
+		const char* a = argv[i];
+		bool more = i + 1 < argc;
+		u64 n = 0;
+		if (strcmp(a, "--headless") == 0)
 			headless = true;
-		else if (strcmp(argv[i], "--test") == 0)
+		else if (strcmp(a, "--test") == 0)
 			test = true;
-		else if (strcmp(argv[i], "--halt-on-invalid") == 0)
+		else if (strcmp(a, "--halt-on-invalid") == 0)
 			halt_invalid = true;
-		else if (strcmp(argv[i], "--max-cycles") == 0 && i + 1 < argc)
-			max_cycles = strtoull(argv[++i], 0, 0);
-		else if (strcmp(argv[i], "--known-fail") == 0 && i + 1 < argc)
+		else if (strcmp(a, "--trace-mmio") == 0)
+			mmio_trace = true;
+		else if (strcmp(a, "--frame-crc") == 0)
+			cfg->frame_crc = true;
+		else if (strcmp(a, "--unthrottled") == 0)
+			cfg->unthrottled = true;
+		else if (strcmp(a, "--usbgecko") == 0)
+			cfg->usbgecko = true;
+		else if (strcmp(a, "--max-cycles") == 0 && more && num_arg(argv[i + 1], &n))
+		{
+			max_cycles = n;
+			i++;
+		}
+		else if (strcmp(a, "--frames") == 0 && more && num_arg(argv[i + 1], &n) && n <= 0xFFFFFFFF)
+		{
+			cfg->frames = (u32)n;
+			i++;
+		}
+		else if (strcmp(a, "--dump-frame") == 0 && i + 2 < argc && num_arg(argv[i + 1], &n) && n <= 0xFFFFFFFF)
+		{
+			cfg->dump_frame = (s64)n;
+			cfg->dump_file = argv[i + 2];
+			i += 2;
+		}
+		else if (strcmp(a, "--pads") == 0 && more && num_arg(argv[i + 1], &n) && n <= 4)
+		{
+			cfg->pads = (u32)n;
+			i++;
+		}
+		else if (strcmp(a, "--rtc") == 0 && more && num_arg(argv[i + 1], &n) && n <= 0xFFFFFFFF)
+		{
+			cfg->rtc_set = true;
+			cfg->rtc = (u32)n;
+			i++;
+		}
+		else if (strcmp(a, "--input") == 0 && more)
+			cfg->input_file = argv[++i];
+		else if (strcmp(a, "--sram") == 0 && more)
+			cfg->sram_file = argv[++i];
+		else if (strcmp(a, "--disc") == 0 && more)
+			cfg->disc_file = argv[++i];
+		else if (strcmp(a, "--wav") == 0 && more)
+			cfg->wav_file = argv[++i];
+		else if (strcmp(a, "--known-fail") == 0 && more)
 		{
 			char* p = argv[++i];
 			while (*p && known_cnt < 64)
@@ -114,8 +184,8 @@ int main(int argc, char* argv[])
 					p++;
 			}
 		}
-		else if (argv[i][0] != '-' && !file)
-			file = argv[i];
+		else if (a[0] != '-' && !cfg->dol_file)
+			cfg->dol_file = a;
 		else
 		{
 			usage();
@@ -123,7 +193,7 @@ int main(int argc, char* argv[])
 		}
 	}
 
-	if (!file)
+	if (!cfg->dol_file && !cfg->disc_file)
 	{
 		usage();
 		return 2;
@@ -135,18 +205,19 @@ int main(int argc, char* argv[])
 
 	gc_set_cpu_core(GC_CPU_INTERPRETER);
 
-	fverify(gc_init());
-
-	gc_reset(0x80003100);
-
-	u32 entry = 0x80003100;
-	if (!LoadDol(file, &entry))
+	if (!gc_init())
 	{
-		printf("can't load %s\n", file);
 		gc_term();
 		return 2;
 	}
-	gc_reset_cpu(entry);
+
+	gc_reset(0x80003100);
+
+	if (!bootrom_boot())
+	{
+		gc_term();
+		return 2;
+	}
 	gc_set_test_mode(test, max_cycles);
 	if (halt_invalid)
 		gc_set_halt_on_invalid(true);
@@ -157,6 +228,7 @@ int main(int argc, char* argv[])
 	(void)headless;
 #endif
 
+	//emulation on its own thread , the window (if any) on this one
 	gc_start();
 
 #ifdef NGC_FRONTEND_SDL
