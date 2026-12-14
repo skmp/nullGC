@@ -136,7 +136,7 @@ void int_cpu_thread_run()
 			cpu_cycles+=CPU_BIAS;
 
 			//get opcode
-			u32 op=IReadMem32(pc);
+			u32 op=g_fetch32(pc);
 
 			//b . , used by the hw-tests to end
 			if (op==0x48000000 && int_stop_on_self_branch)

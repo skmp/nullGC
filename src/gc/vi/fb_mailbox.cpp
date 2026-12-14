@@ -1,4 +1,5 @@
 #include "fb_mailbox.h"
+#include "gc/mem/gmem.h"
 
 static plat_mutex* fb_lock;
 static u32* fb_buf;
@@ -16,14 +17,17 @@ void fb_mailbox_enable(bool en)
 	fb_enabled=en;
 }
 
-void DrawFB(u32* ptr)
+void DrawFB(u32 pa)
 {
 	fb_frames++;
-	if (!fb_enabled)
+	if (!fb_enabled || pa>RAM_SIZE-FB_WIDTH*FB_HEIGHT*4)
 		return;
 
 	plat_mutex_lock(fb_lock);
-	memcpy(fb_buf,ptr,FB_WIDTH*FB_HEIGHT*4);
+	g_stream s;
+	s.init(pa);
+	for (u32 i=0;i<FB_WIDTH*FB_HEIGHT;i++)
+		fb_buf[i]=s.r32();
 	fb_new=true;
 	plat_mutex_unlock(fb_lock);
 }

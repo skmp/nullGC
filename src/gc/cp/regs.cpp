@@ -1,7 +1,5 @@
 #include "regs.h"
 
-u8 cp_regs[0x1000];
-
 
 template<u32 sz>
 u32 CP_Read(u32 addr)

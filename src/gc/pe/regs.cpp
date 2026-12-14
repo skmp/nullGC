@@ -1,7 +1,5 @@
 #include "regs.h"
 
-u8 pe_regs[0x1000];
-
 
 template<u32 sz>
 u32 PE_Read(u32 addr)

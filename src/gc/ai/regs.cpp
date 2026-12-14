@@ -1,7 +1,5 @@
 #include "regs.h"
 
-u8 ai_regs[0x1000];
-
 
 
 template<u32 sz>

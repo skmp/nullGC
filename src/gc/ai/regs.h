@@ -1,7 +1,9 @@
 #pragma once
 #include "types.h"
+#include "gc/gc_context.h"
 
-extern u8 ai_regs[0x1000];
+//in gc_context
+#define ai_regs (gc_ctx()->ai_regs)
 
 template<u32 sz>
 u32 AI_Read(u32 addr);
