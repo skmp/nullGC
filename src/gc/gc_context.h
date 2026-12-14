@@ -131,29 +131,32 @@ struct gc_context
 #else
 #define GC_CTX_OFS 4
 #endif
-static INLINE gc_context* gc_ctx() { return (gc_context*)(mem_base+GC_CTX_OFS); }
+static INLINE gc_context* gc_ctx()
+{
+	return (gc_context*)(mem_base + GC_CTX_OFS);
+}
 
 //offset of a field from mem_base
 #define CTX_OFS(f) ((int)GC_CTX_OFS+(int)offsetof(gc_context,f))
 
-static_assert(sizeof(gc_context)<=GC_CTX_SIZE,"gc_context grew past GC_CTX_SIZE");
-static_assert(sizeof(cr_struct)==4 && sizeof(floatreg)==8,"cr/fpr layout");
+static_assert(sizeof(gc_context) <= GC_CTX_SIZE, "gc_context grew past GC_CTX_SIZE");
+static_assert(sizeof(cr_struct) == 4 && sizeof(floatreg) == 8, "cr/fpr layout");
 #if HOST_BIG_ENDIAN
 //ppc d16 , +-32k
-#define CTX_REACH(f,n,lim) static_assert(CTX_OFS(f)>=-32768 && CTX_OFS(f)+(n)<=32767,#f " out of d16 reach")
-CTX_REACH(fpr,512-8,0);
-CTX_REACH(spr[1023],0,0);
+#define CTX_REACH(f, n, lim) static_assert(CTX_OFS(f)>=-32768 && CTX_OFS(f)+(n)<=32767,#f " out of d16 reach")
+CTX_REACH(fpr, 512 - 8, 0);
+CTX_REACH(spr[1023], 0, 0);
 #else
 //arm vldr (+-1020) for the fprs , ldr imm12 (+-4095) for the int state
-#define CTX_REACH(f,n,lim) static_assert(CTX_OFS(f)>=-(lim) && CTX_OFS(f)+(n)<=(lim),#f " out of arm reach")
-CTX_REACH(fpr,512-8,1020);
+#define CTX_REACH(f, n, lim) static_assert(CTX_OFS(f)>=-(lim) && CTX_OFS(f)+(n)<=(lim),#f " out of arm reach")
+CTX_REACH(fpr, 512 - 8, 1020);
 #endif
-CTX_REACH(gpr,31*4,4095);
-CTX_REACH(cr,28,4095);
-CTX_REACH(xer,0,4095);
-CTX_REACH(pc,0,4095);
-CTX_REACH(msr,0,4095);
-CTX_REACH(spr[8],0,4095);	//lr
-CTX_REACH(spr[9],0,4095);	//ctr
-CTX_REACH(gp_fill,0,4095);
-CTX_REACH(gp_buf,GP_BUF_SIZE-8,4095);
+CTX_REACH(gpr, 31 * 4, 4095);
+CTX_REACH(cr, 28, 4095);
+CTX_REACH(xer, 0, 4095);
+CTX_REACH(pc, 0, 4095);
+CTX_REACH(msr, 0, 4095);
+CTX_REACH(spr[8], 0, 4095);//lr
+CTX_REACH(spr[9], 0, 4095);//ctr
+CTX_REACH(gp_fill, 0, 4095);
+CTX_REACH(gp_buf, GP_BUF_SIZE - 8, 4095);

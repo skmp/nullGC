@@ -34,20 +34,20 @@ struct HID2_struct
 	{
 		struct
 		{
-			u32 rez:16;		//16-31 — Reserved
-			u32 DQOEE:1;	//15 DQOEE DMA queue overflow error enable
-			u32 DCMEE:1;	//14 DCMEE DMA cache miss error enable
-			u32 DNCEE:1;	//13 DNCEE DMA access to normal cache error enable
-			u32 DCHEE:1;	//12 DCHEE dcbz_l cache hit error enable
-			u32 DQOERR:1;	//11 DQOERR DMA queue overflow error (sticky)
-			u32 DCMERR:1;	//10 DCMERR DMA cache miss error (sticky)
-			u32 DNCERR:1;	//9 DNCERR DMA access to normal cache error (sticky)
-			u32 DCHERR:1;	//8 DCHERR dcbz_l cache hit error (sticky)
-			u32 DMAQL:4;	//4-7 DMAQL DMA queue length (read only). The DMAQL value indicates the number of DMA commands outstanding
-			u32 LCE:1;		//3 LCE Locked cache enable
-			u32 PSE:1;		//2 PSE Paired single enable
-			u32 WPE:1;		//1 WPE Write pipe enable
-			u32 LSQE:1;		//0 LSQE Load/Store quantized enable for non-indexed format instructions
+			u32 rez:16;//16-31 — Reserved
+			u32 DQOEE:1;//15 DQOEE DMA queue overflow error enable
+			u32 DCMEE:1;//14 DCMEE DMA cache miss error enable
+			u32 DNCEE:1;//13 DNCEE DMA access to normal cache error enable
+			u32 DCHEE:1;//12 DCHEE dcbz_l cache hit error enable
+			u32 DQOERR:1;//11 DQOERR DMA queue overflow error (sticky)
+			u32 DCMERR:1;//10 DCMERR DMA cache miss error (sticky)
+			u32 DNCERR:1;//9 DNCERR DMA access to normal cache error (sticky)
+			u32 DCHERR:1;//8 DCHERR dcbz_l cache hit error (sticky)
+			u32 DMAQL:4;//4-7 DMAQL DMA queue length (read only). The DMAQL value indicates the number of DMA commands outstanding
+			u32 LCE:1;//3 LCE Locked cache enable
+			u32 PSE:1;//2 PSE Paired single enable
+			u32 WPE:1;//1 WPE Write pipe enable
+			u32 LSQE:1;//0 LSQE Load/Store quantized enable for non-indexed format instructions
 		};
 		u32 full;
 	};

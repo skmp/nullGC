@@ -2,7 +2,7 @@
 
 bool pe_init()
 {
-	memset(pe_regs,0,sizeof(pe_regs));
+	memset(pe_regs, 0, sizeof(pe_regs));
 	return true;
 }
 

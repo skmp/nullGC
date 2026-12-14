@@ -19,52 +19,52 @@ static void usage()
 	printf("  --known-fail  with --test , these failing check ids (and only these) still count as a pass\n");
 }
 
-static bool in_list(u32* list,u32 cnt,u32 v)
+static bool in_list(u32* list, u32 cnt, u32 v)
 {
-	for (u32 i=0;i<cnt;i++)
-		if (list[i]==v)
+	for (u32 i = 0; i < cnt; i++)
+		if (list[i] == v)
 			return true;
 	return false;
 }
 
 //reads the result block the test dol left in ram
-static int test_result(u32* known,u32 known_cnt)
+static int test_result(u32* known, u32 known_cnt)
 {
-	if (ReadMem32(T_RESULT+0x00)!=T_MAGIC)
+	if (ReadMem32(T_RESULT + 0x00) != T_MAGIC)
 	{
-		printf("test: no result block at 0x%08X\n",T_RESULT);
+		printf("test: no result block at 0x%08X\n", T_RESULT);
 		return 2;
 	}
 
-	u32 total=ReadMem32(T_RESULT+0x04);
-	u32 passed=ReadMem32(T_RESULT+0x08);
-	u32 failed=ReadMem32(T_RESULT+0x0C);
-	u32 first=ReadMem32(T_RESULT+0x10);
-	printf("test: total %u passed %u failed %u first failed %u\n",total,passed,failed,first);
+	u32 total = ReadMem32(T_RESULT + 0x04);
+	u32 passed = ReadMem32(T_RESULT + 0x08);
+	u32 failed = ReadMem32(T_RESULT + 0x0C);
+	u32 first = ReadMem32(T_RESULT + 0x10);
+	printf("test: total %u passed %u failed %u first failed %u\n", total, passed, failed, first);
 
-	u32 logged=failed<T_LOG_MAX?failed:T_LOG_MAX;
-	bool unexpected=failed>T_LOG_MAX;
-	u32 known_hit=0;
-	for (u32 i=0;i<logged;i++)
+	u32 logged = failed < T_LOG_MAX ? failed : T_LOG_MAX;
+	bool unexpected = failed > T_LOG_MAX;
+	u32 known_hit = 0;
+	for (u32 i = 0; i < logged; i++)
 	{
-		u32 e=T_RESULT+0x20+i*12;
-		u32 id=ReadMem32(e);
-		bool k=in_list(known,known_cnt,id);
-		printf("  fail id %u: got 0x%08X want 0x%08X%s\n",id,ReadMem32(e+4),ReadMem32(e+8),k?" (known)":"");
+		u32 e = T_RESULT + 0x20 + i * 12;
+		u32 id = ReadMem32(e);
+		bool k = in_list(known, known_cnt, id);
+		printf("  fail id %u: got 0x%08X want 0x%08X%s\n", id, ReadMem32(e + 4), ReadMem32(e + 8), k ? " (known)" : "");
 		if (k)
 			known_hit++;
 		else
-			unexpected=true;
+			unexpected = true;
 	}
 
-	if (failed==0 && known_cnt==0)
+	if (failed == 0 && known_cnt == 0)
 	{
 		printf("test: PASS\n");
 		return 0;
 	}
-	if (!unexpected && known_hit==known_cnt)
+	if (!unexpected && known_hit == known_cnt)
 	{
-		printf("test: PASS (only the %u known failures)\n",known_cnt);
+		printf("test: PASS (only the %u known failures)\n", known_cnt);
 		return 0;
 	}
 	if (!unexpected)
@@ -74,44 +74,44 @@ static int test_result(u32* known,u32 known_cnt)
 	return 1;
 }
 
-int main(int argc,char* argv[])
+int main(int argc, char* argv[])
 {
-	bool headless=false;
-	bool test=false;
-	u64 max_cycles=0;
+	bool headless = false;
+	bool test = false;
+	u64 max_cycles = 0;
 	u32 known[64];
-	u32 known_cnt=0;
-	const char* file=0;
+	u32 known_cnt = 0;
+	const char* file = 0;
 
 #ifndef NGC_FRONTEND_SDL
-	headless=true;
+	headless = true;
 #endif
 
-	for (int i=1;i<argc;i++)
+	for (int i = 1; i < argc; i++)
 	{
-		if (strcmp(argv[i],"--headless")==0)
-			headless=true;
-		else if (strcmp(argv[i],"--test")==0)
-			test=true;
-		else if (strcmp(argv[i],"--max-cycles")==0 && i+1<argc)
-			max_cycles=strtoull(argv[++i],0,0);
-		else if (strcmp(argv[i],"--known-fail")==0 && i+1<argc)
+		if (strcmp(argv[i], "--headless") == 0)
+			headless = true;
+		else if (strcmp(argv[i], "--test") == 0)
+			test = true;
+		else if (strcmp(argv[i], "--max-cycles") == 0 && i + 1 < argc)
+			max_cycles = strtoull(argv[++i], 0, 0);
+		else if (strcmp(argv[i], "--known-fail") == 0 && i + 1 < argc)
 		{
-			char* p=argv[++i];
-			while (*p && known_cnt<64)
+			char* p = argv[++i];
+			while (*p && known_cnt < 64)
 			{
-				char* s=p;
-				u32 id=(u32)strtoul(p,&p,0);
-				if (p==s)
+				char* s = p;
+				u32 id = (u32)strtoul(p, &p, 0);
+				if (p == s)
 					break;
-				if (!in_list(known,known_cnt,id))
-					known[known_cnt++]=id;
-				while (*p==',')
+				if (!in_list(known, known_cnt, id))
+					known[known_cnt++] = id;
+				while (*p == ',')
 					p++;
 			}
 		}
-		else if (argv[i][0]!='-' && !file)
-			file=argv[i];
+		else if (argv[i][0] != '-' && !file)
+			file = argv[i];
 		else
 		{
 			usage();
@@ -126,8 +126,8 @@ int main(int argc,char* argv[])
 	}
 
 	//tests must end , even if they never reach 'b .'
-	if (test && max_cycles==0)
-		max_cycles=1000000000;
+	if (test && max_cycles == 0)
+		max_cycles = 1000000000;
 
 	gc_set_cpu_core(GC_CPU_INTERPRETER);
 
@@ -135,18 +135,18 @@ int main(int argc,char* argv[])
 
 	gc_reset(0x80003100);
 
-	u32 entry=0x80003100;
-	if (!LoadDol(file,&entry))
+	u32 entry = 0x80003100;
+	if (!LoadDol(file, &entry))
 	{
-		printf("can't load %s\n",file);
+		printf("can't load %s\n", file);
 		gc_term();
 		return 2;
 	}
 	gc_reset_cpu(entry);
-	gc_set_test_mode(test,max_cycles);
+	gc_set_test_mode(test, max_cycles);
 
 #ifdef NGC_FRONTEND_SDL
-	bool sdl=!headless && sdl_frontend_init();
+	bool sdl = !headless && sdl_frontend_init();
 #else
 	(void)headless;
 #endif
@@ -162,9 +162,9 @@ int main(int argc,char* argv[])
 
 	ngc_log("gc thead exited");
 
-	int rv=0;
+	int rv = 0;
 	if (test)
-		rv=test_result(known,known_cnt);
+		rv = test_result(known, known_cnt);
 
 #ifdef NGC_FRONTEND_SDL
 	if (sdl)

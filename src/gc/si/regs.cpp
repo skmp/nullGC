@@ -3,13 +3,13 @@
 template<u32 sz>
 u32 SI_Read(u32 addr)
 {
-	printf("Unkown SI Read from 0x%X [%d]\n",addr,sz);
+	printf("Unkown SI Read from 0x%X [%d]\n", addr, sz);
 	return 0;
 }
 template<u32 sz>
-void SI_Write(u32 addr,u32 data)
+void SI_Write(u32 addr, u32 data)
 {
-	printf("Unkown SI Write to 0x%X=0x%X [%d]\n",addr,data,sz);
+	printf("Unkown SI Write to 0x%X=0x%X [%d]\n", addr, data, sz);
 }
 
 

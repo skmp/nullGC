@@ -29,7 +29,7 @@ public:
 	u32 page_end();
 
 	//Checks if this CodeSpan contains an adress.Valid olny if on block is on ram and address is on ram :)
-	bool Contains(u32 address,u32 sz);
+	bool Contains(u32 address, u32 sz);
 	//checks if this CodeSpan contains another Codespan
 	bool Contains(CodeSpan* to);
 	//Checks if this CodeSpan contains an adress , counting in page units.
@@ -56,20 +56,20 @@ struct CompiledBasicBlockInfo;
 
 //Generic block info
 //All Compiled Block structs contain this first
-struct CompiledBlockInfo:CodeSpan
+struct CompiledBlockInfo : CodeSpan
 {
-public :
-	BasicBlockEP* Code;				//compiled code ptr
-	
+public:
+	BasicBlockEP* Code;//compiled code ptr
+
 	//needed for lookups
 	u32 cpu_mode_tag;
-	u32 lookups;	//count of lookups for this block
+	u32 lookups;//count of lookups for this block
 
 	//block type
 	u32 block_type;
 
 	//needed for free()/debug info
-	u32 size;			//compiled code size (bytes)
+	u32 size;//compiled code size (bytes)
 
 	//can be avoided
 	bool Discarded;
@@ -93,7 +93,7 @@ public :
 //Block TYPES:
 //Block Type : BasicBlock
 struct CompiledBasicBlockInfo
-{	
+{
 	//Addresses to blocks
 	u32 F_next_addr;//tfalse or jmp
 	u32 T_next_addr;//ttrue  or rts guess
@@ -117,37 +117,37 @@ struct CompiledBasicBlockInfo
 
 /////////////////////////////////////////////////
 //Block type structs ;)
-#pragma warning( disable : 4003)
-#define BLOCKSTRUCT(name,eBlockInfo) struct name {CompiledBlockInfo cbi;eBlockInfo ebi;};
+#pragma warning(disable:4003)
+#define BLOCKSTRUCT(name, eBlockInfo) struct name {CompiledBlockInfo cbi;eBlockInfo ebi;};
 
 #define ALLBLOCKSTRUCTS(namemod) BLOCKSTRUCT(CompiledBasicBlock##namemod,CompiledBasicBlockInfo)
 
 //NON HS , NON NP
-ALLBLOCKSTRUCTS( );
+ALLBLOCKSTRUCTS();
 
-#pragma warning( default : 4003)
+#pragma warning(default:4003)
 
-class BasicBlock: public CodeRegion
+class BasicBlock : public CodeRegion
 {
-	public :
+public:
 
-	BasicBlock(CodeRegion& cregion):CodeRegion(cregion)
+	BasicBlock(CodeRegion& cregion) : CodeRegion(cregion)
 	{
-		flags.full=0;
-		cBB=0;
-		F_next_addr=0xFFFFFFFF;
-		T_next_addr=0xFFFFFFFF;
+		flags.full = 0;
+		cBB = 0;
+		F_next_addr = 0xFFFFFFFF;
+		T_next_addr = 0xFFFFFFFF;
 	}
 
 	BasicBlock()
 	{
-		start=0;
-		end=0;
-		flags.full=0;
-		cycles=0;
-		cBB=0;
-		F_next_addr=0xFFFFFFFF;
-		T_next_addr=0xFFFFFFFF;
+		start = 0;
+		end = 0;
+		flags.full = 0;
+		cycles = 0;
+		cBB = 0;
+		F_next_addr = 0xFFFFFFFF;
+		T_next_addr = 0xFFFFFFFF;
 	}
 
 	bool IsMemLocked(u32 adr);
@@ -156,36 +156,36 @@ class BasicBlock: public CodeRegion
 	union
 	{
 		u32 full;
-		struct 
+		struct
 		{
-			#define BLOCK_EXITTYPE_DYNAMIC			(0)		//link end
-			#define BLOCK_EXITTYPE_FIXED			(1)		//call F_next_addr
-			#define BLOCK_EXITTYPE_COND_0			(2)		//T==0
-			#define BLOCK_EXITTYPE_COND_1			(3)		//T==1
-			#define BLOCK_EXITTYPE_FIXED_CALL		(4)		//Set rv to known for rts handling
-			#define BLOCK_EXITTYPE_DYNAMIC_CALL		(5)		//Set rv to known for rts handling
-			#define BLOCK_EXITTYPE_RET				(6)		//Ends w/ ret ;)
-			#define BLOCK_EXITTYPE_RES_2			(7)		//Reserved
+#define BLOCK_EXITTYPE_DYNAMIC			(0)		//link end
+#define BLOCK_EXITTYPE_FIXED			(1)		//call F_next_addr
+#define BLOCK_EXITTYPE_COND_0			(2)		//T==0
+#define BLOCK_EXITTYPE_COND_1			(3)		//T==1
+#define BLOCK_EXITTYPE_FIXED_CALL		(4)		//Set rv to known for rts handling
+#define BLOCK_EXITTYPE_DYNAMIC_CALL		(5)		//Set rv to known for rts handling
+#define BLOCK_EXITTYPE_RET				(6)		//Ends w/ ret ;)
+#define BLOCK_EXITTYPE_RES_2			(7)		//Reserved
 			u32 ExitType:3;
 			//flags
 			//#define BLOCK_TYPE_FPU_MASK		(3<<10)
 
-			#define BLOCK_FPUMODE_32_S32	(0)	//32 bit math , 32 bit reads/writes
-			#define BLOCK_FPUMODE_64_S32	(1)	//64 bit math , 32 bit reads/writes 
-			#define BLOCK_FPUMODE_32_S64	(2)	//32 bit math , 64 bit read/writes
-			#define BLOCK_FPUMODE_INVALID	(3)	//this mode is invalid
+#define BLOCK_FPUMODE_32_S32	(0)	//32 bit math , 32 bit reads/writes
+#define BLOCK_FPUMODE_64_S32	(1)	//64 bit math , 32 bit reads/writes
+#define BLOCK_FPUMODE_32_S64	(2)	//32 bit math , 64 bit read/writes
+#define BLOCK_FPUMODE_INVALID	(3)	//this mode is invalid
 
 
-			#define BLOCK_PROTECTIONTYPE_LOCK	(0)	//block checks are done my locking memory (no extra code needed)
-			#define BLOCK_PROTECTIONTYPE_MANUAL	(1)	//block checks if it's valid itself
+#define BLOCK_PROTECTIONTYPE_LOCK	(0)	//block checks are done my locking memory (no extra code needed)
+#define BLOCK_PROTECTIONTYPE_MANUAL	(1)	//block checks if it's valid itself
 			u32 ProtectionType:1;
 
-			//If set , this block wont be profiled and as a result it can't become a superblock 
+			//If set , this block wont be profiled and as a result it can't become a superblock
 			u32 DisableHS:1;
 
 			u32 PerformModeLookup:1;
 		};
-	}flags;	//compiled block flags :)
+	} flags;//compiled block flags :)
 
 
 	il_stream ilst;

@@ -24,10 +24,10 @@
 #define SINLINE inline
 #endif
 
-#define NGC_PRINTF(f,a) __attribute__((format(printf,f,a)))
+#define NGC_PRINTF(f, a) __attribute__((format(printf,f,a)))
 
-void ngc_msg(const char* kind,const char* file,const char* func,int line,const char* fmt,...) NGC_PRINTF(5,6);
-void ngc_log_f(const char* func,const char* fmt,...) NGC_PRINTF(2,3);
+void ngc_msg(const char* kind, const char* file, const char* func, int line, const char* fmt, ...) NGC_PRINTF(5, 6);
+void ngc_log_f(const char* func, const char* fmt, ...) NGC_PRINTF(2, 3);
 
 #define EMUERROR(...) ngc_msg("Error",__FILE__,__func__,__LINE__,__VA_ARGS__)
 #define EMUERROR2 EMUERROR
@@ -57,21 +57,43 @@ void ngc_log_f(const char* func,const char* fmt,...) NGC_PRINTF(2,3);
 
 //mmio register arrays , stored like ram : byte reversed on le hosts , forward on be
 //an N byte be register at off is one native access , index is aligned down to N
-typedef u16 __attribute__((may_alias,aligned(1))) u16_a;
-typedef u32 __attribute__((may_alias,aligned(1))) u32_a;
+typedef u16 __attribute__((may_alias, aligned(1))) u16_a;
+typedef u32 __attribute__((may_alias, aligned(1))) u32_a;
 
 #if HOST_BIG_ENDIAN
-static inline u8* rarr_ptr(u8* arr,u32 size,u32 off,u32 n) { return arr+(off&(size-n)); }
+static inline u8* rarr_ptr(u8* arr, u32 size, u32 off, u32 n)
+{
+	return arr + (off & (size - n));
+}
 #else
-static inline u8* rarr_ptr(u8* arr,u32 size,u32 off,u32 n) { return arr+size-n-(off&(size-n)); }
+static inline u8* rarr_ptr(u8* arr, u32 size, u32 off, u32 n)
+{
+	return arr + size - n - (off & (size - n));
+}
 #endif
 
-static inline u16 ld_u16(const u8* p) { u16 v; memcpy(&v,p,2); return v; }
-static inline u32 ld_u32(const u8* p) { u32 v; memcpy(&v,p,4); return v; }
-static inline void st_u16(u8* p,u16 v) { memcpy(p,&v,2); }
-static inline void st_u32(u8* p,u32 v) { memcpy(p,&v,4); }
+static inline u16 ld_u16(const u8* p)
+{
+	u16 v;
+	memcpy(&v, p, 2);
+	return v;
+}
+static inline u32 ld_u32(const u8* p)
+{
+	u32 v;
+	memcpy(&v, p, 4);
+	return v;
+}
+static inline void st_u16(u8* p, u16 v)
+{
+	memcpy(p, &v, 2);
+}
+static inline void st_u32(u8* p, u32 v)
+{
+	memcpy(p, &v, 4);
+}
 
-#define read_from_arr_ret(arr,index,sz)\
+#define read_from_arr_ret(arr, index, sz)\
 	if (sz==1)\
 	{\
 		return *rarr_ptr(arr,sizeof(arr),index,1);\
@@ -85,7 +107,7 @@ static inline void st_u32(u8* p,u32 v) { memcpy(p,&v,4); }
 		return ld_u32(rarr_ptr(arr,sizeof(arr),index,4));\
 	}
 
-#define write_to_arr(arr,index,sz,data)\
+#define write_to_arr(arr, index, sz, data)\
 	if (sz==1)\
 	{\
 		*rarr_ptr(arr,sizeof(arr),index,1)=(u8)(data);\
@@ -100,6 +122,6 @@ static inline void st_u32(u8* p,u32 v) { memcpy(p,&v,4); }
 	}
 
 //lvalues, so may_alias instead of memcpy
-#define reg_8(arr,indx) (*rarr_ptr(arr,sizeof(arr),indx,1))
-#define reg_16(arr,indx) (*(u16_a*)rarr_ptr(arr,sizeof(arr),indx,2))
-#define reg_32(arr,indx) (*(u32_a*)rarr_ptr(arr,sizeof(arr),indx,4))
+#define reg_8(arr, indx) (*rarr_ptr(arr,sizeof(arr),indx,1))
+#define reg_16(arr, indx) (*(u16_a*)rarr_ptr(arr,sizeof(arr),indx,2))
+#define reg_32(arr, indx) (*(u32_a*)rarr_ptr(arr,sizeof(arr),indx,4))

@@ -10,7 +10,10 @@
 #define GP_ADDR 0x0C008000
 
 //0xCC008xxx or physical 0x0C008xxx
-static INLINE bool gp_hit(u32 ea) { return (ea&0x0FFFF000)==GP_ADDR && ((ea>>28)==0xC || (ea>>28)==0); }
+static INLINE bool gp_hit(u32 ea)
+{
+	return (ea & 0x0FFFF000) == GP_ADDR && ((ea >> 28) == 0xC || (ea >> 28) == 0);
+}
 
 //pi_regs offsets
 #define GP_PI_BASE 0x0C
@@ -23,19 +26,25 @@ void gp_reset();
 
 //host pointer to buffer bytes [f,f+n)
 #if HOST_BIG_ENDIAN
-static INLINE u8* gp_ptr(gc_context* c,u32 f,u32 n) { return c->gp_buf+f; }
+static INLINE u8* gp_ptr(gc_context* c, u32 f, u32 n)
+{
+	return c->gp_buf + f;
+}
 #else
-static INLINE u8* gp_ptr(gc_context* c,u32 f,u32 n) { return c->gp_buf+GP_BUF_SIZE-n-f; }
+static INLINE u8* gp_ptr(gc_context* c, u32 f, u32 n)
+{
+	return c->gp_buf + GP_BUF_SIZE - n - f;
+}
 #endif
 
 template<typename T>
 static INLINE void gp_append(T v)
 {
-	gc_context* c=gc_ctx();
-	u32 f=c->gp_fill;
-	memcpy(gp_ptr(c,f,sizeof(T)),&v,sizeof(T));
-	f+=sizeof(T);
-	c->gp_fill=f;
-	if (f>=GP_BURST)
+	gc_context* c = gc_ctx();
+	u32 f = c->gp_fill;
+	memcpy(gp_ptr(c, f, sizeof(T)), &v, sizeof(T));
+	f += sizeof(T);
+	c->gp_fill = f;
+	if (f >= GP_BURST)
 		gp_burst();
 }

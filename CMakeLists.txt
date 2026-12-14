@@ -82,6 +82,15 @@ if(Python3_Interpreter_FOUND)
 	add_test(NAME ovh_check COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/ovh/ovh.py --check)
 endif()
 
+#clang-format check , only w/ the pinned 23.1.5
+find_program(NGC_CLANG_FORMAT NAMES clang-format)
+if(NGC_CLANG_FORMAT)
+	execute_process(COMMAND ${NGC_CLANG_FORMAT} --version OUTPUT_VARIABLE ngc_cf_ver)
+	if(ngc_cf_ver MATCHES " 23\\.1\\.5")
+		add_test(NAME format_check COMMAND sh ${CMAKE_SOURCE_DIR}/scripts/format_check.sh ${NGC_CLANG_FORMAT})
+	endif()
+endif()
+
 #unit tests , tests/*.cpp -> ngc_unit
 if(NOT CMAKE_CROSSCOMPILING OR CMAKE_CROSSCOMPILING_EMULATOR)
 	add_subdirectory(tests)

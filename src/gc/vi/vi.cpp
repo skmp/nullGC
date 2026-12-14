@@ -2,17 +2,17 @@
 #include "gc/cpu_if.h"
 #include "fb_mailbox.h"
 
-u32 vi_cycles=0;
+u32 vi_cycles = 0;
 void UpdateVI(u32 cycles)
 {
-	vi_cycles+=cycles;
-	if (vi_cycles>(GEKKO_CLOCK/60/512))
+	vi_cycles += cycles;
+	if (vi_cycles > (GEKKO_CLOCK / 60 / 512))
 	{
-		vi_cycles-=(GEKKO_CLOCK/60/512);
+		vi_cycles -= (GEKKO_CLOCK / 60 / 512);
 		VI_DPV++;
-		if (VI_DPV==511)
+		if (VI_DPV == 511)
 		{
-			VI_DPV=0;
+			VI_DPV = 0;
 			DrawFB(0x00500000);
 		}
 	}
@@ -20,7 +20,7 @@ void UpdateVI(u32 cycles)
 
 bool vi_init()
 {
-	memset(vi_regs,0,sizeof(vi_regs));
+	memset(vi_regs, 0, sizeof(vi_regs));
 	return true;
 }
 

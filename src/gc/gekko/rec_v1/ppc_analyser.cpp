@@ -14,11 +14,11 @@ BasicBlock* curr_BasicBlock;
 #define cpu_decode_function(funct) void fastcall funct(u32 opcode,u32 pc)
 
 #define opcode_handlerFP dyna_opcode_handlerFP
-typedef void fastcall opcode_handlerFP(u32 op,u32 pc);
+typedef void fastcall opcode_handlerFP(u32 op, u32 pc);
 extern opcode_handlerFP* opcd(opPtr)[64];
 
 //complex ehh ?
-#define OPCODE_FIELD(bit,sz) ((op>>(31-(bit+sz-1))) & ((1<<sz)-1))
+#define OPCODE_FIELD(bit, sz) ((op>>(31-(bit+sz-1))) & ((1<<sz)-1))
 
 //opcode fields
 #define ofA ( OPCODE_FIELD(11,5) )
@@ -64,209 +64,209 @@ il_stream* ilst;
 //x+y
 struct GPR_ADD_Expression
 {
-	ppc_reg		reg_x;
+	ppc_reg reg_x;
 
-	bool		is_reg_y;
-	ppc_reg		reg_y;
-	u32			imm_y;
+	bool is_reg_y;
+	ppc_reg reg_y;
+	u32 imm_y;
 };
 
 //x-y
 struct GPR_SUB_Expression
 {
-	ppc_reg		reg_x;
+	ppc_reg reg_x;
 
-	bool		is_reg_y;
-	ppc_reg		reg_y;
-	u32			imm_y;
+	bool is_reg_y;
+	ppc_reg reg_y;
+	u32 imm_y;
 };
 
 //x^y
 struct GPR_XOR_Expression
 {
-	ppc_reg		reg_x;
+	ppc_reg reg_x;
 
-	bool		is_reg_y;
-	ppc_reg		reg_y;
-	u32			imm_y;
+	bool is_reg_y;
+	ppc_reg reg_y;
+	u32 imm_y;
 };
 
 //x|y
 struct GPR_OR_Expression
 {
-	ppc_reg		reg_x;
+	ppc_reg reg_x;
 
-	bool		is_reg_y;
-	ppc_reg		reg_y;
-	u32			imm_y;
+	bool is_reg_y;
+	ppc_reg reg_y;
+	u32 imm_y;
 };
 
 il_ft flag_state;
 //register struct :D:D (omg wtf..)
 struct gpr_reg
 {
-	public:
+public:
 	ppc_reg regid;
 
 	//MOVS
 	void operator=(const u32 constv)
-    {
-		ilst->mov(regid,constv,flag_state);
-    }
+	{
+		ilst->mov(regid, constv, flag_state);
+	}
 	void operator=(const gpr_reg& reg)
-    {
-		ilst->mov(regid,reg.regid,flag_state);	
-    }
+	{
+		ilst->mov(regid, reg.regid, flag_state);
+	}
 	//SUB
 	void operator=(const GPR_SUB_Expression& expr)
-    {
+	{
 		//d=d-y -> d-=y
 		//d=x-y -> d=x,d-=y
-		if (expr.reg_x!=regid)
+		if (expr.reg_x != regid)
 		{
-			ilst->mov(regid,expr.reg_x,Default);
+			ilst->mov(regid, expr.reg_x, Default);
 		}
 		if (expr.is_reg_y)
-			ilst->sub(regid,expr.reg_y,flag_state);
+			ilst->sub(regid, expr.reg_y, flag_state);
 		else
-			ilst->sub(regid,expr.imm_y,flag_state);
-    }
+			ilst->sub(regid, expr.imm_y, flag_state);
+	}
 
 	//ADD
 	void operator=(const GPR_ADD_Expression& expr)
-    {
+	{
 		//d=d+y -> d+=y
 		//d=x+y -> d=x,d+=y
-		if (expr.reg_x!=regid)
+		if (expr.reg_x != regid)
 		{
-			ilst->mov(regid,expr.reg_x,Default);
+			ilst->mov(regid, expr.reg_x, Default);
 		}
 		if (expr.is_reg_y)
-			ilst->add(regid,expr.reg_y,flag_state);
+			ilst->add(regid, expr.reg_y, flag_state);
 		else
-			ilst->add(regid,expr.imm_y,flag_state);
-    }
+			ilst->add(regid, expr.imm_y, flag_state);
+	}
 	//OR
 	void operator=(const GPR_OR_Expression& expr)
-    {
+	{
 		//d=d|y -> d|=y
 		//d=x|y -> d=x,d|=y
-		if (expr.reg_x!=regid)
+		if (expr.reg_x != regid)
 		{
-			ilst->mov(regid,expr.reg_x,Default);
+			ilst->mov(regid, expr.reg_x, Default);
 		}
 		if (expr.is_reg_y)
-			ilst->or(regid,expr.reg_y,flag_state);
+			ilst->or (regid, expr.reg_y, flag_state);
 		else
-			ilst->or(regid,expr.imm_y,flag_state);
-    }
+			ilst->or (regid, expr.imm_y, flag_state);
+	}
 	//XOR
 	void operator=(const GPR_XOR_Expression& expr)
-    {
+	{
 		//d=d^y -> d^=y
 		//d=x^y -> d=x,d^=y
-		if (expr.reg_x!=regid)
+		if (expr.reg_x != regid)
 		{
-			ilst->mov(regid,expr.reg_x,Default);
+			ilst->mov(regid, expr.reg_x, Default);
 		}
 		if (expr.is_reg_y)
-			ilst->xor(regid,expr.reg_y,flag_state);
+			ilst->xor (regid, expr.reg_y, flag_state);
 		else
-			ilst->xor(regid,expr.imm_y,flag_state);
-    }
+			ilst->xor (regid, expr.imm_y, flag_state);
+	}
 
 	//operator aliases :)
 	//MOV
 	void operator=(const s32 constv)
-    {
-		(*this)=(u32)constv;
-    }
+	{
+		(*this) = (u32)constv;
+	}
 	//ADD
 	GPR_ADD_Expression operator+(gpr_reg& reg_y)
-    {
+	{
 		GPR_ADD_Expression rv;
-		rv.reg_x=regid;
-		rv.reg_y=reg_y.regid;
-		rv.is_reg_y=true;
-    }
+		rv.reg_x = regid;
+		rv.reg_y = reg_y.regid;
+		rv.is_reg_y = true;
+	}
 	GPR_ADD_Expression operator+(u32 imm_y)
-    {
+	{
 		GPR_ADD_Expression rv;
-		rv.reg_x=regid;
-		rv.imm_y=imm_y;
-		rv.is_reg_y=false;
+		rv.reg_x = regid;
+		rv.imm_y = imm_y;
+		rv.is_reg_y = false;
 
 		return rv;
-    }
+	}
 	GPR_ADD_Expression operator+(s32 imm_y)
-    {
-		return (*this)+(u32)imm_y;
-    }
+	{
+		return (*this) + (u32)imm_y;
+	}
 
 	//OR
-	GPR_OR_Expression operator | (u32 imm_y)
-    {
+	GPR_OR_Expression operator|(u32 imm_y)
+	{
 		GPR_OR_Expression rv;
-		rv.reg_x=regid;
-		rv.imm_y=imm_y;
-		rv.is_reg_y=false;
+		rv.reg_x = regid;
+		rv.imm_y = imm_y;
+		rv.is_reg_y = false;
 
 		return rv;
-    }
-	GPR_OR_Expression operator | (gpr_reg& reg_y)
-    {
+	}
+	GPR_OR_Expression operator|(gpr_reg& reg_y)
+	{
 		GPR_OR_Expression rv;
-		rv.reg_x=regid;
-		rv.reg_y=reg_y.regid;
-		rv.is_reg_y=true;
+		rv.reg_x = regid;
+		rv.reg_y = reg_y.regid;
+		rv.is_reg_y = true;
 
 		return rv;
-    }
+	}
 	//XOR
-	GPR_XOR_Expression operator ^ (u32 imm_y)
-    {
+	GPR_XOR_Expression operator^(u32 imm_y)
+	{
 		GPR_XOR_Expression rv;
-		rv.reg_x=regid;
-		rv.imm_y=imm_y;
-		rv.is_reg_y=false;
+		rv.reg_x = regid;
+		rv.imm_y = imm_y;
+		rv.is_reg_y = false;
 
 		return rv;
-    }
-	GPR_XOR_Expression operator ^ (gpr_reg& reg_y)
-    {
+	}
+	GPR_XOR_Expression operator^(gpr_reg& reg_y)
+	{
 		GPR_XOR_Expression rv;
-		rv.reg_x=regid;
-		rv.reg_y=reg_y.regid;
-		rv.is_reg_y=true;
+		rv.reg_x = regid;
+		rv.reg_y = reg_y.regid;
+		rv.is_reg_y = true;
 
 		return rv;
-    }
+	}
 };
 
 gpr_reg gpr_dt[32];
 
 //base parameter can be const or reg
-//index parameter can be const or reg 
+//index parameter can be const or reg
 
 //readmem(s)
-#define rmem8ub(to,base)
-#define rmem8ubi(to,base,index)
+#define rmem8ub(to, base)
+#define rmem8ubi(to, base, index)
 
-#define rmem16ub(to,base)
-#define rmem16ubi(to,base,index)
+#define rmem16ub(to, base)
+#define rmem16ubi(to, base, index)
 
-#define rmem32ub(to,base)
-#define rmem32ubi(to,base,index)
+#define rmem32ub(to, base)
+#define rmem32ubi(to, base, index)
 
 //write mem(s)
-#define wmem8ub(base,data)
-#define wmem8ubi(base,index,data)
+#define wmem8ub(base, data)
+#define wmem8ubi(base, index, data)
 
-#define wmem16ub(base,data)
-#define wmem16ubi(base,index,data)
+#define wmem16ub(base, data)
+#define wmem16ubi(base, index, data)
 
-#define wmem32ub(base,data)
-#define wmem32ubi(base,index,data)
+#define wmem32ub(base, data)
+#define wmem32ubi(base, index, data)
 
 
 BasicBlock* cBB;
@@ -276,58 +276,57 @@ BasicBlock* cBB;
 
 #define MAX_BLOCK_CYCLES (CPU_TIMESLICE/2)
 
-#define MATCH_OP(op,opid) ((op & cpu_opcode_list[opid].opcode_mask)==cpu_opcode_list[opid].opcode_key)
+#define MATCH_OP(op, opid) ((op & cpu_opcode_list[opid].opcode_mask)==cpu_opcode_list[opid].opcode_key)
 
-void ppc_ScanCode_BB(u32 pc , BasicBlock* block)
+void ppc_ScanCode_BB(u32 pc, BasicBlock* block)
 {
-	u32 cycle_count=0;
-	block->start=pc;
-	while(cycle_count<MAX_BLOCK_CYCLES)
+	u32 cycle_count = 0;
+	block->start = pc;
+	while (cycle_count < MAX_BLOCK_CYCLES)
 	{
-		u32 op=IReadMem32(pc);
+		u32 op = IReadMem32(pc);
 
-		cycle_count+=CPU_BIAS;
+		cycle_count += CPU_BIAS;
 
-		if (MATCH_OP(op,bcctrx_id) || MATCH_OP(op,bclrx_id) || 
-			MATCH_OP(op,bcx_id) || MATCH_OP(op,bx_id) || MATCH_OP(op,mtmsr_id) )
+		if (MATCH_OP(op, bcctrx_id) || MATCH_OP(op, bclrx_id) || MATCH_OP(op, bcx_id) || MATCH_OP(op, bx_id) || MATCH_OP(op, mtmsr_id))
 		{
 			break;
 		}
-		if (MATCH_OP(op,mtspr_id))
+		if (MATCH_OP(op, mtspr_id))
 		{
 			//check if its a write to mode reg , we need to stop block there....
 			u32 reg = ((ofB << 5) | ofA);
 			//HID2 , others ?
-			if (reg==SPR_HID2)
+			if (reg == SPR_HID2)
 				break;
 		}
-		pc+=4;
+		pc += 4;
 	}
-	
-	block->end=pc;
-	block->cycles=cycle_count;
+
+	block->end = pc;
+	block->cycles = cycle_count;
 
 	printf("BasicBlock 0x%X to 0x%X , %d opcodes , %d cycles (from ppc_ScanCode_BB)\n",
-		block->start,block->end,block->OpcodeCount(),block->cycles);
+	       block->start, block->end, block->OpcodeCount(), block->cycles);
 }
 void ppc_AnalyseCode_BB(BasicBlock* block)
 {
-	u32 start=block->start;
+	u32 start = block->start;
 	u32 end = block->end;
 
-	for (u32 pc = start;pc<=end ; pc+=4)
+	for (u32 pc = start; pc <= end; pc += 4)
 	{
-		flag_state=Default;
+		flag_state = Default;
 		u32 opcode = IReadMem32(pc);
-		call_op(opcd(opPtr)[opcode>>26]);
+		call_op(opcd(opPtr)[opcode >> 26]);
 	}
-	
+
 	ngc_log("Analyse finished !");
 }
 
-void anlz_i_nimp(char* text,u32 op,u32 pc)
+void anlz_i_nimp(char* text, u32 op, u32 pc)
 {
-	printf("%s : 0x%X @ 0x%X not implemented\n",text,op,pc);
+	printf("%s : 0x%X @ 0x%X not implemented\n", text, op, pc);
 	ngc_log("press any key to continue");
 	getchar();
 }
@@ -336,11 +335,11 @@ void anlz_i_nimp(char* text,u32 op,u32 pc)
 
 cpu_op(i_nimp)
 {
-	anlz_i_nimp("Unkwon opcode",op,pc);
+	anlz_i_nimp("Unkwon opcode", op, pc);
 	ngc_log("");
 }
 
-#define i_nimp(txt,op) anlz_i_nimp(txt,op,pc)
+#define i_nimp(txt, op) anlz_i_nimp(txt,op,pc)
 
 //twi 0 0 0 0 1 1 TO A SIMM
 cpu_op(twi)
@@ -592,18 +591,18 @@ cpu_op(addic_dot)
 cpu_op(addi)
 {
 	//i_nimp("addi", op);
-	u32 D=ofD;
-	u32 A=ofA;
+	u32 D = ofD;
+	u32 A = ofA;
 
-	s32 simm=ofSIMM16;
+	s32 simm = ofSIMM16;
 
-	if (A==0)
+	if (A == 0)
 	{
-		gpr[D]=simm;
+		gpr[D] = simm;
 	}
 	else
 	{
-		gpr[D]=gpr[A]+simm;
+		gpr[D] = gpr[A] + simm;
 	}
 }
 
@@ -611,17 +610,17 @@ cpu_op(addi)
 cpu_op(addis)
 {
 	//i_nimp("addis", op);
-	u32 D=ofD;
-	u32 A=ofA;
-	s32 simm=(ofSIMM16)<<16;
+	u32 D = ofD;
+	u32 A = ofA;
+	s32 simm = (ofSIMM16) << 16;
 
 
-	if (A==0)
+	if (A == 0)
 	{
-		gpr[D]=simm;
+		gpr[D] = simm;
 	}
 	else
-		gpr[D]=gpr[A]+simm;
+		gpr[D] = gpr[A] + simm;
 }
 
 //bcx 0 1 0 0 0 0 BO BI BD AA LK
@@ -742,48 +741,48 @@ cpu_op(rlwnmx)
 cpu_op(ori)
 {
 	//i_nimp("ori", op);
-	u32 A=ofA;
-	u32 S=ofS;
+	u32 A = ofA;
+	u32 S = ofS;
 
-	u32 uimm=ofUIMM16;
+	u32 uimm = ofUIMM16;
 
-	gpr[A] = gpr[S] | ( uimm );
+	gpr[A] = gpr[S] | (uimm);
 }
 
 //oris 0 1 1 0 0 1 S A UIMM
 cpu_op(oris)
 {
 	//i_nimp("oris", op);
-	u32 A=ofA;
-	u32 S=ofS;
+	u32 A = ofA;
+	u32 S = ofS;
 
-	u32 uimm=ofUIMM16<<16;
+	u32 uimm = ofUIMM16 << 16;
 
-	gpr[A] = gpr[S] | ( uimm );
+	gpr[A] = gpr[S] | (uimm);
 }
 
 //xori 0 1 1 0 1 0 S A UIMM
 cpu_op(xori)
 {
 	//i_nimp("xori", op);
-	u32 A=ofA;
-	u32 S=ofS;
+	u32 A = ofA;
+	u32 S = ofS;
 
-	u32 uimm=ofUIMM16;
+	u32 uimm = ofUIMM16;
 
-	gpr[A] = gpr[S] ^ ( uimm );
+	gpr[A] = gpr[S] ^ (uimm);
 }
 
 //xoris 0 1 1 0 1 1 S A UIMM
 cpu_op(xoris)
 {
 	//i_nimp("xoris", op);
-	u32 A=ofA;
-	u32 S=ofS;
+	u32 A = ofA;
+	u32 S = ofS;
 
-	u32 uimm=ofUIMM16<<16;
+	u32 uimm = ofUIMM16 << 16;
 
-	gpr[A] = gpr[S] ^ ( uimm );
+	gpr[A] = gpr[S] ^ (uimm);
 }
 
 //andi. 0 1 1 1 0 0 S A UIMM
@@ -904,8 +903,8 @@ cpu_op(mulhwx)
 cpu_op(mfmsr)
 {
 	//i_nimp("mfmsr", op);
-	u32 D=ofD;
-	ilst->mov(gpr[D].regid,reg_msr,flag_state);
+	u32 D = ofD;
+	ilst->mov(gpr[D].regid, reg_msr, flag_state);
 }
 
 //dcbf 0 1 1 1 1 1 0 0 0 0 0 A B 0 0 0 1 0 1 0 1 1 0 0
@@ -960,8 +959,8 @@ cpu_op(mtcrf)
 cpu_op(mtmsr)
 {
 	//i_nimp("mtmsr", op);
-	u32 D=ofD;
-	ilst->mov(gpr[D].regid,reg_msr,flag_state);
+	u32 D = ofD;
+	ilst->mov(gpr[D].regid, reg_msr, flag_state);
 	ilst->call(UpdateMSR);
 }
 
@@ -1097,18 +1096,18 @@ cpu_op(mfspr)
 	u32 reg = ((ofB << 5) | ofA);
 
 	//spr[reg]=rs;
-	switch(reg)
+	switch (reg)
 	{
-		case SPR_XER:
-			//rd=get_xer();
-			ngc_log("XER read");
-			break;
+	case SPR_XER:
+		//rd=get_xer();
+		ngc_log("XER read");
+		break;
 
-		default:
-			//rd = spr[reg];
-			printf("%d spr ",reg);
-			ngc_log("read");
-			break;
+	default:
+		//rd = spr[reg];
+		printf("%d spr ", reg);
+		ngc_log("read");
+		break;
 	}
 	i_nimp("mfspr", op);
 }
@@ -1174,20 +1173,20 @@ cpu_op(mtspr)
 
 	//spr[reg]=rs;
 
-	switch(reg)
+	switch (reg)
 	{
-		case SPR_XER:
-			//set_xer(rs);
-			ngc_log("XER write");
-			break;
+	case SPR_XER:
+		//set_xer(rs);
+		ngc_log("XER write");
+		break;
 
-		case SPR_DMAL:
-			ngc_log("SPR_DMAL write");
-			break;
-		default:
-			printf("%d spr ",reg);
-			ngc_log("write");
-			break;
+	case SPR_DMAL:
+		ngc_log("SPR_DMAL write");
+		break;
+	default:
+		printf("%d spr ", reg);
+		ngc_log("write");
+		break;
 	}
 	i_nimp("mtspr", op);
 }
@@ -1394,17 +1393,17 @@ cpu_op(dcbz)
 cpu_op(lwz)
 {
 	//i_nimp("lwz", op);
-	u32 A=ofA;
-	u32 D=ofD;
-	u32 d= (u32)(s32)ofSIMM16;
+	u32 A = ofA;
+	u32 D = ofD;
+	u32 d = (u32)(s32)ofSIMM16;
 
-	if (A==0)
+	if (A == 0)
 	{
-		rmem32ub(gpr[D],d);
+		rmem32ub(gpr[D], d);
 	}
 	else
 	{
-		rmem32ubi(gpr[D],gpr[A],d);
+		rmem32ubi(gpr[D], gpr[A], d);
 	}
 }
 

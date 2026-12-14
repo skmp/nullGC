@@ -20,8 +20,8 @@ private:
 	ThreadEntryFP* Entry;
 	void* param;
 	plat_thread* hThread;
-public :
-	cThread(ThreadEntryFP* function,void* param);
+public:
+	cThread(ThreadEntryFP* function, void* param);
 	~cThread();
 	//Simple thread functions
 	void Start();
@@ -37,21 +37,21 @@ public:
 	u32 size;
 	bool Init(u32 sz);
 	void Term();
-	void LockRegion(u32 offset,u32 size);
-	void UnLockRegion(u32 offset,u32 size);
+	void LockRegion(u32 offset, u32 size);
+	void UnLockRegion(u32 offset, u32 size);
 
 	void Zero()
 	{
-		UnLockRegion(0,size);
-		memset(data,0,size);
+		UnLockRegion(0, size);
+		memset(data, 0, size);
 	}
 
-	INLINE u8& operator [](const u32 i)
+	INLINE u8& operator[](const u32 i)
 	{
 #ifdef MEM_BOUND_CHECK
-		if (i>=size)
+		if (i >= size)
 		{
-			printf("Error: VArray , index out of range (%u>%u)\n",i,size-1);
+			printf("Error: VArray , index out of range (%u>%u)\n", i, size - 1);
 			dbgbreak;
 		}
 #endif
