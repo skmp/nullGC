@@ -2,7 +2,7 @@ name: ci
 
 on:
   push:
-    branches: [main, ci/**]
+    branches: [main]
   pull_request:
   #seeds main's caches by hand
   workflow_dispatch:
