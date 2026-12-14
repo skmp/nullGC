@@ -4,3 +4,4 @@ file(GLOB NGC_UNIT_SRC CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/*.cpp ${CMA
 add_executable(ngc_unit ${NGC_UNIT_SRC})
 target_link_libraries(ngc_unit ngc_core)
 add_test(NAME ngc_unit COMMAND ngc_unit)
+set_tests_properties(ngc_unit PROPERTIES LABELS unit)

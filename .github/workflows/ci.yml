@@ -1,0 +1,111 @@
+name: ci
+
+on:
+  push:
+    branches: [main, 'ci/**']
+  pull_request:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+  pull-requests: read
+
+jobs:
+  #docs-only changes skip the build/test jobs , ci-ok still reports
+  changes:
+    runs-on: ubuntu-24.04
+    outputs:
+      code: ${{ steps.filter.outputs.code }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dorny/paths-filter@v4
+        id: filter
+        with:
+          predicate-quantifier: every
+          filters: |
+            code:
+              - '**'
+              - '!**.md'
+              - '!LICENSE*'
+
+  format:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.12'
+      - uses: actions/cache@v6
+        with:
+          path: ~/.cache/pip
+          key: pip-clang-format-23.1.5
+      - run: pip install clang-format==23.1.5
+      - run: scripts/format_check.sh
+      - run: python3 ovh/ovh.py --check
+
+  target:
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: gcc
+            cmake-args: -DCMAKE_C_COMPILER=gcc -DCMAKE_CXX_COMPILER=g++
+            packages: libsdl2-dev
+          - target: clang
+            cmake-args: -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++
+          - target: i686
+            cmake-args: -DCMAKE_TOOLCHAIN_FILE=cmake/toolchains/i686-linux.cmake
+            packages: gcc-multilib g++-multilib
+          - target: ppc64be
+            cmake-args: -DCMAKE_TOOLCHAIN_FILE=cmake/toolchains/ppc64be-linux.cmake
+            packages: g++-powerpc64-linux-gnu qemu-user-static
+          - target: armhf
+            cmake-args: -DCMAKE_TOOLCHAIN_FILE=cmake/toolchains/armhf-mister.cmake
+            packages: qemu-user-static
+    uses: ./.github/workflows/target.yml
+    with:
+      target: ${{ matrix.target }}
+      cmake-args: ${{ matrix.cmake-args }}
+      packages: ${{ matrix.packages }}
+
+  #rebuilds hw-tests from source , must match the hw-tests/bins submodule byte for byte
+  hwtest-bins-fresh:
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - run: git submodule update --init --depth 1 hw-tests/bins
+      - uses: awalsh128/cache-apt-pkgs-action@v2
+        with:
+          packages: gcc-powerpc64-linux-gnu qemu-user-static
+          version: 1
+      - run: scripts/update_hwtest_bins.sh
+      - name: compare with hw-tests/bins
+        run: |
+          st=$(git -C hw-tests/bins status --porcelain)
+          if [ -n "$st" ]; then
+            echo "$st"
+            echo "::error::hw-tests/bins is stale: run scripts/update_hwtest_bins.sh, commit in hw-tests/bins and bump the submodule"
+            exit 1
+          fi
+      - name: oracle (qemu-ppc -cpu 750)
+        run: |
+          cmake -S hw-tests -B build-hw
+          cmake --build build-hw
+          ctest --test-dir build-hw -j$(nproc) --output-on-failure
+
+  #the one check to require , skipped jobs count as passed
+  ci-ok:
+    if: always()
+    needs: [changes, format, target, hwtest-bins-fresh]
+    runs-on: ubuntu-24.04
+    steps:
+      - run: |
+          echo "${{ join(needs.*.result, ' ') }}"
+          case " ${{ join(needs.*.result, ' ') }} " in *" failure "*|*" cancelled "*) exit 1 ;; esac

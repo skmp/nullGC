@@ -1,0 +1,6 @@
+[submodule "hw-tests/homebrew/bins"]
+	path = hw-tests/homebrew/bins
+	url = https://github.com/skmp/nullgc-homebrew-bins.git
+[submodule "hw-tests/bins"]
+	path = hw-tests/bins
+	url = https://github.com/skmp/nullgc-hwtest-bins.git

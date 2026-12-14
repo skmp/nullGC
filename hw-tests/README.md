@@ -10,6 +10,8 @@ You need a PowerPC cross gcc and python3. `powerpc64-linux-gnu-gcc` (it gets `-m
 
 The root CMake includes this directory with `add_subdirectory`. It exports `NGC_HW_TEST_SMOKE_DOLS` and `NGC_HW_TEST_EXT_DOLS`, and its build target is `hw_tests`.
 
+Without a cross gcc the root CMake runs the `hw_` tests on the prebuilt DOLs in `bins/` instead (`NGC_HW_TESTS_PREBUILT`, on by default when `bins/` is checked out). After changing a test, run `scripts/update_hwtest_bins.sh`, commit in `bins/` and bump the submodule. The build is reproducible, and CI (`hwtest-bins-fresh`) fails when `bins/` is stale.
+
 ## Layout
 
 - `crt0.S` is the entry point. `gc.ld` links it first, at 0x80003100. It clears bss and the result block, sets up a 16KB stack, then jumps to `test_body`.
@@ -19,7 +21,8 @@ The root CMake includes this directory with `add_subdirectory`. It exports `NGC_
 - `tests/smoke_*.S` use only ops the interpreter already has. Checks that hit a known phase 2 CPU bug are marked `bug:`.
 - `tests/ext_*.S` need ops the interpreter doesn't have yet (listed at the top of each file). nullGC stops at the first one.
 - `crt0_linux.S`, `report_linux.c` build the same test bodies as linux ppc32 binaries (see Oracle).
-- `homebrew/` has `fetch.sh`, which downloads redistributable homebrew DOLs into `homebrew/files/`. See `SOURCES.md`.
+- `bins/` is the [nullgc-hwtest-bins](https://github.com/skmp/nullgc-hwtest-bins) submodule, the DOLs prebuilt.
+- `homebrew/bins/` is the [nullgc-homebrew-bins](https://github.com/skmp/nullgc-homebrew-bins) submodule, GPL homebrew DOLs with their sources. See `homebrew/SOURCES.md`.
 
 ## Result block
 

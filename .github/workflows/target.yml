@@ -1,0 +1,121 @@
+#one target: build , then smoke + full tests on the uploaded build tree
+name: target
+
+on:
+  workflow_call:
+    inputs:
+      target:
+        required: true
+        type: string
+      cmake-args:
+        required: true
+        type: string
+      packages:
+        required: false
+        type: string
+        default: ''
+
+env:
+  ARM_TC: gcc-arm-10.2-2020.11-x86_64-arm-none-linux-gnueabihf
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          submodules: true
+      - uses: awalsh128/cache-apt-pkgs-action@v2
+        with:
+          packages: ${{ inputs.packages }}
+          version: 1
+          empty_packages_behavior: ignore
+      - if: inputs.target == 'armhf'
+        uses: actions/cache@v6
+        id: armtc
+        with:
+          path: ~/toolchains/${{ env.ARM_TC }}
+          key: ${{ env.ARM_TC }}
+      - if: inputs.target == 'armhf' && steps.armtc.outputs.cache-hit != 'true'
+        run: |
+          mkdir -p ~/toolchains
+          curl -fsSL https://developer.arm.com/-/media/Files/downloads/gnu-a/10.2-2020.11/binrel/$ARM_TC.tar.xz | tar xJ -C ~/toolchains
+      - uses: hendrikmuhs/ccache-action@v1.2
+        with:
+          key: ${{ inputs.target }}
+          max-size: 200M
+          evict-old-files: job
+      - name: configure
+        run: |
+          cmake -G Ninja -B build -DCMAKE_BUILD_TYPE=RelWithDebInfo -DNGC_WERROR=ON \
+            -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache ${{ inputs.cmake-args }} 2>&1 | tee configure.log
+          if grep -q "CMake Warning" configure.log; then echo "::error::cmake warnings"; exit 1; fi
+      - name: build
+        run: |
+          cmake --build build 2>&1 | tee build.log
+          if grep -qi "warning" build.log; then echo "::error::build warnings"; exit 1; fi
+      - run: ccache -s
+      #tar keeps the exec bits , the test jobs unpack it at the same absolute path
+      - run: tar -cf build-${{ inputs.target }}.tar --exclude='*.o' --exclude='*.a' --exclude='.ninja_*' build
+      - uses: actions/upload-artifact@v7
+        with:
+          name: build-${{ inputs.target }}
+          path: build-${{ inputs.target }}.tar
+          retention-days: 3
+
+  smoke:
+    needs: build
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          submodules: true
+      - uses: awalsh128/cache-apt-pkgs-action@v2
+        with:
+          packages: ${{ inputs.packages }}
+          version: 1
+          empty_packages_behavior: ignore
+      - if: inputs.target == 'armhf'
+        uses: actions/cache@v6
+        id: armtc
+        with:
+          path: ~/toolchains/${{ env.ARM_TC }}
+          key: ${{ env.ARM_TC }}
+      - if: inputs.target == 'armhf' && steps.armtc.outputs.cache-hit != 'true'
+        run: |
+          mkdir -p ~/toolchains
+          curl -fsSL https://developer.arm.com/-/media/Files/downloads/gnu-a/10.2-2020.11/binrel/$ARM_TC.tar.xz | tar xJ -C ~/toolchains
+      - uses: actions/download-artifact@v8
+        with:
+          name: build-${{ inputs.target }}
+      - run: tar -xf build-${{ inputs.target }}.tar
+      - run: ctest --test-dir build -L smoke -j$(nproc) --output-on-failure
+
+  test:
+    needs: build
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          submodules: true
+      - uses: awalsh128/cache-apt-pkgs-action@v2
+        with:
+          packages: ${{ inputs.packages }}
+          version: 1
+          empty_packages_behavior: ignore
+      - if: inputs.target == 'armhf'
+        uses: actions/cache@v6
+        id: armtc
+        with:
+          path: ~/toolchains/${{ env.ARM_TC }}
+          key: ${{ env.ARM_TC }}
+      - if: inputs.target == 'armhf' && steps.armtc.outputs.cache-hit != 'true'
+        run: |
+          mkdir -p ~/toolchains
+          curl -fsSL https://developer.arm.com/-/media/Files/downloads/gnu-a/10.2-2020.11/binrel/$ARM_TC.tar.xz | tar xJ -C ~/toolchains
+      - uses: actions/download-artifact@v8
+        with:
+          name: build-${{ inputs.target }}
+      - run: tar -xf build-${{ inputs.target }}.tar
+      #format_check + ovh_check (lint) run in the format job
+      - run: ctest --test-dir build -LE lint -j$(nproc) --output-on-failure
