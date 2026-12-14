@@ -50,15 +50,32 @@ struct xer_struct
 #define GP_BURST 32
 #define GP_BUF_SIZE 64
 
-//state shared w/ the gx thread (phase 4) , own cache line(s) , placeholders for now
+//state shared w/ the gx consumer (gc/gx/gx_fifo.cpp) , own cache lines
+//atomics : wptr rptr dist status sleeping cpu_waiting park stop stall busy (__atomic , see gx_fifo.cpp)
+//config (base .. cr) : the cpu writes it only w/ the consumer parked (gx_park) , the gx thread reads it plain
 struct gx_shared
 {
-	u32 fifo_base;
-	u32 fifo_end;
-	u32 fifo_wptr;
-	u32 fifo_rptr;
-	u32 irq_pending;
-	u32 rsvd[11];
+	u32 wptr;//cp write pointer , the cpu moves it (bursts when linked , CP_F_WPTR writes)
+	u32 rptr;//cp read pointer , the consumer publishes it (release)
+	u32 dist;//bytes queued , + by the cpu , - by the consumer
+	u32 status;//GXS_* (gx_fifo.cpp)
+	u32 sleeping;//consumer waits for the doorbell
+	u32 cpu_waiting;//cpu waits for room / idle / park
+	u32 park;//cpu asks the consumer to stop at a command boundary
+	u32 stop;//consumer thread exit
+	u32 stall;//dist when the consumer ran out of bytes mid command (0 : not stalled)
+	u32 busy;//consumer is in gx_drain (set/cleared under the mutex)
+	u32 rsvd0[6];
+
+	//config , masked copies of the cp fifo regs
+	u32 base;//ring [base , end+32)
+	u32 end;//last 32 byte slot
+	u32 size;//end+32-base , 0 if the config is unusable
+	u32 bp;//breakpoint address
+	u32 hiwm;
+	u32 lowm;
+	u32 cr;//CP_CR_*
+	u32 rsvd1[9];
 };
 
 struct gc_context

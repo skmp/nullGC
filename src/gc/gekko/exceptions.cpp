@@ -1,6 +1,7 @@
 #include "exceptions.h"
 #include "gc/sched.h"
 #include "gc/pi/pi.h"
+#include "gc/gx/gx.h"
 
 extern std::atomic<bool> b_cpu_run;
 
@@ -33,8 +34,10 @@ void exc_unpend(u32 bits)
 }
 
 //pi interrupt cause & mask
+//the gx is synced first : its raises show up at the same point in both gx modes (deterministic)
 u32 ext_irq_pending()
 {
+	gx_poll();
 	return pi_irq_active();
 }
 

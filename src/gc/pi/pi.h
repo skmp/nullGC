@@ -69,6 +69,9 @@ static INLINE void pi_irq_set(u32 bits, bool on)
 		pi_irq_lower(bits);
 }
 void pi_irq_thread_async();
+//the same for the calling thread while on (inline gx drains : raises are seen at the next run slice
+//boundary like the threaded ones) , returns the old setting
+bool pi_irq_defer(bool on);
 //intsr & intmr (& PI_INT_MASK) , any thread (both read atomically)
 u32 pi_irq_active();
 

@@ -7,6 +7,7 @@
 #include "gc/mem/mem.h"
 #include "gc/cp/cp.h"
 #include "gc/pe/pe.h"
+#include "gc/gx/gx.h"
 #include "gc/vi/vi.h"
 #include "gc/pi/pi.h"
 #include "gc/mi/mi.h"
@@ -41,6 +42,7 @@ static const gc_block gc_blocks[] = {
 	{ mi_init, mi_reset, mi_term },
 	{ cp_init, cp_reset, cp_term },
 	{ pe_init, pe_reset, pe_term },
+	{ gx_init, gx_reset, gx_term },//after cp (its config) and pe
 	{ vi_init, vi_reset, vi_term },
 	{ dsp_init, dsp_reset, dsp_term },
 	{ ai_init, ai_reset, ai_term },
@@ -74,8 +76,10 @@ bool gc_init()
 }
 
 //reset in the same order as they are inited , the blocks get zeroed state
+//the gx consumer thread is stopped first (it touches ram , pi/pe/cp state) and started again at the end
 void gc_reset(u32 reset_vector)
 {
+	gx_stop();
 	sched_reset();
 	mem_reset();
 	cpu->reset(reset_vector);
@@ -100,11 +104,14 @@ void gc_reset(u32 reset_vector)
 
 	//after everything is ready , boot the bootrom (fake one here , just inits regs/mem/spr/mmr)
 	bootrom_fakeboot();
+
+	gx_start();
 }
 
 //terminate in oposite order that they are inited
 void gc_term()
 {
+	gx_stop();
 	while (gc_blocks_up)
 		gc_blocks[--gc_blocks_up].term();
 

@@ -34,6 +34,9 @@ static void usage()
 	printf("  --rtc SECONDS       rtc at reset , seconds since 2000-01-01 (default : host time)\n");
 	printf("  --sram file         load/save the sram there\n");
 	printf("  --ipl-font-off      no ipl rom fonts (the whole rom reads 0)\n");
+	printf("  --gx-inline         run the gx fifo consumer on the cpu thread (deterministic)\n");
+	printf("  --gx-watermarks     cp fifo hi/lo watermark interrupts\n");
+	printf("  --gx-backend name   gx backend : sw (default) , null\n");
 	printf("  --disc image        gcm disc image , boots it when no dol is given\n");
 	printf("  --wav file          write the audio output there\n");
 }
@@ -137,6 +140,12 @@ int main(int argc, char* argv[])
 			cfg->usbgecko = true;
 		else if (strcmp(a, "--ipl-font-off") == 0)
 			cfg->ipl_font_off = true;
+		else if (strcmp(a, "--gx-inline") == 0)
+			cfg->gx_inline = true;
+		else if (strcmp(a, "--gx-watermarks") == 0)
+			cfg->gx_watermarks = true;
+		else if (strcmp(a, "--gx-backend") == 0 && more)
+			cfg->gx_backend = argv[++i];
 		else if (strcmp(a, "--max-cycles") == 0 && more && num_arg(argv[i + 1], &n))
 		{
 			max_cycles = n;

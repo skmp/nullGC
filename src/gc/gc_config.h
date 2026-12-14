@@ -23,6 +23,11 @@ struct gc_config
 	const char* sram_file;//--sram file : sram load/save
 	bool ipl_font_off;//--ipl-font-off : the ipl rom fonts read 0 like the rest of the rom
 
+	//gx
+	bool gx_inline;//--gx-inline : the cp fifo consumer runs on the cpu thread (deterministic) , default threaded
+	bool gx_watermarks;//--gx-watermarks : cp hi/lo watermark sr bits + cp irq (besides the back pressure)
+	const char* gx_backend;//--gx-backend name : sw (default) , null
+
 	//di
 	const char* disc_file;//--disc image : gcm image
 

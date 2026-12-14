@@ -67,11 +67,32 @@ if(EXISTS ${T_DIR}/apploader.S)
 		COMMENT "hw-tests: apploader.elf" VERBATIM)
 endif()
 
+#local #include "x" files of a test (and theirs) , so editing an .inc or an included .S rebuilds it
+function(t_includes src out)
+	set(todo ${src})
+	set(seen)
+	while(todo)
+		list(POP_FRONT todo f)
+		file(STRINGS ${f} incs REGEX "^[ \t]*#include[ \t]+\"")
+		foreach(l ${incs})
+			string(REGEX REPLACE "^[ \t]*#include[ \t]+\"([^\"]+)\".*" "\\1" i "${l}")
+			set(i ${T_DIR}/${i})
+			if(EXISTS ${i} AND NOT i IN_LIST seen)
+				list(APPEND seen ${i})
+				list(APPEND todo ${i})
+			endif()
+		endforeach()
+	endwhile()
+	set(${out} ${seen} PARENT_SCOPE)
+endfunction()
+
 foreach(t ${T_TESTS})
+	t_includes(${T_DIR}/tests/${t}.S t_inc)
+	set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${T_DIR}/tests/${t}.S)
 	add_custom_command(OUTPUT ${T_OUT}/${t}.elf
 		COMMAND ${NGC_PPC_GCC} ${T_CFLAGS} -static -no-pie -T ${T_DIR}/gc.ld -Wl,--build-id=none
 			-o ${T_OUT}/${t}.elf ${T_DIR}/crt0.S ${T_DIR}/t_lib.S ${T_DIR}/tests/${t}.S
-		DEPENDS ${T_DIR}/crt0.S ${T_DIR}/gc.ld ${T_DIR}/tests/${t}.S ${T_COMMON}
+		DEPENDS ${T_DIR}/crt0.S ${T_DIR}/gc.ld ${T_DIR}/tests/${t}.S ${T_COMMON} ${t_inc}
 		COMMENT "hw-tests: ${t}.elf" VERBATIM)
 	add_custom_command(OUTPUT ${T_OUT}/${t}.dol
 		COMMAND ${Python3_EXECUTABLE} ${T_DIR}/tools/elf2dol.py ${T_OUT}/${t}.elf ${T_OUT}/${t}.dol
@@ -103,7 +124,7 @@ foreach(t ${T_TESTS})
 		add_custom_command(OUTPUT ${T_OUT}/${t}_linux.elf
 			COMMAND ${NGC_PPC_GCC} ${T_CFLAGS} -O1 -static -no-pie -Wl,--build-id=none
 				-o ${T_OUT}/${t}_linux.elf ${T_DIR}/crt0_linux.S ${T_DIR}/t_lib.S ${T_DIR}/tests/${t}.S ${T_DIR}/report_linux.c
-			DEPENDS ${T_DIR}/crt0_linux.S ${T_DIR}/report_linux.c ${T_DIR}/tests/${t}.S ${T_COMMON}
+			DEPENDS ${T_DIR}/crt0_linux.S ${T_DIR}/report_linux.c ${T_DIR}/tests/${t}.S ${T_COMMON} ${t_inc}
 			COMMENT "hw-tests: ${t}_linux.elf" VERBATIM)
 		list(APPEND T_DOLS ${T_OUT}/${t}_linux.elf)
 		add_test(NAME hw_oracle_${t} COMMAND ${NGC_PPC_QEMU} -cpu 750 ${T_OUT}/${t}_linux.elf)

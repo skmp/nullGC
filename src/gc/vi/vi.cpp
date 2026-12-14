@@ -4,6 +4,7 @@
 #include "gc/sched.h"
 #include "gc/cpu_if.h"
 #include "gc/pi/pi.h"
+#include "gc/gx/gx.h"
 #include "gc/host/video_out.h"
 
 //timing model : the vi counts samples of a 27 mhz domain clock (13.5 mhz samples , or 27 mhz w/ the 54 mhz
@@ -186,6 +187,8 @@ static void vi_field_desc(vo_field* f, u32 field)
 
 static void vi_field_event(u32 param, u32 late)
 {
+	//efb -> xfb copies already sent land before the scan out (threaded : waits for the consumer)
+	gx_poll();
 	vi.ev_field = 0;
 	vi.field_done = vi.field_at;
 	vo_field f;

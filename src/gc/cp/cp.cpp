@@ -1,23 +1,24 @@
 #include "cp.h"
 #include "gc/gc_context.h"
 #include "gc/mmio.h"
+#include "gc/gx/gx.h"
 
 #define cp (gc_ctx()->cp)
 
-void cp_fifo_written(u32 wptr)
-{
-}
-
-bool cp_idle()
-{
-	return true;
-}
-
 static u16 cp_r16(u32 off)
 {
+	//a read is a sync point (threaded : waits for the consumer)
+	gx_poll();
 	if (off >= CP_FIFO && off < CP_FIFO_END)
 	{
-		u32 v = cp.fifo[(off - CP_FIFO) >> 2];
+		u32 i = (off - CP_FIFO) >> 2;
+		u32 v = cp.fifo[i];
+		if (i == CP_F_WPTR)
+			v = gx_cp_wptr();
+		else if (i == CP_F_RPTR)
+			v = gx_cp_rptr();
+		else if (i == CP_F_DIST)
+			v = gx_cp_dist();
 		return (u16)((off & 2) ? (v >> 16) : v);
 	}
 	if (off >= CP_BBOX && off < CP_BBOX + 8)
@@ -25,7 +26,7 @@ static u16 cp_r16(u32 off)
 	switch (off)
 	{
 	case CP_SR:
-		return cp.sr | (cp_idle() ? CP_SR_RD_IDLE | CP_SR_CMD_IDLE : 0);
+		return gx_cp_sr();
 	case CP_CR:
 		return cp.cr;
 	case CP_CLEAR:
@@ -41,13 +42,27 @@ static u16 cp_r16(u32 off)
 
 static void cp_w16(u32 off, u16 v)
 {
+	//the live pointers / status after everything already sent , like inline
+	gx_poll();
 	if (off >= CP_FIFO && off < CP_FIFO_END)
 	{
-		u32* r = &cp.fifo[(off - CP_FIFO) >> 2];
+		u32 i = (off - CP_FIFO) >> 2;
+		//the live pointers as the base of the merge
+		u32 cur = cp.fifo[i];
+		if (i == CP_F_WPTR)
+			cur = gx_cp_wptr();
+		else if (i == CP_F_RPTR)
+			cur = gx_cp_rptr();
+		else if (i == CP_F_DIST)
+			cur = gx_cp_dist();
 		if (off & 2)
-			*r = (*r & 0xFFFF) | ((u32)v << 16);
+			cur = (cur & 0xFFFF) | ((u32)v << 16);
 		else
-			*r = (*r & 0xFFFF0000) | v;
+			cur = (cur & 0xFFFF0000) | v;
+		gx_park();
+		cp.fifo[i] = cur;
+		gx_cfg_changed((i == CP_F_WPTR || i == CP_F_RPTR || i == CP_F_DIST) ? i : ~0u);
+		gx_unpark();
 		return;
 	}
 	if (off >= CP_BBOX && off < CP_BBOX + 8)
@@ -60,10 +75,13 @@ static void cp_w16(u32 off, u16 v)
 	case CP_SR:
 		return;
 	case CP_CR:
+		gx_park();
 		cp.cr = v;
+		gx_cfg_changed(~0u);
+		gx_unpark();
 		return;
 	case CP_CLEAR:
-		cp.sr &= ~(v & (CP_SR_OVF | CP_SR_UNF));
+		gx_cp_clear(v);
 		return;
 	case CP_PERF_SEL:
 		cp.perf_sel = v;

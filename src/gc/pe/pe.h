@@ -3,8 +3,8 @@
 #include "pe_state.h"
 
 //pe : pixel engine regs , 0xCC001000 , 16 bit regs
-//phase 3 : config regs read back , token/finish interrupts work through the hooks below
-//(no efb access , perf counters read 0)
+//config regs read back (the gx backend reads them for efb peek/poke) , token/finish interrupts come from the
+//gx command stream through the hooks below , perf counters read 0
 
 #define PE_CFG 0x00
 #define PE_ISR 0x0A
@@ -18,9 +18,10 @@
 #define PE_ISR_TOKEN 4//status , write 1 to ack
 #define PE_ISR_FINISH 8//status , write 1 to ack
 
-//bp token (0x48) / draw done (0x45) reached , phase 4 calls these from the gx thread
-//(pi_irq_thread_async there) , atomic on the pe state
+//bp token (0x48 : token + irq , 0x47 : token only) / draw done (0x45) reached , the gx consumer calls these
+//(its thread : pi_irq_thread_async there) , atomic on the pe state
 void pe_raise_token(u16 token);
+void pe_set_token(u16 token);
 void pe_raise_finish();
 
 u32 pe_read(u32 off, u32 sz);

@@ -2,6 +2,7 @@
 #include "gc/gc_context.h"
 #include "gc/mmio.h"
 #include "gc/pi/pi.h"
+#include "gc/gx/gx.h"
 
 #define pe (gc_ctx()->pe)
 
@@ -23,9 +24,15 @@ static void pe_irq_update()
 
 void pe_raise_token(u16 token)
 {
-	__atomic_store_n(&pe.token, token, __ATOMIC_RELEASE);
+	//status first : a cpu that sees the new token sees the bit too
 	__atomic_fetch_or(&pe.isr, (u16)PE_ISR_TOKEN, __ATOMIC_ACQ_REL);
+	__atomic_store_n(&pe.token, token, __ATOMIC_RELEASE);
 	pe_irq_update();
+}
+
+void pe_set_token(u16 token)
+{
+	__atomic_store_n(&pe.token, token, __ATOMIC_RELEASE);
 }
 
 void pe_raise_finish()
@@ -36,6 +43,8 @@ void pe_raise_finish()
 
 static u16 pe_r16(u32 off)
 {
+	//a read is a sync point (threaded : waits for the consumer)
+	gx_poll();
 	if (off < PE_ISR)
 		return pe.cfg[off >> 1];
 	if (off >= PE_PERF && off < PE_PERF_END)
@@ -53,6 +62,8 @@ static u16 pe_r16(u32 off)
 
 static void pe_w16(u32 off, u16 v)
 {
+	//acks after the raises of everything already sent
+	gx_poll();
 	if (off < PE_ISR)
 	{
 		pe.cfg[off >> 1] = v;

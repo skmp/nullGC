@@ -1,0 +1,130 @@
+//software renderer backend : state tracking , draws (sw_raster.cpp -> sw_pe.cpp) , bp ops (efb copies
+//sw_copy.cpp , tmem ops -> tex) , efb peek/poke
+//
+//peek/poke (cpu thread , after gx_sync) : color as a r g b 8 bit words , converted from/to the BP_PE_CTRL
+//format (6/5 bit channels widened by bit replication , narrowed by truncation) ; the alpha a peek returns
+//comes from PE_CFG alpha read (pe 0x08 bits 0-1) : 0 reads 0x00 , 1 reads 0xFF , 2/3 the pixel's alpha
+//(255 in formats w/o one) . z : the 24 bit z word . pokes write the pixel as is (no z test , blend or masks)
+#include "sw_int.h"
+#include "gc/gx/gx_cp.h"
+#include "gc/gc_context.h"
+
+u32* sw_efb;
+tex_ctx* sw_tex;
+tev_ctx* sw_tev;
+static u32 sw_seq;
+static bool sw_seq_ok;
+
+#define SW_EFB_WORDS (SW_EFB_PIX * 2)
+
+static bool sw_init()
+{
+	sw_efb = (u32*)calloc(SW_EFB_WORDS, 4);
+	if (!sw_efb || !tex_init())
+		return false;
+	sw_tex = tex_create();
+	sw_tev = tev_create();
+	return sw_tex && sw_tev;
+}
+
+static void sw_reset()
+{
+	memset(sw_efb, 0, SW_EFB_WORDS * 4);
+	tex_reset();
+	sw_seq_ok = false;
+}
+
+static void sw_term()
+{
+	if (sw_tev)
+		tev_destroy(sw_tev);
+	if (sw_tex)
+		tex_destroy(sw_tex);
+	tex_term();
+	free(sw_efb);
+	sw_efb = 0;
+	sw_tex = 0;
+	sw_tev = 0;
+}
+
+static void sw_state(const gx_snap* st)
+{
+	if (sw_seq_ok && st->seq == sw_seq)
+		return;
+	tex_setup(sw_tex, st);
+	tev_setup(sw_tev, st);
+	sw_raster_setup(st);
+	sw_pe_setup(st);
+	sw_seq = st->seq;
+	sw_seq_ok = true;
+}
+
+static void sw_draw(const gx_snap* st, const gx_tri* t, u32 n)
+{
+	sw_state(st);
+	sw_raster(t, n);
+}
+
+static void sw_op(const gx_snap* st, u32 reg)
+{
+	switch (reg)
+	{
+	case BP_COPY:
+		sw_copy(st);
+		break;
+	case BP_PRELOAD:
+		tex_preload(st);
+		break;
+	case BP_TLUT_LOAD:
+		tex_tlut_load(st);
+		break;
+	case BP_TEX_INVAL:
+		tex_invalidate(st);
+		break;
+	}
+}
+
+static void sw_sync()
+{
+}
+
+static u32 sw_peek(u32 x, u32 y, bool z)
+{
+	if (x >= SW_EFB_W || y >= SW_EFB_H)
+		return 0;
+	u32 i = y * SW_EFB_W + x;
+	if (z)
+		return SW_EFB_Z[i];
+	u8 c[4];
+	sw_efb_dec(sw_fmt(&gx_bp), sw_efb[i], c);
+	u32 ar = gc_ctx()->pe.cfg[4] & 3;
+	u32 a = ar == 0 ? 0 : ar == 1 ? 255
+	                              : c[3];
+	return a << 24 | (u32)c[0] << 16 | (u32)c[1] << 8 | c[2];
+}
+
+static void sw_poke(u32 x, u32 y, bool z, u32 v)
+{
+	if (x >= SW_EFB_W || y >= SW_EFB_H)
+		return;
+	u32 i = y * SW_EFB_W + x;
+	if (z)
+	{
+		SW_EFB_Z[i] = v & 0xFFFFFF;
+		return;
+	}
+	u8 c[4] = { (u8)(v >> 16), (u8)(v >> 8), (u8)v, (u8)(v >> 24) };
+	sw_efb[i] = sw_efb_enc(sw_fmt(&gx_bp), c);
+}
+
+gx_backend gx_be_sw = {
+	"sw",
+	sw_init,
+	sw_reset,
+	sw_term,
+	sw_draw,
+	sw_op,
+	sw_sync,
+	sw_peek,
+	sw_poke,
+};

@@ -1,0 +1,465 @@
+//command processor : opcode decode , cp/xf/bp register storage , indexed xf loads , display lists ,
+//draws (vertex loader -> xf -> backend) , pe finish/token
+#include "gx_cp.h"
+#include "gx_fifo.h"
+#include "backend.h"
+#include "vtx/vtx.h"
+#include "xf/xf.h"
+#include "gc/pe/pe.h"
+
+gx_cp_regs gx_cpr;
+gx_xf_regs gx_xf;
+gx_snap gx_bp;
+gx_stats_t gx_stats;
+
+static u32 bp_mask;
+
+//the draw in progress , vertices decoded so far go to vbuf
+#define GX_MAX_VTX 65536
+static gx_vtx* vbuf;
+static struct
+{
+	bool on;
+	u32 prim, vat;
+	u32 count, done;
+	u32 vsz;
+} dr;
+
+//triangle batch
+#define GX_TRI_BATCH 256
+static gx_tri tbuf[GX_TRI_BATCH];
+static u32 tcount;
+
+static bool warn_op, warn_cp, warn_xf, warn_dl, warn_nest, warn_ram;
+
+//texcoord fields , tex0 in vat a , 1-3 + tex4 fmt/cnt in b , tex4 shift + 5-7 in c
+u32 vat_tex_cnt(const u32* vat, u32 i)
+{
+	static const u8 w[8] = { 0, 1, 1, 1, 1, 2, 2, 2 };
+	static const u8 b[8] = { 21, 0, 9, 18, 27, 5, 14, 23 };
+	return (vat[w[i]] >> b[i]) & 1;
+}
+u32 vat_tex_fmt(const u32* vat, u32 i)
+{
+	static const u8 w[8] = { 0, 1, 1, 1, 1, 2, 2, 2 };
+	static const u8 b[8] = { 22, 1, 10, 19, 28, 6, 15, 24 };
+	return (vat[w[i]] >> b[i]) & 7;
+}
+u32 vat_tex_shift(const u32* vat, u32 i)
+{
+	static const u8 w[8] = { 0, 1, 1, 1, 2, 2, 2, 2 };
+	static const u8 b[8] = { 25, 4, 13, 22, 0, 9, 18, 27 };
+	return (vat[w[i]] >> b[i]) & 31;
+}
+
+//component bytes per format (5-7 aren't defined , taken as 4) , color bytes per color format
+static const u8 comp_size[8] = { 1, 1, 2, 2, 4, 4, 4, 4 };
+static const u8 clr_size[8] = { 2, 3, 4, 2, 3, 4, 4, 4 };
+
+static INLINE u32 idx_size(u32 t)
+{
+	return t == GX_VA_INDEX8 ? 1 : t == GX_VA_INDEX16 ? 2
+	                                                  : 0;
+}
+
+u32 gx_vtx_size(u32 vat)
+{
+	u32 lo = gx_cpr.vcd[0], hi = gx_cpr.vcd[1];
+	const u32* v = gx_cpr.vat[vat & 7];
+	u32 sz = VCD_PNMTXIDX(lo);
+	for (u32 i = 0; i < 8; i++)
+		sz += VCD_TEXMTXIDX(lo, i);
+	u32 t = VCD_POS(lo);
+	if (t == GX_VA_DIRECT)
+		sz += (VAT_POS_CNT(v[0]) ? 3 : 2) * comp_size[VAT_POS_FMT(v[0])];
+	else
+		sz += idx_size(t);
+	t = VCD_NRM(lo);
+	if (t == GX_VA_DIRECT)
+		sz += (VAT_NRM_CNT(v[0]) ? 9 : 3) * comp_size[VAT_NRM_FMT(v[0])];
+	else
+		sz += idx_size(t) * ((VAT_NRM_CNT(v[0]) && VAT_NRM_IDX3(v[0])) ? 3 : 1);
+	for (u32 c = 0; c < 2; c++)
+	{
+		t = c ? VCD_CLR1(lo) : VCD_CLR0(lo);
+		sz += t == GX_VA_DIRECT ? clr_size[VAT_CLR_FMT(v[0], c)] : idx_size(t);
+	}
+	for (u32 i = 0; i < 8; i++)
+	{
+		t = VCD_TEX(hi, i);
+		sz += t == GX_VA_DIRECT ? (vat_tex_cnt(v, i) ? 2 : 1) * comp_size[vat_tex_fmt(v, i)] : idx_size(t);
+	}
+	return sz;
+}
+
+bool gx_ram_ok(u32 pa, u32 n)
+{
+	if (pa <= RAM_SIZE && n <= RAM_SIZE - pa)
+		return true;
+	if (!warn_ram)
+		printf("gx: read of 0x%08X (%u bytes) outside ram\n", pa, n);
+	warn_ram = true;
+	return false;
+}
+
+gx_tri* gx_tri_new()
+{
+	if (tcount == GX_TRI_BATCH)
+		gx_tri_flush();
+	return &tbuf[tcount++];
+}
+
+void gx_tri_flush()
+{
+	if (!tcount)
+		return;
+	gx_be->draw(&gx_bp, tbuf, tcount);
+	gx_stats.tris += tcount;
+	tcount = 0;
+}
+
+static void cp_reg(u32 reg, u32 v)
+{
+	switch (reg & 0xF0)
+	{
+	case CPR_MATIDX_A:
+		gx_cpr.matidx[0] = v;
+		break;
+	case CPR_MATIDX_B:
+		gx_cpr.matidx[1] = v;
+		break;
+	case CPR_VCD_LO:
+		gx_cpr.vcd[0] = v;
+		break;
+	case CPR_VCD_HI:
+		gx_cpr.vcd[1] = v;
+		break;
+	case CPR_VAT_A:
+		gx_cpr.vat[reg & 7][0] = v;
+		break;
+	case CPR_VAT_B:
+		gx_cpr.vat[reg & 7][1] = v;
+		break;
+	case CPR_VAT_C:
+		gx_cpr.vat[reg & 7][2] = v;
+		break;
+	case CPR_ARRAY_BASE:
+		gx_cpr.array_base[reg & 15] = v;
+		break;
+	case CPR_ARRAY_STRIDE:
+		gx_cpr.array_stride[reg & 15] = v;
+		break;
+	case 0x20:
+		//written (0) by the sdk's init , no documented meaning , ignored
+		return;
+	default:
+		if (!warn_cp)
+			printf("gx: unknown cp reg 0x%02X <- 0x%08X\n", reg, v);
+		warn_cp = true;
+		return;
+	}
+	vtx_cp_changed(reg);
+}
+
+static void xf_store(u32 a, u32 w)
+{
+	a &= 0xFFFF;
+	if (a < XF_MEM_SIZE)
+		gx_xf.mem[a] = w;
+	else if (a >= XF_REG_BASE && a < XF_REG_BASE + XF_REG_SIZE)
+		gx_xf.reg[a - XF_REG_BASE] = w;
+	else
+	{
+		if (!warn_xf)
+			printf("gx: xf write to 0x%04X , nothing there\n", a);
+		warn_xf = true;
+	}
+}
+
+//LOAD_INDX_A-D : n words from array 12-15 [index] into xf memory
+static void xf_indexed(u32 op, u32 v)
+{
+	u32 arr = GX_ARR_XF_A + ((op - GXC_LOAD_INDX_A) >> 3);
+	u32 idx = v >> 16;
+	u32 n = ((v >> 12) & 15) + 1;
+	u32 addr = v & 0xFFF;
+	u32 pa = (gx_cpr.array_base[arr] + idx * gx_cpr.array_stride[arr]) & GX_PA_MASK;
+	bool ok = gx_ram_ok(pa, n * 4);
+	for (u32 i = 0; i < n; i++)
+		xf_store(addr + i, ok ? g_r32(pa + i * 4) : 0);
+	gx_stats.xf_words += n;
+	xf_changed(addr, n);
+}
+
+static void bp_write(u32 v)
+{
+	u32 reg = v >> 24;
+	u32 val = v & 0xFFFFFF;
+	gx_stats.bp_writes++;
+	if (reg == BP_MASK)
+	{
+		bp_mask = val;
+		gx_bp.bp[reg] = val;
+		return;
+	}
+	u32 old = gx_bp.bp[reg];
+	u32 nv = (old & ~bp_mask) | (val & bp_mask);
+	bp_mask = 0xFFFFFF;
+	bool op = reg == BP_DRAW_DONE || reg == BP_TOKEN || reg == BP_TOKEN_INT || reg == BP_COPY || reg == BP_PRELOAD || reg == BP_TLUT_LOAD || reg == BP_TEX_INVAL;
+	//queued triangles were set up w/ the old state
+	if (op || nv != old)
+		gx_tri_flush();
+	gx_bp.bp[reg] = nv;
+	if (nv != old)
+		gx_bp.seq++;
+	//color/konst regs share these addresses , the snapshot keeps both
+	if ((reg & 0xF8) == BP_TEV_REG_LO)
+		gx_bp.tevreg[(nv >> 23) & 1][reg & 7] = nv;
+	switch (reg)
+	{
+	case BP_DRAW_DONE:
+		gx_be->sync();
+		pe_raise_finish();
+		break;
+	case BP_TOKEN:
+		gx_be->sync();
+		pe_set_token((u16)nv);
+		break;
+	case BP_TOKEN_INT:
+		gx_be->sync();
+		pe_raise_token((u16)nv);
+		break;
+	case BP_COPY:
+	case BP_PRELOAD:
+	case BP_TLUT_LOAD:
+	case BP_TEX_INVAL:
+		gx_be->op(&gx_bp, reg);
+		break;
+	}
+}
+
+static void draw_end()
+{
+	gx_stats.draws++;
+	gx_stats.vertices += dr.count;
+	dr.on = false;
+	xf_draw(dr.prim, vbuf, dr.count);
+}
+
+//the next run of vertices : whole vertices only , in place up to the ring end , one through the bounce buffer
+static u32 draw_more(gx_src* s)
+{
+	u32 vsz = dr.vsz;
+	u32 k = dr.count - dr.done;
+	u32 a = s->avail / vsz;
+	if (a < k)
+		k = a;
+	u32 l = (s->lim + vsz - 1) / vsz;
+	if (l < k)
+		k = l;
+	if (!k)
+		return 0;
+	u32 c = gx_src_contig(s, 0) / vsz;
+	if (!c)
+		k = 1;
+	else if (c < k)
+		k = c;
+	gx_stream st;
+	verify(gx_src_get(s, 0, k * vsz, &st));
+	vtx_load(dr.vat, &st, k, vbuf + dr.done);
+	dr.done += k;
+	if (dr.done == dr.count)
+		draw_end();
+	return k * vsz;
+}
+
+static void draw_begin(u32 op, u32 count)
+{
+	dr.prim = (op >> 3) & 7;
+	dr.vat = op & 7;
+	dr.count = count;
+	dr.done = 0;
+	dr.vsz = gx_vtx_size(dr.vat);
+	if (!count)
+		return;
+	vtx_begin(dr.vat);
+	dr.on = true;
+	//no vertex data at all : all there already
+	if (!dr.vsz)
+	{
+		gx_stream st;
+		st.init_host((u8*)vbuf, 0);
+		vtx_load(dr.vat, &st, count, vbuf);
+		dr.done = count;
+		draw_end();
+	}
+}
+
+static void run_dl(u32 addr, u32 size);
+
+u32 gx_cp_exec(gx_src* s)
+{
+	if (dr.on)
+		return draw_more(s);
+	if (!s->lim)
+		return 0;
+	gx_stream st;
+	if (!gx_src_get(s, 0, 1, &st))
+		return 0;
+	u32 op = st.r8();
+	u32 n = 1;
+	switch (op)
+	{
+	case GXC_NOP:
+		break;
+	case GXC_LOAD_CP: {
+		n = 6;
+		if (!gx_src_get(s, 1, 5, &st))
+			return 0;
+		u32 reg = st.r8();
+		cp_reg(reg, st.r32());
+		break;
+	}
+	case GXC_LOAD_XF: {
+		if (!gx_src_get(s, 1, 4, &st))
+			return 0;
+		u32 h = st.r32();
+		u32 cnt = ((h >> 16) & 15) + 1;
+		n = 5 + cnt * 4;
+		if (!gx_src_get(s, 5, cnt * 4, &st))
+			return 0;
+		for (u32 i = 0; i < cnt; i++)
+			xf_store((h & 0xFFFF) + i, st.r32());
+		gx_stats.xf_words += cnt;
+		xf_changed(h & 0xFFFF, cnt);
+		break;
+	}
+	case GXC_LOAD_INDX_A:
+	case GXC_LOAD_INDX_B:
+	case GXC_LOAD_INDX_C:
+	case GXC_LOAD_INDX_D:
+		n = 5;
+		if (!gx_src_get(s, 1, 4, &st))
+			return 0;
+		xf_indexed(op, st.r32());
+		break;
+	case GXC_CALL_DL: {
+		n = 9;
+		if (!gx_src_get(s, 1, 8, &st))
+			return 0;
+		u32 addr = st.r32();
+		u32 size = st.r32();
+		//dls can't call dls on the hw , the call is dropped
+		if (s->dl)
+		{
+			if (!warn_nest)
+				printf("gx: display list calls a display list (0x%08X) , ignored\n", addr);
+			warn_nest = true;
+		}
+		else
+			run_dl(addr, size);
+		break;
+	}
+	case GXC_INVAL_VTX:
+		vtx_inval();
+		break;
+	case GXC_LOAD_BP:
+		n = 5;
+		if (!gx_src_get(s, 1, 4, &st))
+			return 0;
+		bp_write(st.r32());
+		break;
+	default:
+		if (op >= GXC_DRAW && op < GXC_DRAW + 0x40)
+		{
+			n = 3;
+			if (!gx_src_get(s, 1, 2, &st))
+				return 0;
+			draw_begin(op, st.r16());
+			break;
+		}
+		//not a command : skipped a byte at a time (the hw behaviour isn't documented)
+		if (!warn_op)
+			printf("gx: unknown cp opcode 0x%02X , skipped\n", op);
+		warn_op = true;
+		break;
+	}
+	gx_stats.cmds++;
+	return n;
+}
+
+bool gx_cp_draw_pending()
+{
+	return dr.on;
+}
+
+//fifo abort : a draw still waiting for vertices is dropped , the next byte is a command again
+//(the triangles already assembled are kept , they were whole)
+void gx_cp_abort()
+{
+	gx_tri_flush();
+	dr.on = false;
+}
+
+//a display list : commands in ram , addr/size 32 byte units like the fifo
+static void run_dl(u32 addr, u32 size)
+{
+	addr &= GX_PA_MASK & ~31u;
+	size &= ~31u;
+	gx_stats.dl_calls++;
+	if (!size || !gx_ram_ok(addr, size))
+		return;
+	gx_src s;
+	s.pos = addr;
+	s.base = addr;
+	s.top = addr + size;
+	s.avail = size;
+	s.lim = size;
+	s.dl = true;
+	while (s.avail)
+	{
+		u32 n = gx_cp_exec(&s);
+		if (!n)
+			break;
+		s.pos += n;
+		s.avail -= n;
+		s.lim -= n;
+	}
+	if (s.avail || dr.on)
+	{
+		if (!warn_dl)
+			printf("gx: display list 0x%08X ends inside a command , dropped\n", addr);
+		warn_dl = true;
+		dr.on = false;
+	}
+}
+
+void gx_cp_init()
+{
+	vbuf = (gx_vtx*)calloc(GX_MAX_VTX, sizeof(gx_vtx));
+	verify(vbuf != 0);
+	vtx_init();
+	xf_init();
+}
+
+void gx_cp_reset()
+{
+	memset(&gx_cpr, 0, sizeof(gx_cpr));
+	memset(&gx_xf, 0, sizeof(gx_xf));
+	memset(&gx_bp, 0, sizeof(gx_bp));
+	memset(&gx_stats, 0, sizeof(gx_stats));
+	memset(&dr, 0, sizeof(dr));
+	bp_mask = 0xFFFFFF;
+	tcount = 0;
+	warn_op = warn_cp = warn_xf = warn_dl = warn_nest = warn_ram = false;
+	vtx_reset();
+	xf_reset();
+}
+
+void gx_cp_term()
+{
+	xf_term();
+	vtx_term();
+	free(vbuf);
+	vbuf = 0;
+}
