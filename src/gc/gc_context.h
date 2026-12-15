@@ -98,6 +98,30 @@ struct gc_context
 	u32 resv_addr;
 	u32 resv_valid;
 
+	//hot sprs , here instead of spr[] (that is past ldr imm12 reach) , spr_ref() maps their numbers (gekko/spr.h)
+	u32 spr_lr;
+	u32 spr_ctr;
+	u32 spr_srr0;
+	u32 spr_srr1;
+	u32 spr_gqr[8];
+	u32 spr_hid2;
+	u32 spr_wpar;
+
+	//dynarec downcount , snext - scyc at the end of the running block (clamped) . the interpreter doesn't use it
+	s32 dc;
+	//scheduler (gc/sched.h , sched_cyc / sched_next) , the cpu thread owns them . 8 aligned in the struct ,
+	//4 at runtime on le hosts (the context is at base+4 , like fpr) , fine for x86 and a32 ldrd/vldr
+	u64 scyc;//current cycle
+	u64 snext;//cycle of the earliest event (or sooner , sched_break)
+	//mode tag (gekko/mtag.h) , the mode bits translated code depends on
+	u16 mtag;
+	//an exception was raised (or the cpu halted) , the guest block ends after the op . for the dynarec (it clears it
+	//at block start) , the interpreter ends its blocks through ileft
+	u8 exc_taken;
+	//interpreter , ops left in the running guest block . block ending ops , raise_exception and the halt set 1
+	//(the block ends after the op)
+	u8 ileft;
+
 	//segment registers (mtsr/mfsr) , stored only
 	u32 sr[16];
 
@@ -163,7 +187,24 @@ CTX_REACH(xer, 0, 4095);
 CTX_REACH(pc, 0, 4095);
 CTX_REACH(npc, 0, 4095);
 CTX_REACH(msr, 0, 4095);
-CTX_REACH(spr[8], 0, 4095);//lr
-CTX_REACH(spr[9], 0, 4095);//ctr
+CTX_REACH(spr_lr, 0, 4095);
+CTX_REACH(spr_ctr, 0, 4095);
+CTX_REACH(spr_srr0, 0, 4095);
+CTX_REACH(spr_srr1, 0, 4095);
+CTX_REACH(spr_gqr, 7 * 4, 4095);
+CTX_REACH(spr_hid2, 0, 4095);
+CTX_REACH(spr_wpar, 0, 4095);
+CTX_REACH(scyc, 4, 4095);
+CTX_REACH(snext, 4, 4095);
+CTX_REACH(dc, 0, 4095);
+CTX_REACH(mtag, 0, 4095);
+CTX_REACH(exc_taken, 0, 4095);
+CTX_REACH(ileft, 0, 4095);
+CTX_REACH(fpscr, 0, 4095);
+CTX_REACH(resv_addr, 4, 4095);
+CTX_REACH(tb_ofs, 4, 4095);
+CTX_REACH(dec_tick, 4, 4095);
+CTX_REACH(dec_base, 0, 4095);
+static_assert(offsetof(gc_context, scyc) % 8 == 0 && offsetof(gc_context, snext) % 8 == 0, "sched u64s aligned");
 CTX_REACH(gp_fill, 0, 4095);
 CTX_REACH(gp_buf, GP_BUF_SIZE - 8, 4095);

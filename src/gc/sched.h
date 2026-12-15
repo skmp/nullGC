@@ -1,5 +1,6 @@
 #pragma once
 #include "types.h"
+#include "gc/gc_context.h"
 
 //event scheduler , time is in gekko core cycles (486 mhz)
 //the cpu runs until sched_next , then sched_run_due() calls the due events in time order ,
@@ -11,10 +12,10 @@ typedef void sched_cb(u32 param, u32 late);
 
 #define SCHED_MAX 64
 
-//current cycle , the cpu loop advances it
-extern u64 sched_cyc;
-//cycle of the earliest event (or sooner , after sched_break)
-extern u64 sched_next;
+//current cycle , the cpu loop advances it (in gc_context , the dynarec reaches it from its base register)
+#define sched_cyc (gc_ctx()->scyc)
+//cycle of the earliest event (or sooner , after sched_break) , only the cpu thread writes it
+#define sched_next (gc_ctx()->snext)
 
 static INLINE u64 sched_now()
 {

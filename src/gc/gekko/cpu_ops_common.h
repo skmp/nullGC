@@ -4,10 +4,13 @@
 #include "cpu_ops.h"
 #include "regs.h"
 #include "exceptions.h"
+#include "mtag.h"
 #include "gc/mem/mem.h"
 #include <cfenv>
 
 #define cpu_op(opname) void cpu_opcode_##opname(u32 op)
+//the interpreter's guest block ends after this op (gekko_int.cpp)
+#define blk_end() (gc_ctx()->ileft = 1)
 
 
 //complex ehh ?
@@ -112,14 +115,11 @@ INLINE void cr_cr0(u32 x)
 //cr field b <- 4 bit value (lt gt eq so / fl fg fe fu)
 INLINE void cr_set_field(u32 b, u32 v)
 {
-	cr[b].bit0 = (v >> 3) & 1;
-	cr[b].bit1 = (v >> 2) & 1;
-	cr[b].bit2 = (v >> 1) & 1;
-	cr[b].bit3 = v & 1;
+	cr_set_field_word(b, cr_unpack(v));
 }
 INLINE u32 cr_get_field(u32 b)
 {
-	return (cr[b].bit0 << 3) | (cr[b].bit1 << 2) | (cr[b].bit2 << 1) | cr[b].bit3;
+	return cr_pack(cr_field_word(b));
 }
 
 //fp , the raw bits of ps0/ps1 and f32/f64 values
@@ -240,6 +240,7 @@ INLINE void fpscr_write(u32 v)
 	fpscr = v;
 	fpscr_update_summary();
 	fpscr_sync_host();
+	mtag_update();
 }
 //4 bit compare result , fl fg fe fu
 INLINE u32 fp_cmp_cc(f64 a, f64 b)

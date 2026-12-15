@@ -659,6 +659,7 @@ static void copy_xfb(const gx_snap* st, u32 ctrl)
 			u32 u = (yuv[0][1] + yuv[1][1] + 1) >> 1, v = (yuv[0][2] + yuv[1][2] + 1) >> 1;
 			g_w32(la + x * 2, (u32)yuv[0][0] << 24 | u << 16 | (u32)yuv[1][0] << 8 | v);
 		}
+		gmem_dirty(la, pw * 2);
 	}
 }
 
@@ -808,6 +809,7 @@ static void copy_tex(const gx_snap* st, u32 ctrl)
 				g_w8(pa + i, blk[i]);
 		}
 		tex_ram_written(row, nbx * bsz);
+		gmem_dirty(row, nbx * bsz);
 	}
 }
 

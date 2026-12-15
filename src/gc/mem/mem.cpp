@@ -38,7 +38,11 @@ void gp_burst()
 		gx_fifo_reserve();
 		//buffer bytes [0,32) -> ram [wptr,wptr+32) , same layout , one copy
 		if (wptr <= RAM_SIZE - GP_BURST)
+		{
 			memcpy(gptr(wptr, GP_BURST), gp_ptr(c, 0, GP_BURST), GP_BURST);
+			//not a cpu store to that address , code invalidation has to hear about it
+			gmem_dirty(wptr, GP_BURST);
+		}
 		else
 			EMUWARN("gather pipe burst to 0x%08X , not ram", wptr);
 

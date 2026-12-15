@@ -79,9 +79,79 @@ bool gmem_has_window()
 	return gmem_window;
 }
 
+//code pages (cpu thread writes , any thread reads) , dirty code pages (any thread sets , cpu thread drains)
+u32 gmem_code_any;
+static u32 gmem_code[GMEM_PAGES / 32];
+static u32 gmem_dirty_bits[GMEM_PAGES / 32];
+static u32 gmem_dirty_any;
+
+void gmem_dirty_pages(u32 pa, u32 len)
+{
+	if (!len || pa >= RAM_SIZE)
+		return;
+	u32 last = pa + len - 1;
+	if (last >= RAM_SIZE)
+		last = RAM_SIZE - 1;
+	for (u32 p = pa >> GMEM_PAGE_SHIFT; p <= last >> GMEM_PAGE_SHIFT; p++)
+	{
+		u32 b = 1u << (p & 31);
+		if (__atomic_load_n(&gmem_code[p >> 5], __ATOMIC_RELAXED) & b)
+		{
+			__atomic_fetch_or(&gmem_dirty_bits[p >> 5], b, __ATOMIC_RELEASE);
+			__atomic_store_n(&gmem_dirty_any, 1, __ATOMIC_RELEASE);
+		}
+	}
+}
+
+void gmem_code_mark(u32 pa, u32 len)
+{
+	if (!len || pa >= RAM_SIZE)
+		return;
+	u32 last = pa + len - 1;
+	if (last >= RAM_SIZE)
+		last = RAM_SIZE - 1;
+	for (u32 p = pa >> GMEM_PAGE_SHIFT; p <= last >> GMEM_PAGE_SHIFT; p++)
+		__atomic_fetch_or(&gmem_code[p >> 5], 1u << (p & 31), __ATOMIC_RELAXED);
+	__atomic_store_n(&gmem_code_any, 1, __ATOMIC_RELAXED);
+}
+
+void gmem_code_clear()
+{
+	__atomic_store_n(&gmem_code_any, 0, __ATOMIC_RELAXED);
+	for (u32 i = 0; i < GMEM_PAGES / 32; i++)
+		__atomic_store_n(&gmem_code[i], 0, __ATOMIC_RELAXED);
+}
+
+bool gmem_dirty_pending()
+{
+	return __atomic_load_n(&gmem_dirty_any, __ATOMIC_ACQUIRE) != 0;
+}
+
+u32 gmem_dirty_drain(void (*inval)(u32 pa, u32 len))
+{
+	if (!__atomic_exchange_n(&gmem_dirty_any, 0, __ATOMIC_ACQUIRE))
+		return 0;
+	u32 n = 0;
+	for (u32 i = 0; i < GMEM_PAGES / 32; i++)
+	{
+		u32 w = __atomic_exchange_n(&gmem_dirty_bits[i], 0, __ATOMIC_ACQUIRE);
+		while (w)
+		{
+			u32 b = __builtin_ctz(w);
+			w &= w - 1;
+			if (inval)
+				inval((i * 32 + b) << GMEM_PAGE_SHIFT, 1u << GMEM_PAGE_SHIFT);
+			n++;
+		}
+	}
+	return n;
+}
+
 //guest order bytes , reversed on le (8 at a time , a reversed u64 is a bswap)
 void g_copy_in(u32 pa, const void* src, u32 len)
 {
+	//after the write , a drain in between must not see the old bytes as current
+	u32 dpa = pa, dlen = len;
 #if HOST_BIG_ENDIAN
 	memcpy(gptr(pa, len), src, len);
 #else
@@ -100,6 +170,7 @@ void g_copy_in(u32 pa, const void* src, u32 len)
 	while (len--)
 		*--d = *s++;
 #endif
+	gmem_dirty(dpa, dlen);
 }
 
 void g_copy_out(void* dst, u32 pa, u32 len)

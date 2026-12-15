@@ -218,6 +218,7 @@ static bool boot_disc()
 	u32 n = boot_stub_build(code, BS_WORDS);
 	for (u32 i = 0; i < n; i++)
 		g_w32(PA(BOOT_STUB) + i * 4, code[i]);
+	gmem_dirty(PA(BOOT_STUB), n * 4);
 	g_fill(PA(BOOT_STUB_DATA), 0, 0x40);
 	g_w32(PA(BOOT_STUB_DATA) + BSD_ENTRY, a_entry);
 	g_w32(PA(BOOT_STUB_DATA) + BSD_REPORT, BOOT_STUB + BS_REPORT * 4);
