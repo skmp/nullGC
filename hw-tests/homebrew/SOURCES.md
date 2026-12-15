@@ -19,6 +19,6 @@ ctest (`CMakeLists.txt`, `hb_*`):
 Notes:
 - 240p 1.10b is a plain DOL loaded at 0x80003100 with contiguous sections. It is the older build, which has a direct download; newer builds (1.19) are on [itch.io](https://artemiourbina.itch.io/240p-test-suite) and have no stable URL.
 - Swiss's DOL is a compressed loader at 0x802C7EA0.
-- devkitPro's gamecube-examples (NeHe GX lessons, acube, texturetest, triangle) were in an earlier bins commit and were removed: that repo states no license.
+- devkitPro's gamecube-examples (NeHe GX lessons, acube, texturetest, triangle) are not shipped: that repo states no license.
 - Programs that read the pads show their idle state in ctest, except `hb_3D_Light1_ab` (A+B held from field 20: the red and green point lights orbit the torus) and `hb_3D_Light3_a` (A held: the shininess goes up to 90). With `--input` (see `src/gc/host/pad_in.h`) 3D_Light1 X/Y zoom, 3D_Light3 B lowers the shininess, and 3D_CubedTileDemo has its own controls.
 - No sourced program uses fog. Fog through the whole pipeline is covered by nullGC's own hw-tests instead: `gx_raster_crc` (perspective fog, a frame CRC) and `gx_raster_pe` (linear fog, checked pixels). Display lists are drawn in `gx_vtx_fmt` (a quad from a list, checked pixels).
