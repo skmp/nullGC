@@ -9,9 +9,6 @@ struct sched_ev
 	u64 id;//0 = free
 };
 
-u64 sched_cyc;
-u64 sched_next;
-
 static sched_ev sched_evs[SCHED_MAX];
 static u64 sched_gen;
 

@@ -187,6 +187,11 @@ bool gc_halted_invalid()
 {
 	return cpu_halted_invalid;
 }
+extern bool int_exact_events;
+void gc_set_exact_events(bool exact)
+{
+	int_exact_events = exact;
+}
 
 //normaly will be able to detect , init , and hot swap cpu cores w/o chainging threads
 void gc_set_cpu_core(u32 core)

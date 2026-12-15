@@ -127,7 +127,10 @@ void l2c_dma(u32 dmau, u32 dmal)
 			if (ld)
 				memcpy(lcptr(lo, 32), gptr(pa, 32), 32);
 			else
+			{
 				memcpy(gptr(pa, 32), lcptr(lo, 32), 32);
+				gmem_dirty(pa, 32);
+			}
 		}
 		ma += 32;
 		lo = (lo + 32) & L2C_MASK;

@@ -24,6 +24,7 @@ static void usage()
 	printf("  --test              stop on 'b .' , print the hw-tests result block , exit 0 pass / 1 fail / 2 no result\n");
 	printf("  --known-fail ids    with --test , these failing check ids (and only these) still count as a pass\n");
 	printf("  --halt-on-invalid   log + stop on an invalid/unimplemented opcode instead of a program exception , exit 4 (--test does this)\n");
+	printf("  --cpu-exact-events  deliver events/interrupts after any instruction , not only between guest blocks\n");
 	printf("  --trace-mmio        print every hw register access\n");
 	printf("  --frames N          stop after N vi fields\n");
 	printf("  --dump-frame N f    write vi field N (0 based) to f as a ppm\n");
@@ -133,6 +134,8 @@ int main(int argc, char* argv[])
 			test = true;
 		else if (strcmp(a, "--halt-on-invalid") == 0)
 			halt_invalid = true;
+		else if (strcmp(a, "--cpu-exact-events") == 0)
+			gc_set_exact_events(true);
 		else if (strcmp(a, "--trace-mmio") == 0)
 			mmio_trace = true;
 		else if (strcmp(a, "--frame-crc") == 0)

@@ -16,7 +16,7 @@ void gc_unpause();
 void gc_waitend();
 //ask the emulation thread to stop , any thread (seen at the next run slice)
 void gc_stop();
-//emulation thread (devices , events) : stop after the current instruction
+//emulation thread (devices , events) : stop after the current guest block
 void gc_stop_emu();
 //false once the cpu has stopped
 bool gc_running();
@@ -29,6 +29,8 @@ void gc_set_test_mode(bool stop_on_self_branch, u64 max_cycles);
 void gc_set_halt_on_invalid(bool halt);
 //true once that stopped the cpu
 bool gc_halted_invalid();
+//events/interrupts after every instruction instead of between guest blocks (the old timing)
+void gc_set_exact_events(bool exact);
 
 
 //set cpu core :)

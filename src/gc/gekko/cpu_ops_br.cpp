@@ -1,8 +1,12 @@
 #include "cpu_ops_br.h"
+#include "mtag.h"
+#include "gc/cpu_if.h"
 
 //bcx 0 1 0 0 0 0 BO BI BD AA LK
 cpu_op(bcx)
 {
+	//ends the guest block (F_ENDBLK , the other block enders get a cpu_op_table wrapper)
+	blk_end();
 	//lk updates lr taken or not
 	if (ofLK)
 		lr = pc + 4;
@@ -24,6 +28,8 @@ cpu_op(sc)
 //bx 0 1 0 0 1 0 LI AA LK
 cpu_op(bx)
 {
+	//ends the guest block (F_ENDBLK , the other block enders get a cpu_op_table wrapper)
+	blk_end();
 	if (ofLK)
 		lr = pc + 4;
 
@@ -40,6 +46,8 @@ cpu_op(mcrf)
 //bclrx 0 1 0 0 1 1 BO BI 0 0 0 0 0 0 0 0 0 0 1 0 0 0 0 LK
 cpu_op(bclrx)
 {
+	//ends the guest block (F_ENDBLK , the other block enders get a cpu_op_table wrapper)
+	blk_end();
 	//target is the old lr
 	u32 bo = ofBO;
 	u32 target = lr & ~3;
@@ -142,6 +150,8 @@ cpu_op(cror)
 //bcctrx 0 1 0 0 1 1 BO BI 0 0 0 0 0 1 0 0 0 0 1 0 0 0 0 LK
 cpu_op(bcctrx)
 {
+	//ends the guest block (F_ENDBLK , the other block enders get a cpu_op_table wrapper)
+	blk_end();
 	u32 bo = ofBO;
 	//bo[2]=0 (decrement ctr) is an invalid form , the 750 has no defined result
 	//we raise illegal instruction , like qemu's 750
@@ -289,7 +299,7 @@ cpu_op(mfspr)
 	case SPR_L2CR:
 	case SPR_ICTC:
 	case SPR_THRM3:
-		v = spr[reg];
+		v = *spr_ref(reg);
 		break;
 
 	case SPR_THRM1:
@@ -324,6 +334,13 @@ cpu_op(mtspr)
 		return;
 
 	u32 v = rs;
+	//psq type/scale , part of the mode tag
+	if (reg >= SPR_GQR0 && reg < SPR_GQR0 + 8)
+	{
+		GQR(reg - SPR_GQR0) = v;
+		mtag_gqr_changed();
+		return;
+	}
 	switch (reg)
 	{
 	case SPR_XER:
@@ -345,6 +362,14 @@ cpu_op(mtspr)
 	//dmaql is read only
 	case SPR_HID2:
 		HID2 = v & ~HID2_DMAQL;
+		mtag_update();
+		break;
+
+	//icfi : flash invalidate the icache , translated code goes too (the bit is kept like before)
+	case SPR_HID0:
+		HID0 = v;
+		if (v & HID0_ICFI)
+			cpu_code_flush();
 		break;
 
 	case SPR_WPAR:
@@ -376,7 +401,6 @@ cpu_op(mtspr)
 	case SPR_SPRG3:
 	case SPR_EAR:
 		SPR_CASE_BATS
-		SPR_CASE_GQRS
 	case SPR_DMAU:
 	case SPR_MMCR0:
 	case SPR_PMC1:
@@ -385,13 +409,12 @@ cpu_op(mtspr)
 	case SPR_MMCR1:
 	case SPR_PMC3:
 	case SPR_PMC4:
-	case SPR_HID0:
 	case SPR_IABR:
 	case SPR_DABR:
 	case SPR_L2CR:
 	case SPR_ICTC:
 	case SPR_THRM3:
-		spr[reg] = v;
+		*spr_ref(reg) = v;
 		break;
 
 	//tin/tiv are the tau's

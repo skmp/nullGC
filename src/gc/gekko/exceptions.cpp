@@ -1,4 +1,5 @@
 #include "exceptions.h"
+#include "mtag.h"
 #include "gc/sched.h"
 #include "gc/pi/pi.h"
 #include "gc/gx/gx.h"
@@ -20,6 +21,9 @@ void raise_exception(u32 vector, u32 srr0_v, u32 srr1_bits)
 		nm |= MSR_LE;
 	msr = nm;
 	npc = ((m & MSR_IP) ? 0xFFF00000 : 0) | vector;
+	gc_ctx()->exc_taken = 1;
+	gc_ctx()->ileft = 1;
+	mtag_update();
 }
 
 void exc_pend(u32 bits)
@@ -75,6 +79,7 @@ void msr_write(u32 v)
 {
 	u32 old = msr;
 	msr = v;
+	mtag_update();
 	if (!(old & MSR_EE) && (v & MSR_EE))
 		sched_break();
 	if (!(old & (MSR_FE0 | MSR_FE1)) && (v & (MSR_FE0 | MSR_FE1)) && (fpscr & FPSCR_FEX))
@@ -110,6 +115,8 @@ void cpu_invalid_op(const char* name, u32 op)
 		cpu_halted_invalid = true;
 		b_cpu_run = false;
 		sched_break();
+		gc_ctx()->exc_taken = 1;
+		gc_ctx()->ileft = 1;
 		return;
 	}
 	exc_program(SRR1_PROG_ILL);

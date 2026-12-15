@@ -104,7 +104,9 @@
 	T_EXC_COUNT r9, 0x500
 	CHECK 13, r9, 1
 
-	//ee on , cause pending but masked : nothing , unmasking it takes it after the store
+	//ee on , cause pending but masked : nothing , unmasking it takes it by the end of the sync/isync after the store
+	//(asynchronous : srr0 is the store's next instruction , the isync or the one after it . nullGC delivers
+	//interrupts between guest blocks , that is after the isync , or right after the store w/ --cpu-exact-events)
 	li r9, 0
 	stw r9, INTMR(r31)
 	lwz r9, 0(r10)
@@ -114,13 +116,19 @@
 	CHECK 14, r9, 1
 	li r9, 1
 	stw r9, INTMR(r31)
-2:	nop
+2:	sync
+	isync
 	T_EXC_COUNT r9, 0x500
 	CHECK 15, r9, 2
 	LI32 r9, T_EXC_SLOT(0x500)
 	lwz r9, T_X_SRR0(r9)
 	LI32 r11, 2b
-	CHECK_REG 16, r9, r11
+	subf r9, r11, r9
+	cmplwi r9, 8
+	li r9, 0
+	bgt 5f
+	li r9, 1
+5:	CHECK 16, r9, 1
 	li r9, 1
 	stw r9, INTSR(r31)
 	li r9, 0

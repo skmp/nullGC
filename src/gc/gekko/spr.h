@@ -63,19 +63,44 @@
 #define GEKKO_TEMP 40
 
 //plain storage , tb/dec are not in spr[] (gekko/timer.h) , xer is split (regs.h)
-#define lr spr[SPR_LR]
-#define ctr spr[SPR_CTR]
+//lr ctr srr0/1 gqr hid2 wpar live in the context's hot area (gc_context.h) , their spr[] slots are unused
+#define lr (gc_ctx()->spr_lr)
+#define ctr (gc_ctx()->spr_ctr)
 #define DSISR spr[SPR_DSISR]
 #define DAR spr[SPR_DAR]
-#define SRR0 spr[SPR_SRR0]
-#define SRR1 spr[SPR_SRR1]
+#define SRR0 (gc_ctx()->spr_srr0)
+#define SRR1 (gc_ctx()->spr_srr1)
 #define HID0 spr[SPR_HID0]
 #define HID1 spr[SPR_HID1]
-#define HID2 spr[SPR_HID2]
-#define WPAR spr[SPR_WPAR]
+#define HID2 (gc_ctx()->spr_hid2)
+#define WPAR (gc_ctx()->spr_wpar)
 #define DMAU spr[SPR_DMAU]
 #define DMAL spr[SPR_DMAL]
-#define GQR(X) spr[SPR_GQR0 + ((X) & 7)]
+#define GQR(X) (gc_ctx()->spr_gqr[(X) & 7])
+
+//storage of spr n , the hot ones are outside spr[]
+static INLINE u32* spr_ref(u32 n)
+{
+	gc_context* c = gc_ctx();
+	switch (n)
+	{
+	case SPR_LR:
+		return &c->spr_lr;
+	case SPR_CTR:
+		return &c->spr_ctr;
+	case SPR_SRR0:
+		return &c->spr_srr0;
+	case SPR_SRR1:
+		return &c->spr_srr1;
+	case SPR_HID2:
+		return &c->spr_hid2;
+	case SPR_WPAR:
+		return &c->spr_wpar;
+	}
+	if (n >= SPR_GQR0 && n < SPR_GQR0 + 8)
+		return &c->spr_gqr[n - SPR_GQR0];
+	return &spr[n & 1023];
+}
 
 #define IBAT0U (spr[528])
 #define IBAT0L (spr[529])

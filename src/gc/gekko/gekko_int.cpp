@@ -5,6 +5,8 @@
 #include "spr.h"
 #include "exceptions.h"
 #include "timer.h"
+#include "mtag.h"
+#include "gisa.h"
 
 #include "gc/sched.h"
 #include "gc/mem/mem.h"
@@ -19,6 +21,8 @@ std::atomic<bool> b_cpu_run(true);
 //headless test mode
 bool int_stop_on_self_branch = false;
 u64 int_max_cycles = 0;
+//events after every instruction (the pre block rule timing) , --cpu-exact-events
+bool int_exact_events = false;
 
 static u64 slice_ev;
 
@@ -64,6 +68,8 @@ void int_cpu_reset(u32 reset_vector)
 	fpscr_write(0);
 	gc_ctx()->exc_pending = 0;
 	gc_ctx()->resv_valid = 0;
+	gc_ctx()->exc_taken = 0;
+	gc_ctx()->dc = 0;
 	memset(gc_ctx()->sr, 0, sizeof(gc_ctx()->sr));
 
 	//state the ipl leaves for a dol : translation on (bats) , fp on
@@ -76,6 +82,7 @@ void int_cpu_reset(u32 reset_vector)
 	//the ipl/os leaves paired singles , psq and the gather pipe on
 	HID2 = HID2_LSQE | HID2_WPE | HID2_PSE;
 	timer_reset();
+	mtag_reset();
 
 	sched_cancel(slice_ev);
 	slice_ev = sched_in(CPU_SLICE, slice_event, 0);
@@ -97,32 +104,56 @@ void int_cpu_end_timeslice()
 	sched_break();
 }
 
+//events and interrupts are delivered only between guest blocks : a block ends after a block ending op
+//(branches , sc , rfi , isync , mtmsr , mtfs* , icbi , some mtspr , gisa::ends_block) , an op that raised an
+//exception , or GISA_BLK_CAP ops . the dynarec ends its blocks at the same points , so both deliver
+//events on the same instruction boundary (time still advances per op , mftb/dec reads are exact)
+static_assert(GISA_BLK_CAP < 256, "ctx.ileft is a u8");
 void int_cpu_thread_run()
 {
 	ngc_log("cpu thread run");
+	gc_context* c = gc_ctx();
+	u32 cap = int_exact_events ? 1 : GISA_BLK_CAP;
 
 	//main cpu loop
 	do
 	{
-		//run up to the next event
-		while (sched_cyc < sched_next)
+		//run blocks up to the next event
+		while (c->scyc < c->snext)
 		{
-			//get opcode
-			u32 op = g_fetch32(pc);
-
-			//b . , used by the hw-tests to end
-			if (op == 0x48000000 && int_stop_on_self_branch)
+			c->ileft = cap;
+			for (;;)
 			{
-				b_cpu_run = false;
-				break;
+				//get opcode
+				u32 op = g_fetch32(pc);
+
+				//b . : the idle loop (a whole block , pc stays) , or the end of a hw-test
+				if (op == 0x48000000)
+				{
+					if (int_stop_on_self_branch)
+					{
+						b_cpu_run = false;
+						sched_break();
+						break;
+					}
+					npc = pc;
+					c->scyc += CPU_CPI;
+					break;
+				}
+
+				//decode & execute handler , branches/exceptions set npc
+				npc = pc + 4;
+				cpu_op_table[gisa::decode(op)](op);
+				pc = npc;
+
+				c->scyc += CPU_CPI;
+				//the op count , block ending ops (their cpu_op_table wrapper) , exceptions and the halt all end it
+				//through ileft , one test per op
+				if (--c->ileft == 0)
+					break;
 			}
-
-			//decode & execute handler , branches/exceptions set npc
-			npc = pc + 4;
-			cpu_op_table[gekko_decode(op)](op);
-			pc = npc;
-
-			sched_cyc += CPU_CPI;
+			//reload scyc instead of keeping it in registers across the block (i686 gcc moves the u64 add to sse)
+			std::atomic_signal_fence(std::memory_order_seq_cst);
 		}
 
 		sched_run_due();
@@ -144,5 +175,7 @@ cpu_if cpu_interpreter = {
 	int_cpu_init,
 	int_cpu_term,
 	int_cpu_reset,
-	&b_cpu_run
+	&b_cpu_run,
+	0,
+	0
 };

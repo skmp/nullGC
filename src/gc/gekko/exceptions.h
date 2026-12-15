@@ -21,6 +21,7 @@
 
 //take an exception now : srr0 = srr0_v , srr1 = msr bits | srr1_bits , msr per the 750cl , npc = vector
 //from an opcode handler (sync) the handler must return right after , nothing else may change
+//sets ctx.exc_taken (the guest block ends after the op) and updates the mode tag
 void raise_exception(u32 vector, u32 srr0_v, u32 srr1_bits);
 
 //sync helpers , srr0 = the faulting instruction (pc) unless noted

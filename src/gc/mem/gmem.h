@@ -105,12 +105,33 @@ static INLINE void g_w64(u32 pa, u64 v)
 }
 #endif
 
+//code invalidation : ram written by something other than a cpu store (dma , loaders , efb copies , g_copy_in /
+//g_fill) . pages the dynarec translated from (gmem_code_mark) are recorded in an atomic bitmap , any thread ;
+//the cpu thread drains it at its dispatcher (gmem_dirty_drain -> cpu_if.inval) . cheap w/o translated code
+#define GMEM_PAGE_SHIFT 12
+#define GMEM_PAGES (RAM_SIZE >> GMEM_PAGE_SHIFT)
+extern u32 gmem_code_any;
+void gmem_dirty_pages(u32 pa, u32 len);
+static INLINE void gmem_dirty(u32 pa, u32 len)
+{
+	if (__atomic_load_n(&gmem_code_any, __ATOMIC_RELAXED))
+		gmem_dirty_pages(pa, len);
+}
+//dynarec , cpu thread : pages [pa , pa+len) hold translated code / no page does
+void gmem_code_mark(u32 pa, u32 len);
+void gmem_code_clear();
+//true if a code page got dirty since the last drain
+bool gmem_dirty_pending();
+//calls inval(page pa , page size) for every dirty code page and clears them , returns how many
+u32 gmem_dirty_drain(void (*inval)(u32 pa, u32 len));
+
 //bulk , src/dst are in guest byte order
 void g_copy_in(u32 pa, const void* src, u32 len);
 void g_copy_out(void* dst, u32 pa, u32 len);
 static INLINE void g_fill(u32 pa, u8 v, u32 len)
 {
 	memset(gptr(pa, len), v, len);
+	gmem_dirty(pa, len);
 }
 
 //byte stream reader (gx fifo , xfb , ..) , walks a descending host pointer on le hosts

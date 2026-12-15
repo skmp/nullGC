@@ -22,3 +22,15 @@ cpu_if* GetDynarec()
 	return &cpu_interpreter;
 #endif
 }
+
+void cpu_code_inval(u32 pa, u32 len)
+{
+	if (cpu && cpu->inval)
+		cpu->inval(pa, len);
+}
+
+void cpu_code_flush()
+{
+	if (cpu && cpu->flush)
+		cpu->flush();
+}
