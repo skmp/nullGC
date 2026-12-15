@@ -62,13 +62,13 @@ The owner's PS3 note ("guest -> guest IR -> virtualizer & lightweight opt passes
 
 `[A sec. n]` and `[B sec. n]` point to the source designs.
 
-Prototypes backing specific claims are in `/tmp/claude-1000/s/022481765564/scratchpad/dynarec/`:
+Prototypes backing specific claims were built during the design review (outside the tree; the decoder became gisa in P0):
 - `cxdec/`: constexpr Gekko decoder (masks and keys identical to ovh for 222 ops, 20 M-word fuzz with 0 mismatches, a GCC 7 variant).
 - `emit_proto/`: x64, A32 and ppc64 encoders, 41 of 41 rows matching llvm-mc.
 - `proto/optable_constexpr.cpp` and `proto/dual_semantics.cpp`.
 - `ctxofs.cpp`: real `gc_context` offsets.
 - `crmagic.c`: mfcr multiply trick verified for all 16 nibbles.
-- `../rev_tf/cr.S` (reviewer's prototype, qemu-arm): demonstrates the N/V hazard behind the sec. 10.4 materialization rules.
+- `cr.S` (reviewer's prototype, qemu-arm): demonstrates the N/V hazard behind the sec. 10.4 materialization rules.
 
 The IR, NRA v2, state maps and the A32 instruction counts quoted below have **not** been prototyped yet.
 
