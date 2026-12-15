@@ -6,6 +6,7 @@
 extern std::atomic<bool> b_cpu_run;
 
 bool cpu_halt_on_invalid = false;
+bool cpu_halted_invalid = false;
 
 //750cl : srr1 keeps msr 16-23,25-27,30-31 (+ the reason bits) ,
 //then pow ee pr fp fe0 se be fe1 ir dr ri are cleared , me ip ile kept , le = ile
@@ -106,6 +107,7 @@ void cpu_invalid_op(const char* name, u32 op)
 	}
 	if (cpu_halt_on_invalid)
 	{
+		cpu_halted_invalid = true;
 		b_cpu_run = false;
 		sched_break();
 		return;

@@ -76,6 +76,13 @@ int main(int argc, char** argv)
 		check(op_list[i].key | ~op_list[i].mask);
 	}
 
+	//sync's l field is don't care (lwsync , sdl2's spinlock)
+	if (gekko_decode(0x7c2004ac) != GOP_sync || gekko_decode(0x7c4004ac) != GOP_sync)
+	{
+		printf("lwsync does not decode to sync\n");
+		fails++;
+	}
+
 	//random words, valid encodings with random fields, and those with one bit flipped
 	for (u32 i = 0; i < n; i++)
 	{

@@ -23,7 +23,7 @@ static void usage()
 	printf("  --max-cycles N      stop after N cpu cycles\n");
 	printf("  --test              stop on 'b .' , print the hw-tests result block , exit 0 pass / 1 fail / 2 no result\n");
 	printf("  --known-fail ids    with --test , these failing check ids (and only these) still count as a pass\n");
-	printf("  --halt-on-invalid   log + stop on an invalid/unimplemented opcode instead of a program exception (--test does this)\n");
+	printf("  --halt-on-invalid   log + stop on an invalid/unimplemented opcode instead of a program exception , exit 4 (--test does this)\n");
 	printf("  --trace-mmio        print every hw register access\n");
 	printf("  --frames N          stop after N vi fields\n");
 	printf("  --dump-frame N f    write vi field N (0 based) to f as a ppm\n");
@@ -262,6 +262,8 @@ int main(int argc, char* argv[])
 	int rv = 0;
 	if (test)
 		rv = test_result(known, known_cnt);
+	else if (gc_halted_invalid())
+		rv = 4;
 	if (gx_be_failed)
 	{
 		printf("gx: backend failed (see above)\n");
