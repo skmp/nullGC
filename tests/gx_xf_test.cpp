@@ -416,6 +416,15 @@ static void t_light()
 	//the cos itself clamps before the polynomial : cos^2 of -0.8 would be 0.64
 	light(0, 0xFFFFFFFF, { 0, 0, 1 }, { 1, 0, 0 }, { 0, 0, 10 }, { 0, -0.6f, -0.8f });
 	CHECK_NEAR(lit(CC_LIGHT | CC_L(0) | CC_ATTN | CC_SPOT), 0, 0.01f);
+	//spot off (a 1 0 0) w/ a garbage direction : cos ~1e35 , cos^2 overflows , the zero terms drop -> plain
+	//distance attenuation k (2 0 0) , 0.5
+	light(0, 0xFFFFFFFF, { 1, 0, 0 }, { 2, 0, 0 }, { 0, 0, 10 }, { 1e35f, 0, 1e35f });
+	CHECK_NEAR(lit(CC_LIGHT | CC_L(0) | CC_ATTN | CC_SPOT | CC_DIFF(2)), 127.5f, 0.05f);
+	//a term that is still nan (an infinite attenuation x a 0 light color) adds nothing , the ambient 0x40 stays
+	xf_u(XF_AMBIENT0, 0x404040FF);
+	light(0, 0x000000FF, { 0, 0, 1 }, { 0, 0, 1 }, { 0, 0, 10 }, { 1e35f, 0, 1e35f });
+	CHECK_NEAR(lit(CC_LIGHT | CC_L(0) | CC_ATTN | CC_SPOT | CC_DIFF(2)), 64, 0.01f);
+	xf_u(XF_AMBIENT0, 0x000000FF);
 	//specular : half angle (0 .6 .8) , n.h = 0.8 , a (0 0 1) -> 0.64 , k (1 0 0)
 	light(0, 0xFFFFFFFF, { 0, 0, 1 }, { 1, 0, 0 }, { 0, 0, 1e4f }, { 0, 0.6f, 0.8f });
 	CHECK_NEAR(lit(CC_LIGHT | CC_L(0) | CC_ATTN), 163.2f, 0.05f);
