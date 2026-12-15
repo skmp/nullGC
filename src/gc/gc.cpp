@@ -182,6 +182,11 @@ void gc_set_halt_on_invalid(bool halt)
 {
 	cpu_halt_on_invalid = halt;
 }
+extern bool cpu_halted_invalid;
+bool gc_halted_invalid()
+{
+	return cpu_halted_invalid;
+}
 
 //normaly will be able to detect , init , and hot swap cpu cores w/o chainging threads
 void gc_set_cpu_core(u32 core)

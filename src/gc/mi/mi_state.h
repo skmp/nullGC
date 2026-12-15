@@ -10,5 +10,6 @@ struct mi_state
 	u16 irq_cause;//0x1E
 	u16 unk_20;//0x20
 	u16 fault_addr[2];//0x22/0x24 , address of the last violation
+	u16 mem_cfg;//0x28 , memory size config
 	u16 misc[0x30];//0x30-0x8E , counters and the rest , stored only
 };

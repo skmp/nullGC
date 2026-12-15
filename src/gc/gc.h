@@ -27,6 +27,8 @@ void gc_reset_cpu(u32 reset_vector);
 void gc_set_test_mode(bool stop_on_self_branch, u64 max_cycles);
 //invalid/unimplemented opcodes : log + stop the cpu instead of a program exception
 void gc_set_halt_on_invalid(bool halt);
+//true once that stopped the cpu
+bool gc_halted_invalid();
 
 
 //set cpu core :)

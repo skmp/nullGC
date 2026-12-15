@@ -1,5 +1,5 @@
 //integer loads/stores : every update/indexed form , lha sign extension , byte reversed , lmw/stmw ,
-//lswi/lswx/stswi/stswx (xer byte count) , lwarx/stwcx. , dcbz , cache/sync no-ops
+//lswi/lswx/stswi/stswx (xer byte count) , lwarx/stwcx. , dcbz , cache/sync no-ops (+ lwsync)
 //all expected values are the big endian byte image / pem semantics , qemu's 750 agrees (oracle)
 //no invalid forms here (qemu traps them)
 #include "test.h"
@@ -302,5 +302,10 @@ b_buf:
 	isync
 	lwz r10, 32(r21)
 	CHECK 77, r10, 0xD4C3B2A1
+	//sync w/ l=1 (later isas' lwsync , sdl2's spinlock unlock) : l is ignored , no program exception
+	li r10, 1
+	.long 0x7C2004AC
+	addi r10, r10, 1
+	CHECK 78, r10, 2
 
 	TEST_END

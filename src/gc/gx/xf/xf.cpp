@@ -150,11 +150,19 @@ static void nrm_xf(u32 a, const f32* v, f32* o)
 		o[r] = xmem(a + r * 3) * v[0] + xmem(a + r * 3 + 1) * v[1] + xmem(a + r * 3 + 2) * v[2];
 }
 
+//k0 + k1 x + k2 x2 , zero coefficients add nothing (not 0 * inf)
+static INLINE f32 poly2(const f32* k, f32 x, f32 x2)
+{
+	return k[0] + (k[1] != 0 ? k[1] * x : 0.0f) + (k[2] != 0 ? k[2] * x2 : 0.0f);
+}
+
 //one lighting channel , components [c0 , c1) (rgb : 0-3 , alpha : 3-4) , result 0-1
 //lit = clamp(ambient + sum over the light mask of atten * diffuse * light color , 0 , 1) , out = material * lit
 //our choices where the documentation is silent : the normal is renormalized after the normal matrix ,
 //a zero attenuation denominator gives no light , spot/specular cosines and the angular term clamp at 0 ,
-//specular uses the half angle (dir words) and is 0 when the light is behind the surface
+//specular uses the half angle (dir words) and is 0 when the light is behind the surface ,
+//a zero coefficient drops its term (spot off lights , a = 1 0 0 , can leave the dir words unset : 0 * a huge
+//cos^2 would be nan) and a light whose term is still not a number adds nothing (the ambient stays)
 static void light(u32 ctl, u32 ch, const f32* vc, const f32* pe, const f32* n, u32 c0, u32 c1, f32* out)
 {
 	f32 l[4];
@@ -192,16 +200,16 @@ static void light(u32 ctl, u32 ch, const f32* vc, const f32* pe, const f32* n, u
 				cs = dot3(ld, lt->dir);
 				if (cs < 0)
 					cs = 0;
-				den = lt->k[0] + lt->k[1] * dist + lt->k[2] * d2;
+				den = poly2(lt->k, dist, d2);
 			}
 			else
 			{
 				cs = nl > 0 ? dot3(n, lt->dir) : 0.0f;
 				if (cs < 0)
 					cs = 0;
-				den = lt->k[0] + lt->k[1] * cs + lt->k[2] * (cs * cs);
+				den = poly2(lt->k, cs, cs * cs);
 			}
-			num = lt->a[0] + lt->a[1] * cs + lt->a[2] * (cs * cs);
+			num = poly2(lt->a, cs, cs * cs);
 			if (num < 0)
 				num = 0;
 			att = den != 0 ? num / den : 0.0f;
@@ -213,7 +221,11 @@ static void light(u32 ctl, u32 ch, const f32* vc, const f32* pe, const f32* n, u
 			dif = nl > 0 ? nl : 0.0f;
 		f32 f = att * dif;
 		for (u32 c = c0; c < c1; c++)
-			l[c] += f * lt->c[c];
+		{
+			f32 t = f * lt->c[c];
+			if (t == t)
+				l[c] += t;
+		}
 	}
 	for (u32 c = c0; c < c1; c++)
 	{

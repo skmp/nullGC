@@ -2,6 +2,7 @@
 //positions : s16 , u8 , s16 w/ 4 fraction bits , f32 xyz , u16 w/ 2 fraction bits , s8 through a pos matrix
 //picked by a pnmtx index in the stream , index8 s16 , index16 f32 (+ direct nbt , texcoords and a texmtx index
 //in the stream , unused by the pipeline but they have to be skipped right)
+//a display list : quad 8 in quad 0's format , drawn from a list in ram (cp 0x40)
 //colors : rgba8888 , rgb565 , rgb888 , rgb888x , rgba4444 , rgba6666 , index16 rgba8888 , index8 rgb565
 //a quad lands on its pixels only if the position decodes right , its color only if the color decodes right
 //the scene : ortho projection + viewport mapping object x/y to efb pixels , pos matrix 0 identity , one color
@@ -16,6 +17,7 @@
 #define FIFO 0x00400000
 #define FIFO_SIZE 0x10000
 #define ARR 0x00410000
+#define DL 0x00412000
 #define UNC 0xC0000000
 
 #define VCD_LO 0x50
@@ -115,6 +117,16 @@
 	LI32 r29, UNC | ARR + 0x200
 	RH 0xFFFF
 	RH 0x07E0
+	//display list (64 bytes) : nop , quads vat 0 x4 (s16 xy , rgba8888) , nops to the end
+	LI32 r29, UNC | DL
+	RW 0x00800004
+	.irp c, 0, 1, 2, 3
+	RW ((QX(8) + ((\c == 1) || (\c == 2)) * 8) << 16) | (QY + (\c >> 1) * 8)
+	RW 0x2468ACFF
+	.endr
+	.rept 7
+	RW 0
+	.endr
 	sync
 
 	GX_FIFO_INIT FIFO, FIFO_SIZE
@@ -297,6 +309,10 @@
 	GX_U16 0x1234
 	GX_U16 0x5678
 	.endr
+	//q8 : from the display list , w/ q0's vcd
+	GX_CP VCD_LO, (1 << 9) | (1 << 13)
+	GX_CP VCD_HI, 0
+	GX_CALL_DL DL, 64
 	GX_INVAL_VTX
 	GX_DRAW_DONE
 	GX_WAIT_FINISH
@@ -311,6 +327,7 @@
 	PEEK 15, QX(5) + 4, QY + 4, 0x3CC3AA
 	PEEK 16, QX(6) + 4, QY + 4, 0x9AB0C0
 	PEEK 17, QX(7) + 4, QY + 4, 0x00FF00
+	PEEK 18, QX(8) + 4, QY + 4, 0x2468AC
 	//corners inside each quad : the 8x8 extent is right
 	PEEK 20, QX(0), QY, 0x112233
 	PEEK 21, QX(1) + 7, QY + 7, 0x5A595A
@@ -320,10 +337,12 @@
 	PEEK 25, QX(5), QY, 0x3CC3AA
 	PEEK 26, QX(6) + 7, QY + 7, 0x9AB0C0
 	PEEK 27, QX(7), QY + 7, 0x00FF00
+	PEEK 28, QX(8) + 7, QY, 0x2468AC
 	PEEK 30, QX(0) - 1, QY, 0
 	PEEK 31, QX(0), QY - 1, 0
 	PEEK 32, QX(0) + 8, QY + 4, 0
 	PEEK 33, QX(5) + 8, QY + 8, 0
 	PEEK 34, QX(7) + 8, QY + 4, 0
+	PEEK 35, QX(8) + 8, QY + 4, 0
 
 	TEST_END

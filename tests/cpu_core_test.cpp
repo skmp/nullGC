@@ -240,7 +240,7 @@ static void t_ls()
 	CHECK(g_r32(0x1000) == 0x33333333);
 	HID2 &= ~HID2_LCE;
 
-	//gather pipe : bne only while the cpu gathers (hid2[wpe] , wpar at the pi fifo)
+	//gather pipe : a partial burst never sets bne (libogc spins on bne=0 w/ one left)
 	gp_reset();
 	wpar_write(GP_ADDR);
 	HID2 &= ~HID2_WPE;
@@ -250,10 +250,13 @@ static void t_ls()
 	wpar_write(GP_ADDR);
 	CHECK(gc_ctx()->gp_fill == 4);
 	HID2 |= HID2_WPE;
-	CHECK(wpar_read() == (GP_ADDR | WPAR_BNE));
+	CHECK(wpar_read() == GP_ADDR);
+	WriteMem32(0xCC008000, 0x12345678);
+	CHECK(gc_ctx()->gp_fill == 8 && wpar_read() == GP_ADDR);
+	//gathered , a wpar write drops the partial burst
 	wpar_write(0x0C000000);
 	CHECK(gc_ctx()->gp_fill == 0 && wpar_read() == 0x0C000000);
-	//wpar elsewhere : not gathered , bne stays 0
+	//wpar elsewhere : not gathered
 	WriteMem32(0xCC008000, 0x12345678);
 	CHECK(gc_ctx()->gp_fill == 4 && wpar_read() == 0x0C000000);
 	wpar_write(GP_ADDR);

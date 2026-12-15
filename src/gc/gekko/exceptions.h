@@ -82,4 +82,6 @@ void exc_rfi();
 
 //invalid/unimplemented opcode : program exception , or log + stop when cpu_halt_on_invalid
 extern bool cpu_halt_on_invalid;
+//set once cpu_halt_on_invalid stopped the cpu
+extern bool cpu_halted_invalid;
 void cpu_invalid_op(const char* name, u32 op);

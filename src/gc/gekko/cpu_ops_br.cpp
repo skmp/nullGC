@@ -197,6 +197,19 @@ cpu_op(mtmsr)
 	msr_write(rs);
 }
 
+//thermal assist unit (750 um) : w/ thrm3.e on a valid thrm1/2 compares its threshold w/ the junction temperature ,
+//here always done by the time it is read (tiv) , tin : above the threshold (tid 0) or below it (tid 1) .
+//the temperature is a constant , no thermal interrupt (tie) ever
+static u32 thrm_read(u32 reg)
+{
+	u32 v = spr[reg];
+	if (!(spr[SPR_THRM3] & THRM3_E) || !(v & THRM_V))
+		return v;
+	u32 thr = (v & THRM_THR) >> THRM_THR_SHIFT;
+	bool tin = (v & THRM_TID) ? GEKKO_TEMP < thr : GEKKO_TEMP > thr;
+	return v | THRM_TIV | (tin ? THRM_TIN : 0);
+}
+
 //mfspr 0 1 1 1 1 1 D spr 0 1 0 1 0 1 0 0 1 1 0
 cpu_op(mfspr)
 {
@@ -275,10 +288,13 @@ cpu_op(mfspr)
 	case SPR_DABR:
 	case SPR_L2CR:
 	case SPR_ICTC:
-	case SPR_THRM1:
-	case SPR_THRM2:
 	case SPR_THRM3:
 		v = spr[reg];
+		break;
+
+	case SPR_THRM1:
+	case SPR_THRM2:
+		v = thrm_read(reg);
 		break;
 
 	default:
@@ -374,10 +390,14 @@ cpu_op(mtspr)
 	case SPR_DABR:
 	case SPR_L2CR:
 	case SPR_ICTC:
-	case SPR_THRM1:
-	case SPR_THRM2:
 	case SPR_THRM3:
 		spr[reg] = v;
+		break;
+
+	//tin/tiv are the tau's
+	case SPR_THRM1:
+	case SPR_THRM2:
+		spr[reg] = v & ~(THRM_TIN | THRM_TIV);
 		break;
 
 	//mftb numbers , user perf views , unknown

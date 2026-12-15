@@ -625,7 +625,8 @@ cpu_op(isync)
 {
 }
 
-//sync 0 1 1 1 1 1 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 1 0 0 1 0 1 0 1 1 0 0
+//sync 0 1 1 1 1 1 0 0 0 L L 0 0 0 0 0 0 0 0 0 0 1 0 0 1 0 1 0 1 1 0 0
+//l (later isas' lwsync/ptesync) is ignored , sdl2's spinlock issues lwsync on gc
 cpu_op(sync)
 {
 }
@@ -694,8 +695,9 @@ void wpar_write(u32 v)
 	WPAR = v & WPAR_GB_ADDR;
 }
 
-//bne while the gather pipe holds a partial burst
+//bne : full bursts not yet on the bus , never here (each goes out at once)
+//a partial burst does not set it , libogc spins on bne=0 w/ a partial burst left before moving wpar
 u32 wpar_read()
 {
-	return WPAR | (gp_gather_on() && gc_ctx()->gp_fill ? WPAR_BNE : 0);
+	return WPAR;
 }
