@@ -198,6 +198,8 @@ void gc_set_cpu_core(u32 core)
 {
 	if (core == GC_CPU_INTERPRETER)
 		cpu = GetInterpreter();
+	else if (core == GC_CPU_IRINT)
+		cpu = GetIrint();
 	else
 		cpu = GetDynarec();
 }

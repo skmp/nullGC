@@ -1,0 +1,101 @@
+//pass manager , the profiles
+#include "pass.h"
+
+jit_dbg jit_debug;
+
+void jit_debug_env()
+{
+	const char* v = getenv("NGC_JIT_VALIDATE");
+	jit_debug.validate = v && *v && *v != '0';
+	const char* d = getenv("NGC_JIT_DUMP");
+	jit_debug.dump[0] = 0;
+	if (d)
+		snprintf(jit_debug.dump, sizeof(jit_debug.dump), "%s", d);
+}
+
+//pass is in the comma list (or the list is "all")
+bool jit_dump_on(const char* pass)
+{
+	const char* l = jit_debug.dump;
+	if (!*l)
+		return false;
+	if (strcmp(l, "all") == 0)
+		return true;
+	u32 n = strlen(pass);
+	while (*l)
+	{
+		const char* e = strchr(l, ',');
+		u32 k = e ? (u32)(e - l) : (u32)strlen(l);
+		if (k == n && memcmp(l, pass, n) == 0)
+			return true;
+		if (!e)
+			break;
+		l = e + 1;
+	}
+	return false;
+}
+
+bool pm_run(nfn& f, const jit_profile& p, char* err, u32 errcap)
+{
+	if (errcap)
+		err[0] = 0;
+	if (jit_dump_on("form"))
+	{
+		printf("---- form (%s)\n", p.name);
+		nir_dump(f, stdout);
+	}
+	for (u32 i = 0; i < p.npipe; i++)
+	{
+		const jit_pass& x = *p.pipe[i];
+		if (x.needs & ~f.props)
+		{
+			snprintf(err, errcap, "%s: needs props 0x%X , has 0x%X", x.name, x.needs, f.props);
+			return false;
+		}
+		x.run(f, p);
+		f.props = (f.props & ~x.kills) | x.gives;
+		if (f.oflow)
+		{
+			snprintf(err, errcap, "%s: arena overflow", x.name);
+			return false;
+		}
+		if (jit_dump_on(x.name))
+		{
+			printf("---- %s (%s)\n", x.name, p.name);
+			nir_dump(f, stdout);
+		}
+		if (jit_debug.validate)
+		{
+			char e[256];
+			if (!(f.props & P_CFG))
+				cfg_build(f);
+			if (!nir_validate(f, e, sizeof(e)))
+			{
+				snprintf(err, errcap, "after %s: %s", x.name, e);
+				return false;
+			}
+		}
+	}
+	return true;
+}
+
+//---- profiles ----
+static const jit_pass* const pipe_lift[] = { &P_lift };
+static const jit_pass* const pipe_light[] = { &P_gdead, &P_lift, &P_ctrack, &P_dce };
+static const jit_pass* const pipe_full[] = { &P_gdead, &P_lift, &P_ctrack, &P_dce };
+#define NPIPE(a) (u8)(sizeof(a) / sizeof(a[0]))
+
+const jit_profile kIrintInterp = { "irint_interp", GISA_BLK_CAP, 1, false, false, true, false, 0, pipe_lift, NPIPE(pipe_lift) };
+const jit_profile kIrintNoOpt = { "irint_noopt", GISA_BLK_CAP, 1, false, false, false, false, 0, pipe_lift, NPIPE(pipe_lift) };
+const jit_profile kIrint = { "irint", GISA_BLK_CAP, 1, false, false, false, false, 0, pipe_light, NPIPE(pipe_light) };
+const jit_profile kIrintFull = { "irint_full", 255, 16, true, true, false, false, 0, pipe_full, NPIPE(pipe_full) };
+
+static const jit_profile* const profiles[] = { &kIrint, &kIrintNoOpt, &kIrintInterp, &kIrintFull };
+
+const jit_profile* jit_profile_find(const char* name)
+{
+	for (u32 i = 0; i < sizeof(profiles) / sizeof(profiles[0]); i++)
+		if (strcmp(profiles[i]->name, name) == 0)
+			return profiles[i];
+	return 0;
+}

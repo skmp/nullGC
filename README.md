@@ -17,6 +17,7 @@ Core design:
 - **Guest memory** is byte-reversed (negative addressing), so big-endian accesses need no byte swaps. One base register at `ram_top - 4` addresses RAM as `[base - addr]` and the emulator context as `[base + offset]`. RAM sits in a 512 MB fastmem window.
 - **GX FIFO**: the write-gather pipe stores into a FIFO in guest RAM. A second thread consumes it, does T&L and submits screen-space primitives to the backend.
 - **Gekko CPU**: an interpreter first. Paired singles are stored as two doubles. The dynarec comes later, with an IL that also supports a wasm backend and AOT use.
+- **Dynarec status**: P1 of `docs/dynarec/DESIGN.md` (sec. 23). The IR (nir), its passes and the integer, branch/CR/SPR and load/store lifters run through `--cpu irint`, an IR interpreter that is the oracle for the native backends to come; FP/PS run as interpreter calls. Every hw test and every homebrew frame CRC matches the interpreter under it, at 1-3.5x the interpreter's time. No native code yet.
 
 Roadmap:
 0. Portable build: CMake, platform layer, the Python opcode generator in `ovh/`
@@ -53,6 +54,7 @@ nullGC has no descendants. None of its code is known to have gone back into the 
 
 - `src/` is the emulator (CMake, see Building).
   - `src/gc/gekko/`: the Gekko CPU. It has interpreter opcodes, SPRs, and gisa, the opcode table the interpreter (and the coming dynarec) decodes with: `gisa_ops.def` holds one bit-pattern row per op, parsed by `constexpr` code (`gisa_cx.h`) into masks, operand fields, use/def, flags, memory info and a decode tree (`gisa.h` is the API). Events and interrupts are delivered between guest blocks (after a branch or other block-ending op, an exception, or 64 ops), the rule the dynarec will share; `--cpu-exact-events` delivers them after every instruction.
+  - `src/gc/jit/`: nir, the dynarec's IR core (design sec. 3-6). One 16-byte node for guest, mid and host ops, op rows in `ops_*.def`, a text form with a parser and a validator, the pass manager with profiles as data, the region former and the lifter core. `--cpu irint` runs guest code through it: regions are lifted (every instruction the lifters don't cover yet runs as an `interp` node) and interpreted by irint, the oracle the later backends are checked against. `src/gc/jit/README.md` maps the modules.
   - `src/gc/gekko/rec_v1/`: the start of a dynarec, with a block manager, basic blocks and an opcode analyser. It is x86-32 MSVC code and is not built (`NGC_DYNAREC`).
   - `src/il/`: an intermediate language for the dynarec, with a stub compiler. Not built either.
   - `src/gc/{pi,mi,vi,si,exi,dsp,ai,di}/`: the hardware blocks, each with a typed state struct (`<blk>_state.h`) in the context and `<blk>_read/_write` handlers (`src/gc/mmio.h`). `cp/` and `pe/` are register storage until phase 4.

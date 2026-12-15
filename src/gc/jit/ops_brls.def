@@ -1,0 +1,58 @@
+//branch / cr / spr / load-store M ops , owned by the lift_brls module (lift_brls.cpp , ops_brls.cpp has the evals)
+//see nir_ops.inc . design sec. 5 . memory rows : OF_MEMR/OF_MEMW | OF_TIME (mmio sees time) , | OF_TRAP if they can
+//raise (the lifter calls l_sync first , the rows say OF_SYNC)
+//loads , a[0] the ea , the value zero / sign extended to i32 . br : byte reversed . ram w/ the negative addressing
+//layout (gptr) , the rest through the slow path (mmio , gather pipe , locked cache , unmapped) . never raise
+OP(ld8,      L_M, "i32 > i32",         OF_MEMR | OF_TIME,                                      ev_ld8)
+OP(ld16,     L_M, "i32 > i32",         OF_MEMR | OF_TIME,                                      ev_ld16)
+OP(ld16s,    L_M, "i32 > i32",         OF_MEMR | OF_TIME,                                      ev_ld16s)
+OP(ld32,     L_M, "i32 > i32",         OF_MEMR | OF_TIME,                                      ev_ld32)
+OP(ld16br,   L_M, "i32 > i32",         OF_MEMR | OF_TIME,                                      ev_ld16br)
+OP(ld32br,   L_M, "i32 > i32",         OF_MEMR | OF_TIME,                                      ev_ld32br)
+//stores , a[0] the ea , a[1] the value (its low bytes)
+OP(st8,      L_M, "i32 i32 >",         OF_MEMW | OF_TIME | OF_SIDE,                            ev_st8)
+OP(st16,     L_M, "i32 i32 >",         OF_MEMW | OF_TIME | OF_SIDE,                            ev_st16)
+OP(st32,     L_M, "i32 i32 >",         OF_MEMW | OF_TIME | OF_SIDE,                            ev_st32)
+OP(st16br,   L_M, "i32 i32 >",         OF_MEMW | OF_TIME | OF_SIDE,                            ev_st16br)
+OP(st32br,   L_M, "i32 i32 >",         OF_MEMW | OF_TIME | OF_SIDE,                            ev_st32br)
+//constant ea outside ram (aux = ea) : the slow path called directly (mmio , locked cache , ..) , reads have side
+//effects too . gp_w* : the gather pipe (gp_hit) , appends to gp_buf (a burst may go out)
+OP(mmio_r8,  L_M, "> i32",             OF_MEMR | OF_TIME | OF_CALL | OF_SIDE,                  ev_mmio_r8)
+OP(mmio_r16, L_M, "> i32",             OF_MEMR | OF_TIME | OF_CALL | OF_SIDE,                  ev_mmio_r16)
+OP(mmio_r32, L_M, "> i32",             OF_MEMR | OF_TIME | OF_CALL | OF_SIDE,                  ev_mmio_r32)
+OP(mmio_w8,  L_M, "i32 >",             OF_MEMW | OF_TIME | OF_CALL | OF_SIDE,                  ev_mmio_w8)
+OP(mmio_w16, L_M, "i32 >",             OF_MEMW | OF_TIME | OF_CALL | OF_SIDE,                  ev_mmio_w16)
+OP(mmio_w32, L_M, "i32 >",             OF_MEMW | OF_TIME | OF_CALL | OF_SIDE,                  ev_mmio_w32)
+OP(gp_w8,    L_M, "i32 >",             OF_MEMW | OF_TIME | OF_CALL | OF_SIDE,                  ev_gp_w8)
+OP(gp_w16,   L_M, "i32 >",             OF_MEMW | OF_TIME | OF_CALL | OF_SIDE,                  ev_gp_w16)
+OP(gp_w32,   L_M, "i32 >",             OF_MEMW | OF_TIME | OF_CALL | OF_SIDE,                  ev_gp_w32)
+//trapping memory ops , aux = the insn word (alignment dsisr) . al4 : alignment exception unless ea is word aligned
+//(lmw stmw) . lwarx / stwcx. keep the reservation , stwcx. returns 1 if it stored . dcbz : 0xC -> alignment
+OP(al4,      L_M, "i32 >",             OF_SYNC | OF_CALL | OF_TRAP | OF_SIDE,                  ev_al4)
+OP(lwarx,    L_M, "i32 > i32",         OF_MEMR | OF_TIME | OF_SYNC | OF_TRAP | OF_SIDE,        ev_lwarx)
+OP(stwcx,    L_M, "i32 i32 > i1",      OF_MEMW | OF_TIME | OF_SYNC | OF_TRAP | OF_SIDE,        ev_stwcx)
+OP(dcbz,     L_M, "i32 >",             OF_MEMW | OF_TIME | OF_SYNC | OF_TRAP | OF_SIDE,        ev_dcbz)
+//icbi , drops the translations of the line (cpu_code_inval)
+OP(icbi,     L_M, "i32 >",             OF_CALL | OF_SIDE,                                      ev_icbi)
+//time base / dec at this insn's cycle , k : 0 tbl 1 tbu 2 dec
+OP(rdtime,   L_M, "#i8 > i32",         OF_TIME,                                                ev_rdtime)
+//spr storage (spr_ref , aux = the spr number) , the plain ones only (no side effects , not block ending)
+OP(ldspr,    L_M, "> i32",             0,                                                      ev_ldspr)
+OP(stspr,    L_M, "i32 >",             OF_SIDE,                                                ev_stspr)
+//xer : so<<31 | ov<<30 | ca<<29 , | the byte count , bit k , the byte count of a word
+OP(xer_get,  L_M, "i1 i1 i1 > i32",    OF_PURE,                                                ev_xer_get)
+OP(xer_bc,   L_M, "i32 i8 > i32",      OF_PURE,                                                ev_xer_bc)
+OP(xbit,     L_M, "i32 #i8 > i1",      OF_PURE,                                                ev_xbit)
+OP(xer_bcw,  L_M, "i32 > i8",          OF_PURE,                                                ev_xer_bcw)
+//branch condition , ctr and cr bit both : a0 == k[0] && a1 == k[1]
+OP(bcond,    L_M, "i1 i1 #i8 > i1",    OF_PURE,                                                ev_bcond)
+//lr / ctr target , & ~3
+OP(brtgt,    L_M, "i32 > i32",         OF_PURE,                                                ev_brtgt)
+//cr logic , k the truth table : bit (a0<<1 | a1)
+OP(crlog,    L_M, "i1 i1 #i8 > i1",    OF_PURE,                                                ev_crlog)
+//mfcr : a0<<4 | a1 . mtcrf : field (a0 >> k) & 15
+OP(crcat,    L_M, "i32 cr4 > i32",     OF_PURE,                                                ev_crcat)
+OP(crfld,    L_M, "i32 #i8 > cr4",     OF_PURE,                                                ev_crfld)
+//string ops : a0 | (a1 & 0xFF) << k , (a0 >> k) & 0xFF
+OP(str_ins,  L_M, "i32 i32 #i8 > i32", OF_PURE,                                                ev_str_ins)
+OP(str_ext,  L_M, "i32 #i8 > i32",     OF_PURE,                                                ev_str_ext)

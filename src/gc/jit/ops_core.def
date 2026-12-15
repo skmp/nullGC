@@ -1,0 +1,28 @@
+//core ops (nir core) : values , slots , control , the interp fallback . flags and operands in nir.h , irint.cpp
+//runs the ones w/o eval
+//aux : const low 32 bits (a 64 bit const is a[0] pool , aux 0)
+OP(nop,      L_M, ">",                 0,                                                      ev_none)
+OP(const,    L_M, "#i64? > *",         OF_PURE,                                                ev_const)
+OP(copy,     L_M, "* > *",             OF_PURE,                                                ev_copy)
+OP(select,   L_M, "i1 * * > *",        OF_PURE,                                                ev_select)
+//phi : one value per pred , pred order (nfn.pred) , only at the head of a block
+OP(phi,      L_M, "list > *",          OF_PHI,                                                 ev_none)
+OP(ld_slot,  L_M, "slot > *",          OF_SLOTR,                                               ev_none)
+OP(st_slot,  L_M, "slot * >",          OF_SLOTW | OF_SIDE,                                     ev_none)
+//shared by every lifter module (effective addresses , ctr) : the other integer ops are ops_int.def's
+OP(add,      L_M, "i32 i32 > i32",     OF_PURE | OF_COMM,                                      ev_add)
+OP(cmpeq,    L_M, "i32 i32 > i1",      OF_PURE | OF_COMM,                                      ev_cmpeq)
+//cr4 bits , k : 0 lt 1 gt 2 eq 3 so (ppc order in the field)
+OP(crbit,    L_M, "cr4 #i8 > i1",      OF_PURE,                                                ev_crbit)
+OP(crins,    L_M, "cr4 i1 #i8 > cr4",  OF_PURE,                                                ev_crins)
+//guest block head , aux = its pc : entered inside the region , the time check (events at block boundaries , sec. 17)
+OP(gblk,     L_M, ">",                 OF_SYNC | OF_TIME | OF_EXIT | OF_SIDE,                  ev_none)
+//one guest insn by the interpreter , aux = the word , gi = the insn . guest state must be in the context (OF_SYNC) ,
+//it may write any of it . an exception exits at ctx.npc
+OP(interp,   L_M, ">",                 OF_SYNC | OF_CALL | OF_TIME | OF_EXIT | OF_TRAP | OF_MEMR | OF_MEMW | OF_SIDE, ev_none)
+OP(br,       L_M, "blk >",             OF_TERM,                                                ev_none)
+OP(cbr,      L_M, "i1 blk blk >",      OF_TERM,                                                ev_none)
+//exits , a[0] the kind (EK_*) : exit to aux , to ctx.npc (after an interp'd branch / block ender) , to a value
+OP(exit,     L_M, "#i8 >",             OF_TERM | OF_EXIT | OF_SYNC,                            ev_none)
+OP(exit_npc, L_M, "#i8 >",             OF_TERM | OF_EXIT | OF_SYNC,                            ev_none)
+OP(exit_ind, L_M, "i32 #i8 >",         OF_TERM | OF_EXIT | OF_SYNC,                            ev_none)

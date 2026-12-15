@@ -37,5 +37,6 @@ void cpu_code_flush();
 
 cpu_if* GetInterpreter();
 cpu_if* GetDynarec();
+cpu_if* GetIrint();
 
 #define GEKKO_CLOCK (486*1000*1000)

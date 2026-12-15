@@ -1,4 +1,4 @@
-//ngc_unit runner , ngc_unit [name..] runs all or the named tests
+//ngc_unit runner , ngc_unit [--cpu interp|irint] [name..] runs all or the named tests (on that cpu core)
 #include "unit.h"
 #include "gc/gc.h"
 #include "gc/gc_config.h"
@@ -14,9 +14,9 @@ unit_test::unit_test(const char* n, unit_test_fn* f)
 
 static bool wanted(const char* name, int argc, char** argv)
 {
-	if (argc < 2)
+	if (argc < 1)
 		return true;
-	for (int i = 1; i < argc; i++)
+	for (int i = 0; i < argc; i++)
 		if (strcmp(argv[i], name) == 0)
 			return true;
 	return false;
@@ -27,8 +27,24 @@ int main(int argc, char** argv)
 	//fails stay visible if a later check crashes
 	setvbuf(stdout, 0, _IONBF, 0);
 
+	u32 core = GC_CPU_INTERPRETER;
+	argc--;
+	argv++;
+	if (argc >= 2 && strcmp(argv[0], "--cpu") == 0)
+	{
+		if (strcmp(argv[1], "irint") == 0)
+			core = GC_CPU_IRINT;
+		else if (strcmp(argv[1], "interp") != 0)
+		{
+			printf("ngc_unit: no cpu core '%s'\nusage: ngc_unit [--cpu interp|irint] [test..]\n", argv[1]);
+			return 1;
+		}
+		argc -= 2;
+		argv += 2;
+	}
+
 	gc_config_init(&gc_cfg);
-	gc_set_cpu_core(GC_CPU_INTERPRETER);
+	gc_set_cpu_core(core);
 	if (!gc_init())
 	{
 		printf("ngc_unit: gc_init failed\n");
