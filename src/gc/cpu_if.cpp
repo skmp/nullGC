@@ -2,6 +2,7 @@
 //not much about it :p
 #include "cpu_if.h"
 #include "gekko/gekko_int.h"
+#include "jit/cpu_irint.h"
 #ifdef NGC_DYNAREC
 #include "gekko/rec_v1/driver.h"
 #endif
@@ -21,6 +22,11 @@ cpu_if* GetDynarec()
 	EMUWARN("built w/o NGC_DYNAREC, using the interpreter");
 	return &cpu_interpreter;
 #endif
+}
+
+cpu_if* GetIrint()
+{
+	return &cpu_irint;
 }
 
 void cpu_code_inval(u32 pa, u32 len)

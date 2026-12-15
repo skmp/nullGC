@@ -249,6 +249,24 @@ if(NOT CMAKE_CROSSCOMPILING OR CMAKE_CROSSCOMPILING_EMULATOR)
 		else()
 			set_tests_properties(hw_${t} PROPERTIES LABELS smoke)
 		endif()
+		#every hw test again on --cpu irint (gc/jit , the dynarec's ir interpreter) , same expectations
+		if(NOT t_disabled)
+			if(t_wrap)
+				string(REPLACE ";" "|" t_emu "${CMAKE_CROSSCOMPILING_EMULATOR}")
+				set(t_disc)
+				if(t_gcm)
+					set(t_disc ${t_dir}/${t}.gcm)
+				endif()
+				add_test(NAME hw_${t}_irint COMMAND ${CMAKE_COMMAND} -DNGC_EXE=$<TARGET_FILE:nullGC_headless> "-DNGC_EMU=${t_emu}"
+					-DNGC_SRC=${t_src} -DNGC_DOL=${dol} -DNGC_DISC=${t_disc} -DNGC_DISC_DOL=${t_gcm_dol} -DNGC_KNOWN=${t_known}
+					"-DNGC_XARGS=--cpu|irint" -P ${CMAKE_SOURCE_DIR}/hw-tests/run_test.cmake)
+			elseif(t_known)
+				add_test(NAME hw_${t}_irint COMMAND nullGC_headless --test --cpu irint --known-fail ${t_known} ${dol})
+			else()
+				add_test(NAME hw_${t}_irint COMMAND nullGC_headless --test --cpu irint ${dol})
+			endif()
+			set_tests_properties(hw_${t}_irint PROPERTIES LABELS "smoke;irint;jit")
+		endif()
 		#webgpu builds : every gx test again on the webgpu backend (_webgpu) and the compare backend (_cmp , efbs
 		#compared after every draw/op/sync) , same expectations , skipped w/o an adapter
 		if(NGC_GX_WEBGPU AND t MATCHES "^gx_" AND NOT t_disabled)
@@ -290,6 +308,10 @@ if(NOT CMAKE_CROSSCOMPILING OR CMAKE_CROSSCOMPILING_EMULATOR)
 			add_test(NAME hb_${t} COMMAND sh -c "\"$@\"; r=$?; [ $r = 0 ] || echo \"hb: exit $r\"" sh
 				${CMAKE_CROSSCOMPILING_EMULATOR} $<TARGET_FILE:nullGC_headless> --gx-inline --trace-mmio --halt-on-invalid --max-cycles ${cycles} ${NGC_HB}/${dol})
 			set_tests_properties(hb_${t} PROPERTIES LABELS full TIMEOUT 60
+				PASS_REGULAR_EXPRESSION "\n${stop}\ncpu thread term" FAIL_REGULAR_EXPRESSION "hb: exit;not implemented")
+			add_test(NAME hb_${t}_irint COMMAND sh -c "\"$@\"; r=$?; [ $r = 0 ] || echo \"hb: exit $r\"" sh
+				${CMAKE_CROSSCOMPILING_EMULATOR} $<TARGET_FILE:nullGC_headless> --cpu irint --gx-inline --trace-mmio --halt-on-invalid --max-cycles ${cycles} ${NGC_HB}/${dol})
+			set_tests_properties(hb_${t}_irint PROPERTIES LABELS "full;jit" TIMEOUT 120
 				PASS_REGULAR_EXPRESSION "\n${stop}\ncpu thread term" FAIL_REGULAR_EXPRESSION "hb: exit;not implemented")
 		endif()
 	endforeach()
@@ -398,6 +420,13 @@ if(NOT CMAKE_CROSSCOMPILING OR CMAKE_CROSSCOMPILING_EMULATOR)
 				--halt-on-invalid --frame-crc --frames ${nf} ${NGC_HB}/${dol})
 			set_tests_properties(${n} PROPERTIES LABELS full TIMEOUT ${t_tmo}
 				PASS_REGULAR_EXPRESSION "${pass}" FAIL_REGULAR_EXPRESSION "not implemented")
+			#the same fields on --cpu irint (the dynarec's ir interpreter , fp/ps through interp nodes) , inline , native only
+			if(m STREQUAL inline AND NOT hb_slow)
+				add_test(NAME ${n}_irint COMMAND $<TARGET_FILE:nullGC_headless> --cpu irint ${a} ${xa}
+					--halt-on-invalid --frame-crc --frames ${nf} ${NGC_HB}/${dol})
+				set_tests_properties(${n}_irint PROPERTIES LABELS "full;jit" TIMEOUT ${t_tmo}
+					PASS_REGULAR_EXPRESSION "${pass}" FAIL_REGULAR_EXPRESSION "not implemented")
+			endif()
 			if(NGC_GX_WEBGPU AND m IN_LIST wmd)
 				foreach(wb webgpu cmp)
 					set(wa webgpu)

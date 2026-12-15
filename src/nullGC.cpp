@@ -25,6 +25,7 @@ static void usage()
 	printf("  --known-fail ids    with --test , these failing check ids (and only these) still count as a pass\n");
 	printf("  --halt-on-invalid   log + stop on an invalid/unimplemented opcode instead of a program exception , exit 4 (--test does this)\n");
 	printf("  --cpu-exact-events  deliver events/interrupts after any instruction , not only between guest blocks\n");
+	printf("  --cpu name          cpu core : interp (default) , irint (regions lifted to nir , ir interpreted)\n");
 	printf("  --trace-mmio        print every hw register access\n");
 	printf("  --frames N          stop after N vi fields\n");
 	printf("  --dump-frame N f    write vi field N (0 based) to f as a ppm\n");
@@ -113,6 +114,7 @@ int main(int argc, char* argv[])
 	bool headless = false;
 	bool test = false;
 	bool halt_invalid = false;
+	u32 core = GC_CPU_INTERPRETER;
 	u64 max_cycles = 0;
 	u32 known[64];
 	u32 known_cnt = 0;
@@ -136,6 +138,8 @@ int main(int argc, char* argv[])
 			halt_invalid = true;
 		else if (strcmp(a, "--cpu-exact-events") == 0)
 			gc_set_exact_events(true);
+		else if (strcmp(a, "--cpu") == 0 && more && (strcmp(argv[i + 1], "interp") == 0 || strcmp(argv[i + 1], "irint") == 0))
+			core = strcmp(argv[++i], "irint") == 0 ? GC_CPU_IRINT : GC_CPU_INTERPRETER;
 		else if (strcmp(a, "--trace-mmio") == 0)
 			mmio_trace = true;
 		else if (strcmp(a, "--frame-crc") == 0)
@@ -225,7 +229,7 @@ int main(int argc, char* argv[])
 	if (test && max_cycles == 0)
 		max_cycles = 1000000000;
 
-	gc_set_cpu_core(GC_CPU_INTERPRETER);
+	gc_set_cpu_core(core);
 
 	if (!gc_init())
 	{

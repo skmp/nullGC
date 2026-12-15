@@ -1,0 +1,758 @@
+//ssa module (P1) : Braun ssa on lift , the cheap passes (gdead , ctrack w/ seeds + entry guards , dce) , out of ssa ,
+//irint's time (per block charge + refunds) and its events . the multi block fuzz : random programs w/ loops (bdnz) ,
+//forward branches , calls / returns , interp'd ops (fp , cr logic ..) in between , one region by irint vs the
+//interpreter's guest blocks up to the same point (a region exit or the first event boundary) , every profile
+//no regs.h here : its register name macros would hit the gc_context member names
+#include "unit.h"
+#include "jit_fuzz.h"
+#include "gc/gc.h"
+#include "gc/cpu_if.h"
+#include "gc/sched.h"
+#include "gc/gc_context.h"
+#include "gc/mem/gmem.h"
+#include "gc/gekko/spr.h"
+#undef spr
+#include "gc/gekko/cpu_ops.h"
+#include "gc/jit/region.h"
+#include "gc/jit/lift.h"
+#include "gc/jit/ssa.h"
+#include "gc/jit/passes.h"
+#include "gc/jit/irint.h"
+#include "gc/jit/cpu_irint.h"
+#include <cfenv>
+
+static int fails;
+#define CHECK(c) do { if (!(c)) { fails++; printf("FAIL %s:%d : %s\n",__FILE__,__LINE__,#c); } } while(0)
+
+#define PC0 FZ_PC
+#define I_B_SELF 0x48000000u
+
+//test profiles : the full shape w/o passes , w/ out of ssa (the jit pipelines' shape) , slot mode
+static const jit_pass* const pipe_lift[] = { &P_lift };
+static const jit_pass* const pipe_ossa[] = { &P_gdead, &P_lift, &P_ctrack, &P_dce, &P_ossa };
+static const jit_pass* const pipe_lossa[] = { &P_lift, &P_ossa };
+static const jit_profile kFullNoOpt = { "full_noopt", 255, 16, true, true, false, false, 0, pipe_lift, 1 };
+static const jit_profile kFullOssa = { "full_ossa", 255, 16, true, true, false, false, 0, pipe_ossa, 5 };
+static const jit_profile kFullLOssa = { "full_lift_ossa", 255, 16, true, true, false, false, 0, pipe_lossa, 2 };
+static const jit_profile kSlot = { "slot", GISA_BLK_CAP, 1, false, false, false, true, 0, pipe_lift, 1 };
+static const jit_profile kSlotFull = { "slot_full", 255, 16, true, true, false, true, 0, pipe_lift, 1 };
+
+static nir_arena* ar;
+static irx* X;
+static nfn F;
+static char err[256];
+
+static gc_context* C()
+{
+	return gc_ctx();
+}
+
+static void put_code(u32 pc0, const u32* code, u32 n)
+{
+	for (u32 i = 0; i < n; i++)
+		g_w32((pc0 & 0x01FFFFFF) + i * 4, code[i]);
+}
+
+static bool compile(u32 pc, const jit_profile& p)
+{
+	jit_dbg o = jit_debug;
+	jit_debug.validate = true;
+	F.ar = ar;
+	rgn_form(F, pc, p, 0);
+	bool ok = pm_run(F, p, err, sizeof(err));
+	jit_debug = o;
+	if (!ok)
+	{
+		printf("  %s: %s\n", p.name, err);
+		nir_dump(F, stdout);
+		return false;
+	}
+	cfg_build(F);
+	return true;
+}
+
+static u32 count_op(const nfn& f, u32 op, u32 b = NIR_NOBLK)
+{
+	u32 n = 0;
+	for (u32 i = 0; i < f.nseq; i++)
+		if (f.n[f.seq[i]].op == op)
+			n++;
+	if (b != NIR_NOBLK)
+	{
+		n = 0;
+		for (u32 i = blk_beg(f, b); i < blk_lim(f, b); i++)
+			if (f.n[f.seq[i]].op == op)
+				n++;
+	}
+	return n;
+}
+
+//the block whose gblk is at pc
+static u32 blk_of(const nfn& f, u32 pc)
+{
+	for (u32 b = 0; b < f.nb; b++)
+		for (u32 i = blk_beg(f, b); i < blk_lim(f, b); i++)
+			if (f.n[f.seq[i]].op == OP_gblk && f.aux[f.seq[i]] == pc)
+				return b;
+	return NIR_NOBLK;
+}
+
+//---- snapshots (the fuzz harness's compare) ----
+#define CPU_BYTES offsetof(gc_context, cp)
+struct snap
+{
+	u8 ctx[CPU_BYTES];
+	u8 win[FZ_WIN_SIZE];
+};
+static snap s0, s1, s2;
+static void take(snap& s)
+{
+	memcpy(s.ctx, gc_ctx(), CPU_BYTES);
+	memcpy(s.win, gptr(FZ_WIN & 0x01FFFFFF, FZ_WIN_SIZE), FZ_WIN_SIZE);
+}
+static void put(const snap& s)
+{
+	memcpy(gc_ctx(), s.ctx, CPU_BYTES);
+	memcpy(gptr(FZ_WIN & 0x01FFFFFF, FZ_WIN_SIZE), s.win, FZ_WIN_SIZE);
+	//the host rounding mode follows fpscr[rn] (mtfsf .. changed it)
+	static const int rm[4] = { FE_TONEAREST, FE_TOWARDZERO, FE_UPWARD, FE_DOWNWARD };
+	fesetround(rm[gc_ctx()->fpscr & 3]);
+}
+struct cfield
+{
+	const char* name;
+	u32 ofs, size, n;
+};
+#define CF(f, cnt) { #f, (u32)offsetof(gc_context, f), (u32)(sizeof(((gc_context*)0)->f) / (cnt)), cnt }
+static const cfield cfields[] = {
+	CF(fpr, 32), CF(gpr, 32), CF(cr, 8), CF(xer, 1), CF(pc, 1), CF(npc, 1), CF(msr, 1), CF(fpscr, 1), CF(cnt, 1), CF(exc_pending, 1), CF(resv_addr, 1), CF(resv_valid, 1), CF(spr_lr, 1), CF(spr_ctr, 1), CF(spr_srr0, 1), CF(spr_srr1, 1), CF(spr_gqr, 8), CF(spr_hid2, 1), CF(spr_wpar, 1), CF(scyc, 1), CF(snext, 1), CF(mtag, 1), CF(sr, 16), CF(tb_ofs, 1), CF(dec_tick, 1), CF(dec_base, 1), CF(gp_fill, 1), CF(gp_bursts, 1), CF(gp_buf, 1), CF(spr, 1024)
+};
+//noflags : cr , xer , fpscr not compared (an event exit w/o strict flags , d15 : dead flags may be stale there)
+static u32 diff(const snap& a, const snap& b, bool print, bool noflags = false)
+{
+	u32 n = 0;
+	for (u32 i = 0; i < sizeof(cfields) / sizeof(cfields[0]); i++)
+	{
+		const cfield& f = cfields[i];
+		if (noflags && (f.ofs == offsetof(gc_context, cr) || f.ofs == offsetof(gc_context, xer) || f.ofs == offsetof(gc_context, fpscr)))
+			continue;
+		for (u32 k = 0; k < f.n; k++)
+		{
+			u32 o = f.ofs + k * f.size;
+			if (memcmp(a.ctx + o, b.ctx + o, f.size) == 0)
+				continue;
+			if (print && n < 8)
+			{
+				u64 x = 0, y = 0;
+				memcpy(&x, a.ctx + o, f.size > 8 ? 8 : f.size);
+				memcpy(&y, b.ctx + o, f.size > 8 ? 8 : f.size);
+				printf("    %s[%u] : interp %llX , irint %llX\n", f.name, k, (unsigned long long)x, (unsigned long long)y);
+			}
+			n++;
+		}
+	}
+	for (u32 i = 0; i < FZ_WIN_SIZE; i += 4)
+	{
+		if (memcmp(a.win + i, b.win + i, 4) == 0)
+			continue;
+		if (print && n < 8)
+			printf("    ram window +0x%X differs\n", i);
+		n++;
+	}
+	return n;
+}
+
+//the interpreter's guest blocks (gekko_int.cpp) while scyc < lim
+static void interp_to(u64 lim)
+{
+	gc_context* c = C();
+	while (c->scyc < lim)
+	{
+		c->ileft = GISA_BLK_CAP;
+		for (;;)
+		{
+			u32 op = g_fetch32(c->pc);
+			if (op == I_B_SELF)
+			{
+				c->npc = c->pc;
+				c->scyc += 1;
+				break;
+			}
+			c->npc = c->pc + 4;
+			cpu_op_table[gisa::decode(op)](op);
+			c->pc = c->npc;
+			c->scyc += 1;
+			if (--c->ileft == 0)
+				break;
+		}
+	}
+}
+
+//coverage of the fuzz : exits by kind , phis , blocks
+static u32 cov_ek[EK_COUNT], cov_phi, cov_blk, cov_run;
+
+//s0 -> one region by irint (p) vs the interpreter to the same point , false on a difference
+static bool run_cmp(const jit_profile& p, bool print, u32* ek_out = 0)
+{
+	put(s0);
+	if (!compile(C()->pc, p))
+		return false;
+	cov_phi += ssa_st_last.phis - ssa_st_last.trivial;
+	cov_blk += F.nb;
+	cov_run++;
+	u32 ek = irint_run(*X, F);
+	if (ek < EK_COUNT)
+		cov_ek[ek]++;
+	if (ek_out)
+		*ek_out = ek;
+	u64 end = C()->scyc;
+	take(s2);
+	put(s0);
+	interp_to(end < C()->snext ? end : C()->snext);
+	take(s1);
+	u32 d = diff(s1, s2, print, ek == EK_EVENT && !gdead_strict);
+	put(s0);
+	return d == 0;
+}
+
+//---- program generator ----
+static u32 pool[gisa::GOP_COUNT];
+static u32 npool;
+
+static u32 set_fld(u32 w, u32 lo, u32 width, u32 v)
+{
+	u32 m = ((1u << width) - 1) << lo;
+	return (w & ~m) | ((v << lo) & m);
+}
+
+//a straight line op : data r0-r26 , memory bases r28-r31 (+ r27 index)
+static u32 gen_op()
+{
+	for (u32 t = 0; t < 64; t++)
+	{
+		u32 g = pool[fz_rnd() % npool];
+		u32 w = fz_word(g);
+		if (!w)
+			continue;
+		const gisa::op_desc& d = gisa::desc(g);
+		bool mem = (d.flags & (gisa::F_LOAD | gisa::F_STORE | gisa::F_CACHE)) || d.mem;
+		for (u32 i = 0; i < d.nopr; i++)
+		{
+			u32 k = d.opr[i].kind;
+			if (k != gisa::K_rD && k != gisa::K_rS && k != gisa::K_rA && k != gisa::K_rA0 && k != gisa::K_rB)
+				continue;
+			u32 v = fz_rnd() % 8;//few registers : values cross blocks
+			if (mem && (k == gisa::K_rA || k == gisa::K_rA0))
+				v = 28 + fz_rnd() % 4;
+			else if (mem && k == gisa::K_rB)
+				v = 27;
+			w = set_fld(w, d.opr[i].lo, 5, v);
+		}
+		//small displacements : update forms in loops stay in the window
+		for (u32 i = 0; i < d.nopr; i++)
+			if (d.opr[i].kind == gisa::K_d || d.opr[i].kind == gisa::K_d12)
+				w = set_fld(w, d.opr[i].lo, gisa::fwidth(d.opr[i].kind), (fz_rnd() % 128) - 64);
+		if (gisa::decode(w) == g)
+			return w;
+	}
+	return 0x60000000;//nop
+}
+
+static u32 bc_w(u32 bo, u32 bi, s32 disp, u32 lk)
+{
+	return 0x40000000 | (bo << 21) | (bi << 16) | ((u32)disp & 0xFFFC) | lk;
+}
+
+//nb blocks , block i : some ops , then a terminator . loops are bdnz (ctr small at entry , events bound the rest)
+static u32 gen_prog(u32* w)
+{
+	u32 nb = 2 + fz_rnd() % 7;
+	u32 start[16], len[16];
+	u32 n = 0;
+	//layout first : lengths
+	for (u32 b = 0; b < nb; b++)
+	{
+		len[b] = fz_rnd() % 6;
+		start[b] = n;
+		n += len[b] + 1;
+	}
+	for (u32 b = 0; b < nb; b++)
+	{
+		u32 a = start[b];
+		for (u32 i = 0; i < len[b]; i++)
+			w[a + i] = gen_op();
+		u32 at = a + len[b];
+		s32 here = (s32)at * 4;
+		u32 r = fz_rnd() % 16;
+		u32 tb = fz_rnd() % nb;
+		s32 to = (s32)start[tb] * 4 - here;
+		if (r < 5)
+			w[at] = bc_w(16, 0, (s32)start[fz_rnd() % (b + 1)] * 4 - here, 0);//bdnz back (or to itself)
+		else if (r < 9 && tb > b)
+			w[at] = bc_w((fz_rnd() & 1) ? 12 : 4, fz_rnd() % 32, to, 0);//bt / bf forward
+		else if (r < 10 && tb > b)
+			w[at] = 0x48000000 | ((u32)to & 0x03FFFFFC);//b forward
+		else if (r < 11)
+			w[at] = bc_w(20, 0, to, 1);//bl (a call , leaves the region)
+		else if (r < 12)
+			w[at] = 0x4E800020;//blr
+		else if (r < 13)
+			w[at] = bc_w((fz_rnd() & 1) ? 12 : 4, fz_rnd() % 32, to, 0);//bt / bf anywhere (back edges w/o a counter)
+		else
+			w[at] = gen_op();//falls through
+	}
+	w[n++] = I_B_SELF;
+	return n;
+}
+
+static void fz_prog_state()
+{
+	fz_state();
+	gc_context* c = C();
+	for (u32 i = 28; i < 32; i++)
+		c->gpr[i] = FZ_WIN + 0x10000 + (fz_rnd() & 0x7FF0);
+	c->gpr[27] = fz_rnd() & 0xFC;
+	c->spr_ctr = 1 + fz_rnd() % 5;
+	c->spr_lr = PC0 + 4 * (fz_rnd() % 16);
+	c->pc = PC0;
+	c->npc = PC0 + 4;
+	c->snext = c->scyc + 8 + fz_rnd() % ((fz_rnd() & 1) ? 64 : 1500);
+}
+
+static u32 prog_fuzz(const jit_profile* const* profs, u32 np, u32 iters)
+{
+	static u32 w[256];
+	u32 bad = 0, rep = 0;
+	for (u32 it = 0; it < iters; it++)
+	{
+		fz_prog_state();
+		u32 n = gen_prog(w);
+		put_code(PC0, w, n);
+		take(s0);
+		for (u32 i = 0; i < np; i++)
+		{
+			if (run_cmp(*profs[i], false))
+				continue;
+			bad++;
+			if (rep++ >= 3)
+				continue;
+			printf("  prog %s (it %u , snext +%llu) :", profs[i]->name, it, (unsigned long long)(C()->snext - C()->scyc));
+			for (u32 k = 0; k < n; k++)
+				printf(" %08X", w[k]);
+			printf("\n");
+			run_cmp(*profs[i], true);
+			if (rep == 1)
+			{
+				put(s0);
+				jit_dbg o = jit_debug;
+				snprintf(jit_debug.dump, sizeof(jit_debug.dump), "lift,dce,ossa");
+				compile(C()->pc, *profs[i]);
+				jit_debug = o;
+				put(s0);
+			}
+		}
+	}
+	return bad;
+}
+
+static void build_pool()
+{
+	npool = 0;
+	for (u32 g = 0; g < gisa::GOP_COUNT; g++)
+	{
+		const gisa::op_desc& d = gisa::desc(g);
+		if (!fz_safe(g) || (d.flags & (gisa::F_BRANCH | gisa::F_TRAP | gisa::F_PRIV)) || (d.mem & (gisa::MF_MULTI | gisa::MF_STR)))
+			continue;
+		pool[npool++] = g;
+	}
+}
+
+//---- structural tests ----
+#define ADDI(d, a, k) (0x38000000 | ((d) << 21) | ((a) << 16) | ((u32)(k) & 0xFFFF))
+#define BDNZ(disp) bc_w(16, 0, disp, 0)
+
+static void t_ssa_loop()
+{
+	//li r3,0 ; b loop ; loop: addi r3,r3,1 ; addi r5,r5,2 ; addi r7,r6,0 (r6 read only) ; bdnz loop ; b .
+	static const u32 code[] = { ADDI(3, 0, 0), 0x48000004, ADDI(3, 3, 1), ADDI(5, 5, 2), ADDI(7, 6, 0), BDNZ(-12), I_B_SELF };
+	put_code(PC0, code, 7);
+	fz_state();
+	C()->pc = PC0;
+	C()->spr_ctr = 5;
+	C()->snext = C()->scyc + 1000;
+	take(s0);
+	CHECK(compile(PC0, kFullNoOpt));
+	CHECK((F.props & P_SSA) && F.b[0].gpc == 0 && !(F.b[0].fl & BF_GHEAD));
+	u32 h = blk_of(F, PC0 + 8);
+	CHECK(h != NIR_NOBLK && h != 0);
+	//phis for r3 , r5 , ctr in the loop head , not for r6 (read only : trivial , the live in load)
+	u32 nphi = count_op(F, OP_phi, h);
+	CHECK(nphi == 3);
+	CHECK(ssa_st_last.trivial >= 1 && ssa_st_last.livein >= 3);
+	for (u32 i = blk_beg(F, h); i < blk_lim(F, h); i++)
+	{
+		const irn& n = F.n[F.seq[i]];
+		if (n.op == OP_ld_slot)
+			CHECK(false);//no reloads in the loop
+		if (n.op == OP_phi)
+			CHECK((F.aux[F.seq[i]] & SSA_PHI_HOME) && list_len(F, pool_idx(n.a[0])) == F.b[h].npred);
+	}
+	CHECK(run_cmp(kFullNoOpt, true));
+	CHECK(run_cmp(kIrintFull, true));
+	CHECK(run_cmp(kFullOssa, true));
+	CHECK(run_cmp(kFullLOssa, true));
+	CHECK(run_cmp(kSlotFull, true));
+	CHECK(run_cmp(kIrint, true));
+	//out of ssa : no phis , no cross block values (the validator ran) , the stores of the loop carried slots stay
+	put(s0);
+	CHECK(compile(PC0, kFullOssa));
+	CHECK(!(F.props & P_SSA) && count_op(F, OP_phi) == 0);
+	//an event mid loop : the loop head's gblk leaves w/ the values stored
+	for (u32 k = 1; k < 16; k++)
+	{
+		put(s0);
+		C()->snext = C()->scyc + k;
+		take(s0);
+		u32 ek;
+		CHECK(run_cmp(kIrintFull, true, &ek));
+		CHECK(run_cmp(kFullOssa, true));
+	}
+}
+
+//the region entry is a loop head : phis of the preheader's live ins and the back edge
+static void t_ssa_entry_loop()
+{
+	//loop: addi r3,r3,1 ; addi r4,r3,7 ; bdnz loop ; b .
+	static const u32 code[] = { ADDI(3, 3, 1), ADDI(4, 3, 7), BDNZ(-8), I_B_SELF };
+	put_code(PC0, code, 4);
+	fz_state();
+	C()->pc = PC0;
+	C()->spr_ctr = 4;
+	C()->snext = C()->scyc + 1000;
+	take(s0);
+	CHECK(compile(PC0, kIrintFull));
+	u32 h = blk_of(F, PC0);
+	CHECK(h != NIR_NOBLK && h != 0 && F.b[h].npred == 2 && count_op(F, OP_phi, h) == 2);
+	CHECK(run_cmp(kIrintFull, true));
+	CHECK(run_cmp(kFullOssa, true));
+}
+
+//helpers : after an interp'd op the block reads the context again ; a successor's read gets a load before the
+//terminator
+static void t_ssa_forget()
+{
+	//addi r3,r3,1 ; crand 0,1,2 ; addi r5,r3,1 ; bt 0 , +8 ; addi r6,r3,2 ; b .
+	static const u32 code[] = { ADDI(3, 3, 1), 0x4C011202, ADDI(5, 3, 1), bc_w(12, 0, 8, 0), ADDI(6, 3, 2), I_B_SELF };
+	put_code(PC0, code, 6);
+	for (u32 k = 0; k < 8; k++)
+	{
+		fz_state();
+		C()->pc = PC0;
+		C()->snext = C()->scyc + 1000;
+		take(s0);
+		CHECK(run_cmp(kIrintFull, true));
+		CHECK(run_cmp(kFullNoOpt, true));
+		CHECK(run_cmp(kFullOssa, true));
+		CHECK(run_cmp(kIrint, true));
+	}
+	//force the interp path for crand (the interp profile does every insn that way)
+	lift_init();
+	lift_fn* old = lift_table.f[gisa::GOP_crand];
+	lift_table.f[gisa::GOP_crand] = 0;
+	CHECK(compile(PC0, kFullNoOpt));
+	CHECK(count_op(F, OP_interp) == 1);
+	CHECK(run_cmp(kFullNoOpt, true));
+	CHECK(run_cmp(kIrintFull, true));
+	lift_table.f[gisa::GOP_crand] = old;
+}
+
+static void t_ctrack()
+{
+	//li r3,5 ; addi r3,r3,1 ; addi r4,r3,-6 ; b .
+	static const u32 code[] = { ADDI(3, 0, 5), ADDI(3, 3, 1), ADDI(4, 3, -6), I_B_SELF };
+	put_code(PC0, code, 4);
+	fz_state();
+	C()->pc = PC0;
+	take(s0);
+	memset(&pass_st, 0, sizeof(pass_st));
+	CHECK(compile(PC0, kIrint));
+	CHECK(count_op(F, OP_add) == 0);
+	bool s3 = false, s4 = false;
+	for (u32 i = 0; i < F.nseq; i++)
+	{
+		const irn& n = F.n[F.seq[i]];
+		if (n.op == OP_st_slot && slot_of(n.a[0]) == s_gpr(3))
+			s3 = okind(n.a[1]) == K_IMM && imm_val(n.a[1]) == 6;
+		if (n.op == OP_st_slot && slot_of(n.a[0]) == s_gpr(4))
+			s4 = okind(n.a[1]) == K_IMM && imm_val(n.a[1]) == 0;
+	}
+	CHECK(s3 && s4);
+	CHECK(run_cmp(kIrint, true));
+}
+
+//seeds : r13 / r2 / so from the context , an entry guard , EK_PRECOND runs the block w/ the interpreter
+static void t_seed()
+{
+	//addi r3,r13,8 ; addi r4,r2,-4 ; b .  (its own pc : it loses its seeds below)
+	static const u32 code[] = { ADDI(3, 13, 8), ADDI(4, 2, -4), I_B_SELF };
+	const u32 pcs = PC0 + 0x400;
+	put_code(pcs, code, 3);
+	fz_state();
+	C()->pc = pcs;
+	C()->gpr[13] = 0x80401234;
+	C()->gpr[2] = 0x8;
+	C()->snext = C()->scyc + 100000;
+	take(s0);
+	memset(&pass_st, 0, sizeof(pass_st));
+	CHECK(compile(pcs, kIrint));
+	CHECK(pass_st.seeds == 2 && pass_st.guards == 1);
+	bool s3 = false;
+	for (u32 i = 0; i < F.nseq; i++)
+	{
+		const irn& n = F.n[F.seq[i]];
+		if (n.op == OP_st_slot && slot_of(n.a[0]) == s_gpr(3) && okind(n.a[1]) == K_VAL)
+		{
+			const irn& k = F.n[val_id(n.a[1])];
+			s3 = k.op == OP_const && F.aux[val_id(n.a[1])] == 0x8040123C;
+		}
+	}
+	CHECK(s3);
+	CHECK(run_cmp(kIrint, true));
+	//the guard fails : the interpreter runs the block , same result
+	u64 gf = irint_rst.guard_fails;
+	put(s0);
+	C()->gpr[13] = 0x80405678;
+	take(s0);
+	static snap want;
+	interp_to(C()->scyc + 1);
+	take(want);
+	put(s0);
+	u32 ek = irint_run(*X, F);
+	take(s2);
+	CHECK(ek == EK_PRECOND && irint_rst.guard_fails == gf + 1 && diff(want, s2, true) == 0);
+	//a few more : the pc loses its seeds
+	put(s0);
+	bool dropped = false;
+	for (u32 i = 0; i < GUARD_MAXFAIL && !dropped; i++)
+		dropped = ctrack_guard_failed(pcs);
+	CHECK(dropped);
+	memset(&pass_st, 0, sizeof(pass_st));
+	CHECK(compile(pcs, kIrint));
+	CHECK(pass_st.seeds == 0 && pass_st.guards == 0);
+	CHECK(run_cmp(kIrint, true));
+	//so == 0 folds cr0.so of a compare : cmpwi r3,0 ; b .  (so set : no seed)
+	static const u32 cmp[] = { 0x2C030000, I_B_SELF };
+	put_code(pcs + 0x100, cmp, 2);
+	for (u32 so = 0; so < 2; so++)
+	{
+		put(s0);
+		C()->pc = pcs + 0x100;
+		C()->xer.so = (u8)so;
+		take(s0);
+		CHECK(run_cmp(kIrint, true));
+		memset(&pass_st, 0, sizeof(pass_st));
+		CHECK(compile(pcs + 0x100, kIrint));
+		CHECK(so || lift_table.f[gisa::GOP_cmpi] == 0 || pass_st.seeds == 1);
+		CHECK(!so || pass_st.seeds == 0);
+	}
+	//noseed
+	ctrack_seed = false;
+	memset(&pass_st, 0, sizeof(pass_st));
+	put(s0);
+	C()->pc = pcs + 0x100;
+	CHECK(compile(pcs + 0x100, kIrint));
+	CHECK(pass_st.seeds == 0);
+	ctrack_seed = true;
+	put(s0);
+}
+
+static void t_gdead()
+{
+	//addic. r3,r3,1 ; addic. r4,r4,1 ; b .
+	static const u32 code[] = { 0x34630001, 0x34840001, I_B_SELF };
+	put_code(PC0, code, 3);
+	nfn f;
+	f.ar = ar;
+	rgn_form(f, PC0, kIrint, 0);
+	const jit_pass* p = &P_gdead;
+	p->run(f, kIrint);
+	u32 a = f.seq[0], b = f.seq[1];
+	CHECK((f.n[a].fl & NF_NORC) && (f.n[a].fl & NF_NOCA) && !(f.n[b].fl & (NF_NORC | NF_NOCA)));
+	CHECK((f.dead[a] & 0xF0000000u) == 0xF0000000u && (f.dead[a] >> 32) == gisa::XS_CA && f.dead[b] == 0);
+	//a trapping insn in between reads every flag
+	static const u32 trap[] = { 0x34630001, 0x7C83026C, 0x34840001, I_B_SELF };//eciwx r4,r3,r0
+	put_code(PC0, trap, 4);
+	rgn_form(f, PC0, kIrint, 0);
+	p->run(f, kIrint);
+	CHECK(!(f.n[f.seq[0]].fl & (NF_NORC | NF_NOCA)));
+	//a loop : the head's event check sees the continuation only (d15) , unless strict
+	//loop: addic. r3,r3,1 ; bdnz loop ; addic. r4,r4,1 ; b .  -> cr0 / ca of the loop's addic. are read by nothing
+	//but the exit . strict : live at the loop head (an event may be delivered there)
+	static const u32 lp[] = { 0x34630001, BDNZ(-4), 0x34840001, I_B_SELF };
+	put_code(PC0, lp, 4);
+	rgn_form(f, PC0, kIrintFull, 0);
+	p->run(f, kIrintFull);
+	CHECK(f.nb == 2 && (f.n[f.seq[0]].fl & NF_NORC));
+	gdead_strict = true;
+	rgn_form(f, PC0, kIrintFull, 0);
+	p->run(f, kIrintFull);
+	CHECK(!(f.n[f.seq[0]].fl & NF_NORC));
+	gdead_strict = false;
+	fz_state();
+	C()->pc = PC0;
+	C()->spr_ctr = 3;
+	C()->snext = C()->scyc + 100000;
+	take(s0);
+	CHECK(run_cmp(kIrintFull, true));
+	CHECK(run_cmp(kIrint, true));
+}
+
+static void t_dce()
+{
+	//addi r3,r4,1 ; addi r3,r4,2 ; b .  : the first add is dead (r3 written twice , one store)
+	static const u32 code[] = { ADDI(3, 4, 1), ADDI(3, 4, 2), I_B_SELF };
+	put_code(PC0, code, 3);
+	fz_state();
+	C()->pc = PC0;
+	take(s0);
+	CHECK(compile(PC0, kIrintNoOpt));
+	u32 na = count_op(F, OP_add);
+	memset(&pass_st, 0, sizeof(pass_st));
+	CHECK(compile(PC0, kIrint));
+	CHECK(na == 2 && count_op(F, OP_add) == 1 && pass_st.dce >= 1 && (F.props & P_USES));
+	u32 nst = 0;
+	for (u32 i = 0; i < F.nseq; i++)
+		if (F.n[F.seq[i]].op == OP_st_slot)
+			nst++;
+	CHECK(nst == 1);
+	CHECK(run_cmp(kIrint, true));
+}
+
+//irint's time : per block charge , refunds on early exits , exact cycle for time observers mid block
+static void t_time()
+{
+	//addi ; mftb r5 ; addi ; bt 2 , out ; addi ; mftb r6 ; b .   (bt leaves the region in the light profile)
+	static const u32 code[] = { ADDI(3, 3, 1), 0x7CAC42E6, ADDI(3, 3, 1), bc_w(12, 2, 16, 0), ADDI(3, 3, 1), 0x7CCC42E6, I_B_SELF, I_B_SELF };
+	put_code(PC0, code, 8);
+	for (u32 k = 0; k < 6; k++)
+	{
+		fz_state();
+		C()->pc = PC0;
+		C()->snext = C()->scyc + 1 + k * 3;
+		take(s0);
+		CHECK(run_cmp(kIrint, true));
+		CHECK(run_cmp(kIrintFull, true));
+		CHECK(run_cmp(kIrintNoOpt, true));
+		CHECK(run_cmp(kIrintInterp, true));
+	}
+	//dc : sched_next - the charged block end
+	fz_state();
+	C()->pc = PC0;
+	C()->snext = C()->scyc + 1000;
+	u64 t0 = C()->scyc;
+	CHECK(compile(PC0, kIrintNoOpt));
+	irint_run(*X, F);
+	CHECK(C()->dc == (s32)(1000 - 4) && C()->scyc == t0 + 4);
+}
+
+//--cpu irint (full profile , the cache) vs the interpreter : events inside loops
+static u32 ev_pc, ev_r3, ev_n;
+static u64 ev_cyc;
+static void ev_cb(u32 param, u32 late)
+{
+	ev_pc = C()->pc;
+	ev_r3 = C()->gpr[3];
+	ev_cyc = sched_now();
+	ev_n++;
+}
+struct run_res
+{
+	u32 ev_pc, ev_r3, ev_n, r3, r4, r5, pc_end;
+	u64 ev_cyc, cyc;
+};
+static run_res run_prog(cpu_if* core, const u32* code, u32 n, u64 at)
+{
+	cpu_if* old = cpu;
+	cpu = core;
+	gc_reset(0x80003100);
+	put_code(0x80003100, code, n);
+	static const u32 vec[] = { 0x38630064, 0x38630064, I_B_SELF };
+	put_code(0x80000700, vec, 3);
+	C()->gpr[3] = 0;
+	C()->gpr[5] = 0;
+	ev_pc = ev_r3 = ev_n = 0;
+	ev_cyc = 0;
+	sched_add(sched_now() + at, ev_cb, 0);
+	sched_add(sched_now() + at * 3 + 7, ev_cb, 1);
+	gc_set_test_mode(true, 100000);
+	cpu->run();
+	gc_set_test_mode(false, 0);
+	run_res r = { ev_pc, ev_r3, ev_n, C()->gpr[3], C()->gpr[4], C()->gpr[5], C()->pc, ev_cyc, sched_now() };
+	cpu = old;
+	gc_reset(0x80003100);
+	return r;
+}
+
+static void t_cpu_loops()
+{
+	cpu_if* ir = GetIrint();
+	//w/ ngc_unit --cpu irint it is the running core already
+	bool own = cpu != ir;
+	CHECK(!own || ir->init());
+	//li r4,30 ; mtctr r4 ; loop: addi r3,r3,1 ; addi r5,r5,3 ; bdnz loop ; li r4,9 ; loop2: addi r3,r3,2 ; addic. r4,r4,-1 ;
+	//bne loop2 ; tw ; b .
+	static const u32 code[] = { ADDI(4, 0, 30), 0x7C8903A6, ADDI(3, 3, 1), ADDI(5, 5, 3), BDNZ(-8), ADDI(4, 0, 9), ADDI(3, 3, 2), 0x3484FFFF, 0x4082FFF8, 0x7FE00008, I_B_SELF };
+	const jit_profile* profs[] = { &kIrintFull, &kIrint, &kFullOssa };
+	for (u32 pi = 0; pi < 3; pi++)
+	{
+		irint_set_profile(profs[pi]);
+		for (u64 at = 1; at < 160; at += 7)
+		{
+			run_res a = run_prog(GetInterpreter(), code, 11, at), b = run_prog(ir, code, 11, at);
+			bool s = a.ev_pc == b.ev_pc && a.ev_r3 == b.ev_r3 && a.ev_n == b.ev_n && a.r3 == b.r3 && a.r4 == b.r4 && a.r5 == b.r5 && a.pc_end == b.pc_end && a.ev_cyc == b.ev_cyc && a.cyc == b.cyc;
+			CHECK(s);
+			if (!s)
+				printf("  %s at %llu : interp ev %08X r3 %u n %u , end r3 %u r5 %u pc %08X cyc %llu ; irint ev %08X r3 %u n %u , end r3 %u r5 %u pc %08X cyc %llu\n", profs[pi]->name, (unsigned long long)at, a.ev_pc, a.ev_r3, a.ev_n, a.r3, a.r5, a.pc_end, (unsigned long long)a.cyc, b.ev_pc, b.ev_r3, b.ev_n, b.r3, b.r5, b.pc_end, (unsigned long long)b.cyc);
+		}
+	}
+	irint_set_profile(0);
+	if (own)
+		ir->term();
+}
+
+static int t_jit_ssa()
+{
+	fails = 0;
+	if (!ar)
+		ar = nir_arena_new();
+	if (!X)
+		X = irx_new();
+	lift_init();
+	jit_debug_env();
+	build_pool();
+	t_ssa_loop();
+	t_ssa_entry_loop();
+	t_ssa_forget();
+	t_ctrack();
+	t_seed();
+	t_gdead();
+	t_dce();
+	t_time();
+	gc_reset(0x80003100);
+	t_cpu_loops();
+	//the multi block fuzz , every profile
+	static const jit_profile* const profs[] = { &kIrintNoOpt, &kIrint, &kIrintInterp, &kIrintFull, &kFullNoOpt, &kFullOssa, &kFullLOssa, &kSlot, &kSlotFull };
+	u32 np = sizeof(profs) / sizeof(profs[0]);
+	u32 bad = prog_fuzz(profs, np, 1500);
+	//strict flags and no seeds : the other pass variants
+	gdead_strict = true;
+	ctrack_seed = false;
+	bad += prog_fuzz(profs, np, 300);
+	gdead_strict = false;
+	ctrack_seed = true;
+	printf("jit_ssa : %u ops in the program pool , %u runs , %u blocks , %u phis , exits fixed %u cond %u call %u ind %u ret %u exc %u event %u , %u mismatches\n", npool, cov_run, cov_blk, cov_phi, cov_ek[EK_FIXED], cov_ek[EK_COND], cov_ek[EK_CALL], cov_ek[EK_IND], cov_ek[EK_RET], cov_ek[EK_EXC], cov_ek[EK_EVENT], bad);
+	fails += bad;
+	gc_reset(0x80003100);
+	return fails;
+}
+UNIT_TEST(jit_ssa, t_jit_ssa);

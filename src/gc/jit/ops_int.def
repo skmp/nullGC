@@ -1,0 +1,47 @@
+//integer M ops , owned by the lift_int module (lift_int.cpp , ops_int.cpp has the evals) . see nir_ops.inc
+//design sec. 5 . all i32 unless the signature says else ; the logical ops are '*' typed (i32 for gprs , i1 for cr bits)
+//sub a-b . logical : andc a&~b , orc a|~b , nand nor eqv the inverted and or xor
+OP(sub,      L_M, "i32 i32 > i32",       OF_PURE,                                                ev_sub)
+OP(neg,      L_M, "i32 > i32",           OF_PURE,                                                ev_neg)
+OP(and,      L_M, "* * > *",             OF_PURE | OF_COMM,                                      ev_and)
+OP(or,       L_M, "* * > *",             OF_PURE | OF_COMM,                                      ev_or)
+OP(xor,      L_M, "* * > *",             OF_PURE | OF_COMM,                                      ev_xor)
+OP(andc,     L_M, "* * > *",             OF_PURE,                                                ev_andc)
+OP(orc,      L_M, "* * > *",             OF_PURE,                                                ev_orc)
+OP(nand,     L_M, "* * > *",             OF_PURE | OF_COMM,                                      ev_nand)
+OP(nor,      L_M, "* * > *",             OF_PURE | OF_COMM,                                      ev_nor)
+OP(eqv,      L_M, "* * > *",             OF_PURE | OF_COMM,                                      ev_eqv)
+OP(not,      L_M, "* > *",               OF_PURE,                                                ev_not)
+//mul : low 32 bits , mulhs / mulhu the high ones , mulov : the signed product doesn't fit 32 bits (mullwo)
+OP(mul,      L_M, "i32 i32 > i32",       OF_PURE | OF_COMM,                                      ev_mul)
+OP(mulhs,    L_M, "i32 i32 > i32",       OF_PURE | OF_COMM,                                      ev_mulhs)
+OP(mulhu,    L_M, "i32 i32 > i32",       OF_PURE | OF_COMM,                                      ev_mulhu)
+OP(mulov,    L_M, "i32 i32 > i1",        OF_PURE | OF_COMM,                                      ev_mulov)
+//divs : x/0 and 0x80000000/-1 give the sign of a spread (0 / -1) , divu x/0 gives 0 (the interpreter's picks for the
+//undefined results) . divsov : one of those two cases (divwo) , divwuo is cmpeq b,0
+OP(divs,     L_M, "i32 i32 > i32",       OF_PURE,                                                ev_divs)
+OP(divu,     L_M, "i32 i32 > i32",       OF_PURE,                                                ev_divu)
+OP(divsov,   L_M, "i32 i32 > i1",        OF_PURE,                                                ev_divsov)
+OP(clz,      L_M, "i32 > i32",           OF_PURE,                                                ev_clz)
+OP(sext8,    L_M, "i32 > i32",           OF_PURE,                                                ev_sext8)
+OP(sext16,   L_M, "i32 > i32",           OF_PURE,                                                ev_sext16)
+//rotates , count & 31 . aux = the mask : rotlmask (rlwinm , rlwnm) rotl(a,n) & m , rotlmi (rlwimi) rotl(a,n) & m | c & ~m
+OP(rotl,     L_M, "i32 i32 > i32",       OF_PURE,                                                ev_rotl)
+OP(rotlmask, L_M, "i32 i32 > i32",       OF_PURE,                                                ev_rotlmask)
+OP(rotlmi,   L_M, "i32 i32 i32 > i32",   OF_PURE,                                                ev_rotlmi)
+//shifts , 6 bit counts : 32..63 give 0 (slw srw) or the sign (sraw) . sar_ca : xer[ca] of sraw (negative and a 1
+//shifted out)
+OP(slw,      L_M, "i32 i32 > i32",       OF_PURE,                                                ev_slw)
+OP(srw,      L_M, "i32 i32 > i32",       OF_PURE,                                                ev_srw)
+OP(sraw,     L_M, "i32 i32 > i32",       OF_PURE,                                                ev_sraw)
+OP(sar_ca,   L_M, "i32 i32 > i1",        OF_PURE,                                                ev_sar_ca)
+//carry chains , result 1 is the carry out : addc a+b , adde a+b+c , subfc b-a (= ~a+b+1) , subfe ~a+b+c
+OP(addc,     L_M, "i32 i32 > i32 i1",    OF_PURE | OF_COMM,                                      ev_addc)
+OP(adde,     L_M, "i32 i32 i1 > i32 i1", OF_PURE,                                                ev_adde)
+OP(subfc,    L_M, "i32 i32 > i32 i1",    OF_PURE,                                                ev_subfc)
+OP(subfe,    L_M, "i32 i32 i1 > i32 i1", OF_PURE,                                                ev_subfe)
+//signed overflow of r = a + b (+ c) : a , b same sign and r not (subf forms pass ~a)
+OP(ovadd,    L_M, "i32 i32 i32 > i1",    OF_PURE,                                                ev_ovadd)
+//compares -> cr field , the third operand is xer[so] (the field's so bit) . cmp4s signed , cmp4u unsigned
+OP(cmp4s,    L_M, "i32 i32 i1 > cr4",    OF_PURE,                                                ev_cmp4s)
+OP(cmp4u,    L_M, "i32 i32 i1 > cr4",    OF_PURE,                                                ev_cmp4u)

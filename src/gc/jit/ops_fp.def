@@ -1,0 +1,2 @@
+//fp / ps M ops (reserved , later phases) : fadd fsub fmul fdiv fmadd rnd_s fneg fabs fnabs fsel fctiw fctiwz lfs_cvt
+//stfs_cvt fres frsqrte quant_ld quant_st fpscr_* (design sec. 5) . until then fp/ps insns run through interp
