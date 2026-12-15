@@ -279,13 +279,9 @@ if(NOT CMAKE_CROSSCOMPILING OR CMAKE_CROSSCOMPILING_EMULATOR)
 	#while the vi retrace handler runs every field (di1 ack) ; checked at 32M after a full retrace following the si setup.
 	#later (~140M , field 17) gx init ends with a draw done (bp 0x45 = 2 via the gather pipe) , the gx consumer raises pe finish
 	#and it goes on drawing frames (draw done + pe isr each frame) ; inline here , hb_240p_menu_threaded runs the gx thread
-	#swiss : loader stub (gc check : the pi bus error on 0x10000000) , rfi to real mode , dsp reset ,
-	#then the lzma unpack (~300M cycles , silent) , checked early in the unpack. past it (~400M+) swiss runs dsp/si/vi init ,
-	#clears its xfb (black fields from ~field 52) and probes si channels every retrace
 	set(NGC_HB ${CMAKE_SOURCE_DIR}/hw-tests/homebrew/bins)
 	set(NGC_HB_240p 240p/240pSuite-1.10b.dol 32000000 "mmio: w32 0xCC006430 = 0xF60280\n.*\nmmio: w16 0xCC002034 = 0x1001\nmmio: r16 0xCC002038 = 0x0\nmmio: r16 0xCC00203C = 0x0\nmmio: r16 0xCC00203C = 0x0")
-	set(NGC_HB_swiss swiss/swiss_r2174.dol 1000000 "mmio: r32 0x0C005008 = 0x[0-9A-F]+")
-	foreach(t 240p swiss)
+	foreach(t 240p)
 		list(GET NGC_HB_${t} 0 dol)
 		list(GET NGC_HB_${t} 1 cycles)
 		list(GET NGC_HB_${t} 2 stop)
@@ -297,44 +293,124 @@ if(NOT CMAKE_CROSSCOMPILING OR CMAKE_CROSSCOMPILING_EMULATOR)
 				PASS_REGULAR_EXPRESSION "\n${stop}\ncpu thread term" FAIL_REGULAR_EXPRESSION "hb: exit;not implemented")
 		endif()
 	endforeach()
-	#240p rendered through gx (sw backend) : field 120 is the "presents" fade , the menu is up and still from field 139
-	#(tens of seconds native , minutes under qemu or a sanitizer) . the threaded run must give the same fields at the same numbers
-	#(the cpu syncs w/ the gx thread at every point it can observe it)
-	if(EXISTS ${NGC_HB}/240p/240pSuite-1.10b.dol)
-		#(the native timeout has room for loaded machines , the run is ~40 s on one)
-		set(t_tmo 180)
-		set(w_tmo 600)
-		if(CMAKE_CROSSCOMPILING_EMULATOR OR CMAKE_CXX_FLAGS MATCHES "sanitize")
-			set(t_tmo 600)
-			set(w_tmo 3600)
+	#rendered through gx (sw backend) , frame crcs at given fields (tens of seconds native , minutes under qemu or a sanitizer) .
+	#the threaded run must give the same fields at the same numbers (the cpu syncs w/ the gx thread at every point it can
+	#observe it) , webgpu builds run both again on the webgpu backend (_webgpu) and the compare backend (_cmp , efbs compared
+	#after every draw/op/sync)
+	#240p : field 120 is the "presents" fade , the menu is up and still from field 139
+	#swiss : loader stub (gc check : the pi bus error on 0x10000000) , rfi to real mode , dsp reset , the lzma unpack
+	#(~300M cycles) , then dsp/si/vi init , the ui draw thread (its title bar reads the cpu temperature through the tau) ,
+	#device probes (dvd reset) ; the device selection screen is up from field 125 (both fields of a frame , the clock ticks at
+	#185) . --rtc 0 : swiss shows its build time for a clock that is behind it , the same on every host
+	#(the native timeout has room for loaded machines , the runs are ~15-40 s on one)
+	set(t_tmo 180)
+	set(w_tmo 600)
+	set(hb_slow OFF)
+	if(CMAKE_CROSSCOMPILING_EMULATOR OR CMAKE_CXX_FLAGS MATCHES "sanitize")
+		set(t_tmo 600)
+		set(w_tmo 3600)
+		set(hb_slow ON)
+	endif()
+	#name : dol , fields , extra args (| separated) , pass regex , modes (inline|threaded) , webgpu compare mode ,
+	#modes w/ the webgpu runs
+	set(NGC_HBF_240p_menu 240p/240pSuite-1.10b.dol 141 ""
+		"vi: field 120 crc 0xDBE4B19D\n(.*\n)*vi: field 139 crc 0x687136A3\n(.*\n)*vi: field 140 crc 0x687136A3\n"
+		"inline|threaded" every "inline|threaded")
+	set(NGC_HBF_swiss swiss/swiss_r2174.dol 128 "--rtc|0"
+		"vi: field 125 crc 0x04A96C0A\n(.*\n)*vi: field 126 crc 0x88E2CDAF\n(.*\n)*vi: field 127 crc 0x04A96C0A\n"
+		"inline|threaded" every "inline|threaded")
+	set(hbf 240p_menu swiss)
+	#3d demos (grrlib/opengx , see hw-tests/homebrew) : two fields of the 3d scene , the first ~30 fields in (everything is
+	#up by field 12) ; unlimited3d's 2d intro fades for ~380 fields , its cube trail is checked at 399/400 (no threaded run ,
+	#25-60 s native depending on the host load , above the ~30 s the others keep to) . the heavy ones compare at syncs only
+	#(copies , draw done) , every draw is ~10x slower there . webgpu runs inline only (the threaded sw run already shows
+	#the threaded consumer gives the same fields) . under qemu or a sanitizer (~20x slower) the demos run inline only and
+	#unlimited3d not at all
+	set(hb3d
+		"3D_CubedTileDemo grrlib/3D_CubedTileDemo/3D_CubedTileDemo.dol 31 29 0xE8847A36 30 0x1B2553A6 inline|threaded sync"
+		"3D_Light1 grrlib/3D_Light1/3D_Light1.dol 31 29 0x1D5467D9 30 0x8218D157 inline|threaded every"
+		"3D_Light2 grrlib/3D_Light2/3D_Light2.dol 31 29 0x1F080BC5 30 0x03A29056 inline|threaded every"
+		"3D_Light3 grrlib/3D_Light3/3D_Light3.dol 31 29 0x03FEF49B 30 0xACDD60D4 inline|threaded every"
+		"3D_Light4 grrlib/3D_Light4/3D_Light4.dol 31 29 0xF1AFBF70 30 0x4906FBDC inline|threaded every"
+		"3D_sample1 grrlib/3D_sample1/3D_sample1.dol 31 29 0xE0930FEF 30 0x77164314 inline|threaded every"
+		"3D_sample2 grrlib/3D_sample2/3D_sample2.dol 31 29 0xEC8DD4E2 30 0x0CB2F801 inline|threaded every"
+		"3D_sample3 grrlib/3D_sample3/3D_sample3.dol 31 29 0x7A24C5F9 30 0xD40E6CF6 inline|threaded sync"
+		"3D_sample4 grrlib/3D_sample4/3D_sample4.dol 31 29 0x3BF213A3 30 0x402BE508 inline|threaded every"
+		"3D_sample5 grrlib/3D_sample5/3D_sample5.dol 31 29 0x236C8E0A 30 0x12126E3D inline|threaded every"
+		"unlimited3d grrlib/unlimited3d/unlimited3d.dol 401 399 0xD5E4773F 400 0x43CE45A0 inline sync"
+		"cube_tex opengx/cube_tex/cube_tex.dol 31 29 0xD2562725 30 0x09512197 inline|threaded every"
+		"fbo opengx/fbo/fbo.dol 31 29 0xD04E1373 30 0xB170CBBF inline|threaded every"
+		"gl2gears opengx/gl2gears/gl2gears.dol 31 29 0x126022F6 30 0x3FB5D203 inline|threaded every"
+	)
+	foreach(e ${hb3d})
+		string(REPLACE " " ";" e "${e}")
+		list(GET e 0 t)
+		list(GET e 1 dol)
+		list(GET e 2 nf)
+		list(GET e 3 f1)
+		list(GET e 4 c1)
+		list(GET e 5 f2)
+		list(GET e 6 c2)
+		list(GET e 7 md)
+		list(GET e 8 cm)
+		if(hb_slow)
+			if(nf GREATER 200)
+				continue()
+			endif()
+			set(md inline)
 		endif()
-		foreach(m inline threaded)
-			set(n hb_240p_menu)
+		set(NGC_HBF_${t} ${dol} ${nf} "--rtc|0" "vi: field ${f1} crc ${c1}\n(.*\n)*vi: field ${f2} crc ${c2}\n" "${md}" ${cm} inline)
+		list(APPEND hbf ${t})
+	endforeach()
+	#pad input : 3D_Light1 w/ A+B held from field 20 (both point lights ; grrlib's lights have the spot off and their
+	#dir words unset , stack garbage up to ~1e35 , see light() in gx/xf/xf.cpp) , 3D_Light3 w/ A held (shininess 90)
+	set(md "inline|threaded")
+	if(hb_slow)
+		set(md inline)
+	endif()
+	set(NGC_HBF_3D_Light1_ab grrlib/3D_Light1/3D_Light1.dol 102 "--rtc|0|--input|inline:20 a+b"
+		"vi: field 40 crc 0xFE468723\n(.*\n)*vi: field 100 crc 0xC87A9296\n" "${md}" every inline)
+	set(NGC_HBF_3D_Light3_a grrlib/3D_Light3/3D_Light3.dol 102 "--rtc|0|--input|inline:20 a"
+		"vi: field 100 crc 0x5DEC5632\n(.*\n)*vi: field 101 crc 0x9034BD3C\n" "${md}" every inline)
+	list(APPEND hbf 3D_Light1_ab 3D_Light3_a)
+	foreach(t ${hbf})
+		list(GET NGC_HBF_${t} 0 dol)
+		list(GET NGC_HBF_${t} 1 nf)
+		list(GET NGC_HBF_${t} 2 xa)
+		list(GET NGC_HBF_${t} 3 pass)
+		list(GET NGC_HBF_${t} 4 md)
+		list(GET NGC_HBF_${t} 5 cm)
+		list(GET NGC_HBF_${t} 6 wmd)
+		string(REPLACE "|" ";" xa "${xa}")
+		string(REPLACE "|" ";" md "${md}")
+		string(REPLACE "|" ";" wmd "${wmd}")
+		if(NOT EXISTS ${NGC_HB}/${dol})
+			continue()
+		endif()
+		foreach(m ${md})
+			set(n hb_${t})
 			set(a --gx-inline)
 			if(m STREQUAL threaded)
-				set(n hb_240p_menu_threaded)
+				set(n hb_${t}_threaded)
 				set(a)
 			endif()
-			add_test(NAME ${n} COMMAND ${CMAKE_CROSSCOMPILING_EMULATOR} $<TARGET_FILE:nullGC_headless> ${a}
-				--halt-on-invalid --frame-crc --frames 141 ${NGC_HB}/240p/240pSuite-1.10b.dol)
+			add_test(NAME ${n} COMMAND ${CMAKE_CROSSCOMPILING_EMULATOR} $<TARGET_FILE:nullGC_headless> ${a} ${xa}
+				--halt-on-invalid --frame-crc --frames ${nf} ${NGC_HB}/${dol})
 			set_tests_properties(${n} PROPERTIES LABELS full TIMEOUT ${t_tmo}
-				PASS_REGULAR_EXPRESSION "vi: field 120 crc 0xDBE4B19D\n(.*\n)*vi: field 139 crc 0x687136A3\n(.*\n)*vi: field 140 crc 0x687136A3\n"
-				FAIL_REGULAR_EXPRESSION "not implemented")
-			#the same frames from the webgpu backend (_webgpu) and the compare backend (_cmp , efbs compared after every
-			#draw/op/sync)
-			if(NGC_GX_WEBGPU)
+				PASS_REGULAR_EXPRESSION "${pass}" FAIL_REGULAR_EXPRESSION "not implemented")
+			if(NGC_GX_WEBGPU AND m IN_LIST wmd)
 				foreach(wb webgpu cmp)
 					set(wa webgpu)
 					if(wb STREQUAL cmp)
-						set(wa sw+webgpu --gx-compare every)
+						set(wa sw+webgpu --gx-compare ${cm})
 					endif()
-					add_test(NAME ${n}_${wb} COMMAND $<TARGET_FILE:nullGC_headless> ${a} --gx-backend ${wa}
-						--halt-on-invalid --frame-crc --frames 141 ${NGC_HB}/240p/240pSuite-1.10b.dol)
+					add_test(NAME ${n}_${wb} COMMAND $<TARGET_FILE:nullGC_headless> ${a} ${xa} --gx-backend ${wa}
+						--halt-on-invalid --frame-crc --frames ${nf} ${NGC_HB}/${dol})
 					set_tests_properties(${n}_${wb} PROPERTIES LABELS webgpu TIMEOUT ${w_tmo}
-						PASS_REGULAR_EXPRESSION "vi: field 120 crc 0xDBE4B19D\n(.*\n)*vi: field 139 crc 0x687136A3\n(.*\n)*vi: field 140 crc 0x687136A3\n"
+						PASS_REGULAR_EXPRESSION "${pass}"
 						FAIL_REGULAR_EXPRESSION "not implemented;gx-compare: first mismatch;gx: webgpu: error;gx: webgpu: device lost" SKIP_REGULAR_EXPRESSION "gx: webgpu: no adapter")
 				endforeach()
 			endif()
 		endforeach()
-	endif()
+	endforeach()
 endif()
