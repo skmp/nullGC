@@ -2,7 +2,7 @@
 #include "types.h"
 #include "exi_state.h"
 
-//exi : external interface : 3 channels , 0xCC006800 , 32 bit regs , channel n at n*0x14
+//exi : external interface : 3 channels , 0xCC006800 , 32 bit regs , channel n at n*0x14 , repeated every 0x40
 //interrupt : PI_INT_EXI (level , any channel w/ a status bit and its enable set)
 //devices (exi_dev.h) :
 //  ch0 dev0 memory card slot a (empty) , ch0 dev1 ipl rom/rtc/sram/uart , ch0 dev2 ad16
@@ -15,6 +15,7 @@
 #define EXI_CR 0x0C
 #define EXI_DATA 0x10
 #define EXI_CHAN_SIZE 0x14
+#define EXI_MIRROR 0x40	//our choice , libogc2 only shows +0x80 (a 0x80 period gives the same there)
 
 //csr bits
 #define EXI_CSR_EXIMSK 0x0001//device interrupt enable

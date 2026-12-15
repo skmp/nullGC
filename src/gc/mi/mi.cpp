@@ -24,6 +24,8 @@ static u16* mi_reg(u32 off)
 		return &mi.fault_addr[0];
 	case 0x24:
 		return &mi.fault_addr[1];
+	case MI_MEM_CFG:
+		return &mi.mem_cfg;
 	}
 	return 0;
 }
@@ -69,6 +71,7 @@ bool mi_init()
 void mi_reset()
 {
 	memset(&mi, 0, sizeof(mi));
+	mi.mem_cfg = MI_MEM_24MB;
 }
 
 void mi_term()

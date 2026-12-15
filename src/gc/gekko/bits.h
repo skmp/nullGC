@@ -116,6 +116,19 @@
 #define HID2_DCMEE 0x00020000
 #define HID2_DQOEE 0x00010000
 
+//thrm1/thrm2 (spr 1020/1021) , thermal assist unit thresholds
+#define THRM_TIN 0x80000000	//0 crossed the threshold (read only , valid w/ tiv)
+#define THRM_TIV 0x40000000	//1 tin valid (read only)
+#define THRM_THR 0x3F800000	//2-8 threshold , degrees c
+#define THRM_THR_SHIFT 23
+#define THRM_TID 0x00000004	//29 0 = tin when above the threshold , 1 = below
+#define THRM_TIE 0x00000002	//30 interrupt enable
+#define THRM_V 0x00000001	//31 valid
+
+//thrm3 (spr 1022)
+#define THRM3_SITV 0x00003FFE	//18-30 sample interval
+#define THRM3_E 0x00000001	//31 tau enable
+
 //wpar (spr 921)
 #define WPAR_GB_ADDR 0xFFFFFFE0	//gather buffer address
 #define WPAR_BNE 0x00000001	//buffer not empty (read only)

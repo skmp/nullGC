@@ -328,6 +328,26 @@ static void t_gecko()
 	gc_cfg.usbgecko = false;
 }
 
+//the regs repeat every 0x40 (our period , libogc2 only shows +0x80) : its EXI_Sync polls tstart through 0x8C + ch*0x14
+static void t_mirror()
+{
+	gc_reset(0x80003100);
+	WriteMem32(EXI(0, EXI_CSR), CS(1));
+	CHECK(ReadMem32(EXI(0, EXI_CSR) + 0x40) == ReadMem32(EXI(0, EXI_CSR)));
+	WriteMem32(EXI(2, EXI_MAR) + 0x80, 0x00123460);
+	CHECK(ReadMem32(EXI(2, EXI_MAR)) == 0x00123460);
+	CHECK(ReadMem32(EXI(2, EXI_MAR) + 0x3C0) == 0x00123460);
+	//sram read command at 1 mhz , busy seen through the mirror until the bytes are out
+	WriteMem32(EXI(0, EXI_DATA), 0x20000100);
+	WriteMem32(EXI(0, EXI_CR), IMM(EXI_WRITE, 4));
+	CHECK(ReadMem32(EXI(0, EXI_CR) + 0x80) & EXI_CR_TSTART);
+	CHECK(wait(0) == exi_xfer_cycles(4, 0));
+	CHECK(ReadMem32(EXI(0, EXI_CR) + 0x80) == ReadMem32(EXI(0, EXI_CR)));
+	CHECK(!(ReadMem32(EXI(0, EXI_CR) + 0x80) & EXI_CR_TSTART));
+	WriteMem32(EXI(0, EXI_CSR) + 0x40, 0);
+	CHECK((ReadMem32(EXI(0, EXI_CSR)) & ~EXI_CSR_ROMDIS) == EXI_CSR_TCINT);
+}
+
 static int exi_tests()
 {
 	fails = 0;
@@ -338,6 +358,7 @@ static int exi_tests()
 	t_font();
 	t_uart_ad16();
 	t_gecko();
+	t_mirror();
 	gc_reset(0x80003100);
 	return fails;
 }

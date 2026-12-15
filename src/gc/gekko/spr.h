@@ -59,6 +59,9 @@
 //gekko pvr
 #define GEKKO_PVR 0x00083214
 
+//junction temperature the tau sees , degrees c
+#define GEKKO_TEMP 40
+
 //plain storage , tb/dec are not in spr[] (gekko/timer.h) , xer is split (regs.h)
 #define lr spr[SPR_LR]
 #define ctr spr[SPR_CTR]

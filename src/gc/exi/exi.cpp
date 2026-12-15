@@ -229,8 +229,10 @@ static void exi_w32(u32 off, u32 v)
 	mmio_unknown(MMIO_EXI, off, 4, true, v);
 }
 
+//the regs repeat every EXI_MIRROR bytes over the block (libogc2's EXI_Sync polls cr through 0x8C+)
 u32 exi_read(u32 off, u32 sz)
 {
+	off &= EXI_MIRROR - 1;
 	return mmio_rd32(off, sz, exi_r32);
 }
 
@@ -243,6 +245,7 @@ static u32 exi_r32_merge(u32 off)
 
 void exi_write(u32 off, u32 v, u32 sz)
 {
+	off &= EXI_MIRROR - 1;
 	mmio_wr32(off, v, sz, exi_r32_merge, exi_w32);
 }
 
