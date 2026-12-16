@@ -25,6 +25,9 @@ u32 irint_run(irx& x, const nfn& f);
 //value of operand o as a ty (zero extended / masked)
 u64 irint_opnd(irx& x, const nfn& f, opnd o, u32 ty);
 u64 ty_mask(u32 ty, u64 v);
+//the guest block at ctx.pc by the interpreter (its loop body , cap / exact events / 'b .' as it does) ,
+//EK_PRECOND (or EK_STOPB in test mode at a 'b .') : guard failures , cpu_jit's fallbacks
+u32 irint_interp_blk();
 //a node's results after a run (tests)
 u64 irint_val(irx& x, u32 id, u32 res);
 //stats

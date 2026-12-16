@@ -184,11 +184,10 @@ static rcode* rc_compile(u32 pc, u32 rfl)
 	return rc_freeze(*f, rfl);
 }
 
-//---- cpu_if ----
-static bool irint_init()
+//the cache is shared by --cpu irint and --cpu jit's fallback , and tests init irint over a running jit core : counted
+static u32 rc_users;
+bool irint_cache_init()
 {
-	if (!int_cpu_init())
-		return false;
 	jit_debug_env();
 	const char* pn = getenv("NGC_IRINT_PROFILE");
 	if (pn && *pn)
@@ -211,20 +210,48 @@ static bool irint_init()
 		verify(rc_mem != 0);
 	}
 	rc_flush();
-	ngc_log("irint init (%s)", prof->name);
+	rc_users++;
 	return true;
 }
 
-static void irint_term()
+void irint_cache_term()
 {
+	if (rc_users && --rc_users)
+		return;
 	ngc_log("irint : %llu compiles , %llu failed , %llu stale , %llu flushes , %llu invals", (unsigned long long)irint_st.compiles, (unsigned long long)irint_st.fails, (unsigned long long)irint_st.stale, (unsigned long long)irint_st.flushes, (unsigned long long)irint_st.invals);
-	int_cpu_term();
 	free(rc_mem);
 	rc_mem = 0;
 	irx_free(X);
 	X = 0;
 	nir_arena_free(ar);
 	ar = 0;
+}
+
+u32 irint_region(u32 rfl)
+{
+	gc_context* c = gc_ctx();
+	rcode* r = rc_find(c->pc, c->mtag, rfl);
+	if (!r)
+		r = rc_compile(c->pc, rfl);
+	irint_st.runs++;
+	return irint_run(*X, r->f);
+}
+
+//---- cpu_if ----
+static bool irint_init()
+{
+	if (!int_cpu_init())
+		return false;
+	if (!irint_cache_init())
+		return false;
+	ngc_log("irint init (%s)", prof->name);
+	return true;
+}
+
+static void irint_term()
+{
+	irint_cache_term();
+	int_cpu_term();
 }
 
 static void irint_reset(u32 reset_vector)
@@ -271,16 +298,13 @@ static void irint_thread_run()
 					sched_break();
 					break;
 				}
+				//nothing runs until the next event : skip to it (the same as one cycle at a time)
 				c->npc = c->pc;
-				c->scyc += 1;
+				c->scyc = c->snext;
 				continue;
 			}
 			u32 rfl = (int_stop_on_self_branch ? (u32)RF_STOPB : 0u) | (int_exact_events ? (u32)RF_EXACT : 0u);
-			rcode* r = rc_find(c->pc, c->mtag, rfl);
-			if (!r)
-				r = rc_compile(c->pc, rfl);
-			irint_st.runs++;
-			u32 ek = irint_run(*X, r->f);
+			u32 ek = irint_region(rfl);
 			if (ek == EK_STOPB)
 			{
 				b_cpu_run = false;

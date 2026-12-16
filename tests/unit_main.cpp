@@ -1,4 +1,4 @@
-//ngc_unit runner , ngc_unit [--cpu interp|irint] [name..] runs all or the named tests (on that cpu core)
+//ngc_unit runner , ngc_unit [--cpu interp|irint|jit] [name..] runs all or the named tests (on that cpu core)
 #include "unit.h"
 #include "gc/gc.h"
 #include "gc/gc_config.h"
@@ -34,9 +34,11 @@ int main(int argc, char** argv)
 	{
 		if (strcmp(argv[1], "irint") == 0)
 			core = GC_CPU_IRINT;
+		else if (strcmp(argv[1], "jit") == 0 && gc_jit_available())
+			core = GC_CPU_JIT;
 		else if (strcmp(argv[1], "interp") != 0)
 		{
-			printf("ngc_unit: no cpu core '%s'\nusage: ngc_unit [--cpu interp|irint] [test..]\n", argv[1]);
+			printf("ngc_unit: no cpu core '%s'\nusage: ngc_unit [--cpu interp|irint|jit] [test..] (jit : x86-64 hosts)\n", argv[1]);
 			return 1;
 		}
 		argc -= 2;

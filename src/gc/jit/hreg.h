@@ -1,0 +1,175 @@
+#pragma once
+//host level (design sec. 4 , 12.1 , 12.5) , core : the register description of a host as constexpr data (banks of
+//units , classes) , the constraints of the H rows (ops_h.def , ops_x64.def) and state map entries . ra , select and
+//the emitters read only these , so a new host (A32 in P4) is a table and a row file , not a rewrite
+//c++17 , gcc 7 safe (constexpr parsing w/o lambdas , no continue)
+#include "nir.h"
+
+#define HB_MAX 4//banks
+#define HC_MAX 8//classes , the hreg byte has 3 bits for them
+#define HC_NONE 0xFF
+#define HR_NONE 0xFF//no register
+
+//targets (rows , descriptions)
+enum : u8
+{
+	HT_ANY,//ops_h.def , every host
+	HT_X64
+};
+
+//---- registers ----
+//hreg byte {class:3 | reg:5} . reg counts in the class (A32 d5 is class f64 reg 5 = s units 10 , 11)
+static INLINE u8 mk_hr(u32 cls, u32 reg)
+{
+	return (u8)((cls << 5) | (reg & 31));
+}
+static INLINE u32 hr_cls(u32 h)
+{
+	return (h >> 5) & 7;
+}
+static INLINE u32 hr_reg(u32 h)
+{
+	return h & 31;
+}
+
+//a bank : units that alias each other (x64 gprs , x64 xmms ; A32 s/d/q share one bank of 64 s units)
+struct hbank
+{
+	const char* name;
+	u8 nunits;
+	u64 alloc;//units ra may hand out (not the fixed / reserved ones)
+	u64 callee;//callee saved (survive helper calls)
+};
+//a class : registers of `units` aligned units in a bank
+struct hclass
+{
+	const char* name;
+	u8 bank, units, nregs;
+	const char* const* rname;//nregs names
+};
+struct hdesc
+{
+	const char* name;
+	u8 tgt;//HT_* , the rows it takes besides the generic ones
+	u8 nbank, ncls;
+	hbank bank[HB_MAX];
+	hclass cls[HC_MAX];
+	u8 ty_cls[T_COUNT];//the class a value of that type lives in (HC_NONE : no register)
+	u8 base;//hreg of mem_base (the context at base + CTX_OFS , guest memory in P3)
+	u8 sp;//hreg of the frame pointer (the dispatcher's stack frame : spill slots , synthetic names)
+	u8 tmp[HB_MAX];//emitter scratch per bank (not in alloc) , HR_NONE if none
+	u16 nspill;//spill slots in the frame
+};
+
+//units of register h (a mask in its bank)
+static INLINE u64 hr_units(const hdesc& d, u32 h)
+{
+	const hclass& c = d.cls[hr_cls(h)];
+	u64 m = c.units >= 64 ? ~0ull : ((1ull << c.units) - 1);
+	return m << (hr_reg(h) * c.units);
+}
+static INLINE u32 hr_bank(const hdesc& d, u32 h)
+{
+	return d.cls[hr_cls(h)].bank;
+}
+//caller saved allocatable units of a bank (what a call clobbers)
+static INLINE u64 hb_caller(const hdesc& d, u32 b)
+{
+	return d.bank[b].alloc & ~d.bank[b].callee;
+}
+//"rax" , "xmm3" (buf for unknown ones , >= 8)
+const char* hr_name(const hdesc* d, u32 h, char* buf);
+//HR_NONE if no register has that name (h<cls>.<reg> always parses)
+u32 hr_find(const hdesc* d, const char* name, u32 len);
+//the description named so (text form host=) , 0 if none
+const hdesc* hd_find(const char* name, u32 len);
+
+//---- H row constraints ----
+//"args > results ! clobbers" , space separated , one token per operand / result (missing ones are '-')
+//  -        no register (imm , blk , ext , slot operands ; an absent result)
+//  r        a register of the value's class (hdesc.ty_cls of its type)
+//  <name>   that register (fixed , x64 rows : rax , rcx , rdi , xmm0 ..)
+//  =k       results : the register of operand k (tied , two address forms)
+//clobbers : register names , `call` (every caller saved allocatable unit , HF_CALL)
+//an operand that isn't a K_VAL (an imm , absent) needs no register whatever its token says
+enum : u8
+{
+	HK_NONE,
+	HK_REG,
+	HK_FIX,//cls , reg
+	HK_TIED//reg = the operand index
+};
+struct hcon
+{
+	u8 k, cls, reg;
+};
+//host flags (rows' last but one column)
+enum : u8
+{
+	HF_WF = 1 << 0,//writes the host flags (x86 eflags , A32 nzcv)
+	HF_RF = 1 << 1,//reads them : the nearest HF_WF row before it in its block produced them
+	HF_REMAT = 1 << 2,//no register operands , no side effects : ra may clone it instead of spilling (h_const)
+	HF_CALL = 1 << 3,//clobbers every caller saved unit (`call` clobber)
+	HF_RA = 1 << 4//ra's own rows (fill / spill / copy) , flag neutral moves
+};
+struct hop_info
+{
+	u8 bad;//the constraint string didn't parse (static_assert'd 0)
+	u8 tgt;//HT_*
+	u8 hf;//HF_*
+	u8 maxsz;//bytes , target rows (generic rows : the target's emitter knows)
+	hcon a[3], r[2];
+	u64 clob[HB_MAX];//named clobbers (HF_CALL adds the caller saved units , hop_clob)
+};
+extern const hop_info kHops[OP_COUNT - OP_H_FIRST];
+static INLINE bool is_hop(u32 op)
+{
+	return op >= OP_H_FIRST && op < OP_COUNT;
+}
+static INLINE const hop_info& hopi(u32 op)
+{
+	return kHops[op - OP_H_FIRST];
+}
+//units of bank b row op clobbers
+static INLINE u64 hop_clob(const hdesc& d, u32 op, u32 b)
+{
+	const hop_info& h = hopi(op);
+	return h.clob[b] | ((h.hf & HF_CALL) ? hb_caller(d, b) : 0);
+}
+//the class a value of type ty lives in on d (HC_NONE : none)
+static INLINE u32 hd_cls(const hdesc& d, u32 ty)
+{
+	return ty < T_COUNT ? d.ty_cls[ty] : HC_NONE;
+}
+
+//---- state maps (sec. 12.5) ----
+//f.smap[node] : pool list (pool[i] = count , then the entries) of the dirty guest slots at a sync site and where
+//they are . P2 : the ssa module flushes before every helper and the context is canonical at block heads , so the
+//maps are empty (NIR_NOSMAP) ; ra fills them once values stay in registers across sync sites (WEAK operands)
+enum : u32
+{
+	SMK_REG,//loc = hreg
+	SMK_SPILL,//loc = spill slot
+	SMK_HOME//in the context (written back) , listed for the validator only
+};
+static INLINE u64 sm_ent(u32 slot, u32 kind, u32 loc)
+{
+	return ((u64)slot << 32) | (kind << 16) | (loc & 0xFFFF);
+}
+static INLINE u32 sm_slot(u64 e)
+{
+	return (u32)(e >> 32);
+}
+static INLINE u32 sm_kind(u64 e)
+{
+	return (u32)(e >> 16) & 0xFFFF;
+}
+static INLINE u32 sm_loc(u64 e)
+{
+	return (u32)e & 0xFFFF;
+}
+
+//---- checks shared by the validators ----
+//the H rules nir_validate adds w/ P_HIR (every node an H row of d's target or generic , flags producers) and P_RA
+//(every result w/ a use has a register of its class , fixed results where the row says) , false + err
+bool h_validate(const nfn& f, char* err, u32 errcap);

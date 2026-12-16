@@ -17,7 +17,7 @@ Core design:
 - **Guest memory** is byte-reversed (negative addressing), so big-endian accesses need no byte swaps. One base register at `ram_top - 4` addresses RAM as `[base - addr]` and the emulator context as `[base + offset]`. RAM sits in a 512 MB fastmem window.
 - **GX FIFO**: the write-gather pipe stores into a FIFO in guest RAM. A second thread consumes it, does T&L and submits screen-space primitives to the backend.
 - **Gekko CPU**: an interpreter first. Paired singles are stored as two doubles. The dynarec comes later, with an IL that also supports a wasm backend and AOT use.
-- **Dynarec status**: P1 of `docs/dynarec/DESIGN.md` (sec. 23). The IR (nir), its passes and the integer, branch/CR/SPR and load/store lifters run through `--cpu irint`, an IR interpreter that is the oracle for the native backends to come; FP/PS run as interpreter calls. Every hw test and every homebrew frame CRC matches the interpreter under it, at 1-3.5x the interpreter's time. No native code yet.
+- **Dynarec status**: P2 of `docs/dynarec/DESIGN.md` (sec. 23.5). `--cpu jit` (x86-64 hosts) runs native code for every region: the nir IR is lowered to x86-64 rows, allocated by NRA v2 (checked by its validator) and emitted into a 24 MB translation cache with linked exits and per-block timing. Memory goes through helper calls and FP/PS through interpreter calls (both P3). Every hw test and every homebrew frame CRC matches the interpreter, and `--jit-lockstep` (each block checked against the interpreter) is clean on all of them. `--cpu irint` (the IR interpreter) remains the oracle.
 
 Roadmap:
 0. Portable build: CMake, platform layer, the Python opcode generator in `ovh/`

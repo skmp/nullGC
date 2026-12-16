@@ -31,27 +31,29 @@ struct spend
 
 struct ssa_st
 {
-	opnd cur[NIR_MAXB + 1][NS];//current value per block and slot (0 : none)
+	u8 cok[NIR_MAXB + 1];//cur[b] cleared (lazily , most regions touch a few blocks)
 	u64 stale[NIR_MAXB][2];//written , not stored yet
 	u8 sealed[NIR_MAXB + 1];
 	u8 ended[NIR_MAXB + 1];
 	u8 fgot[NIR_MAXB];//a helper ran in it , the context has the values after it
 	u16 lastp[NIR_MAXB];//last G block that may branch to it (seals it) , NIR_NOBLK none
 	u16 ehead[NIR_MAXB + 1], npred[NIR_MAXB + 1];
-	sedge e[NIR_MAXPRED];
 	u16 ne;
 	u16 ngb;//G blocks
 	u16 curg;//G block being lifted
 	u16 pend;//block whose terminator is being added
-	sphi ph[MAXPHI];
 	u16 nph;
-	u16 ppred[MAXPOPS];
-	opnd pval[MAXPOPS];
 	u16 npo;
-	spend pl[MAXPEND];
 	u16 npl;
 	u16 ent[NS];//live in loads
 	u16 nent;
+	//counted (ne , nph , npo , npl) , not cleared
+	sedge e[NIR_MAXPRED];
+	sphi ph[MAXPHI];
+	u16 ppred[MAXPOPS];
+	opnd pval[MAXPOPS];
+	spend pl[MAXPEND];
+	opnd cur[NIR_MAXB + 1][NS];//current value per block and slot (0 : none) , via cur()
 	u16 pidx[NIR_MAXN];//phi record of a node , NOPHI
 };
 static_assert(sizeof(ssa_st) <= NIR_SCRATCH, "ssa state fits the scratch");
@@ -59,6 +61,16 @@ static_assert(sizeof(ssa_st) <= NIR_SCRATCH, "ssa state fits the scratch");
 static ssa_st& st(lctx& L)
 {
 	return *(ssa_st*)L.ss;
+}
+
+static opnd* cur(ssa_st& s, u32 b)
+{
+	if (!s.cok[b])
+	{
+		memset(s.cur[b], 0, sizeof(s.cur[b]));
+		s.cok[b] = 1;
+	}
+	return s.cur[b];
 }
 
 static void fail(lctx& L, const char* why)
@@ -257,11 +269,11 @@ static opnd rd_entry(lctx& L, u32 b, u32 sl)
 		if (p == NOPHI)
 			return mk_imm(0);
 		//breaks cycles : a loop reaching back here gets the phi
-		s.cur[b][sl] = mk_val(s.ph[p].id, 0);
+		cur(s, b)[sl] = mk_val(s.ph[p].id, 0);
 		add_ops(L, p);
 		v = res(s, mk_val(s.ph[p].id, 0));
 	}
-	s.cur[b][sl] = v;
+	cur(s, b)[sl] = v;
 	return v;
 }
 
@@ -272,26 +284,26 @@ static opnd rd_end(lctx& L, u32 b, u32 sl)
 		return mk_imm(0);
 	if (b == VENT)
 	{
-		if (!s.cur[VENT][sl])
+		if (!cur(s, VENT)[sl])
 		{
 			u16 id = nir_node(L.f, OP_ld_slot, (u8)sty(sl), mk_slot(sl), 0, 0, 0, NIR_NOGI);
 			s.ent[s.nent++] = id;
-			s.cur[VENT][sl] = mk_val(id, 0);
+			cur(s, VENT)[sl] = mk_val(id, 0);
 			ssa_st_last.livein++;
 		}
-		return s.cur[VENT][sl];
+		return cur(s, VENT)[sl];
 	}
-	opnd v = s.cur[b][sl];
+	opnd v = cur(s, b)[sl];
 	if (v)
 	{
 		v = res(s, v);
-		s.cur[b][sl] = v;
+		cur(s, b)[sl] = v;
 		return v;
 	}
 	if (s.fgot[b])
 	{
 		v = ctx_load(L, b, sl);
-		s.cur[b][sl] = v;
+		cur(s, b)[sl] = v;
 		return v;
 	}
 	return rd_entry(L, b, sl);
@@ -340,7 +352,7 @@ static void flush(lctx& L)
 				i++;
 			m &= m - 1;
 			u32 sl = w * 64 + i;
-			nb_add(L.f, OP_st_slot, (u8)sty(sl), mk_slot(sl), res(s, s.cur[b][sl]), 0, 0, L.gi);
+			nb_add(L.f, OP_st_slot, (u8)sty(sl), mk_slot(sl), res(s, cur(s, b)[sl]), 0, 0, L.gi);
 		}
 	}
 }
@@ -349,7 +361,7 @@ void ssa_begin(lctx& L)
 {
 	ssa_st& s = st(L);
 	nfn& f = L.f;
-	memset(&s, 0, sizeof(s) - sizeof(s.pidx));
+	memset(&s, 0, offsetof(ssa_st, e));
 	memset(s.pidx, 0xFF, sizeof(s.pidx));
 	memset(&ssa_st_last, 0, sizeof(ssa_st_last));
 	s.ngb = f.nb;
@@ -412,7 +424,7 @@ void ssa_wr(lctx& L, u32 sl, opnd v)
 	ssa_st& s = st(L);
 	catch_up(L);
 	u32 b = nb_cur(L.f);
-	s.cur[b][sl] = v;
+	cur(s, b)[sl] = v;
 	s.stale[b][sl >> 6] |= 1ull << (sl & 63);
 }
 
@@ -431,7 +443,7 @@ void ssa_forget(lctx& L)
 	ssa_st& s = st(L);
 	catch_up(L);
 	u32 b = nb_cur(L.f);
-	memset(s.cur[b], 0, sizeof(s.cur[b]));
+	s.cok[b] = 0;
 	s.stale[b][0] = s.stale[b][1] = 0;
 	s.fgot[b] = 1;
 }

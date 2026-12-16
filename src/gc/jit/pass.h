@@ -35,8 +35,8 @@ extern jit_dbg jit_debug;
 void jit_debug_env();
 bool jit_dump_on(const char* pass);
 
-//runs p's pipeline over f (rgn_form'd) , false (+err) if a pass's needs aren't met , validation fails or the arena
-//overflowed
+//runs p's pipeline over f (rgn_form'd) , false (+err) if a pass's needs aren't met , a pass gave up (nir_fail) ,
+//validation fails (w/ P_RA the ra validator too) or the arena overflowed
 bool pm_run(nfn& f, const jit_profile& p, char* err, u32 errcap);
 
 //---- passes ----

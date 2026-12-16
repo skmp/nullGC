@@ -10,7 +10,11 @@
 #include "gc/gekko/mtag.h"
 #include "gc/jit/region.h"
 #include "gc/jit/irint.h"
+#include "gc/jit/jit.h"
+#include "gc/jit/rt.h"
 #include <cfenv>
+
+u64 fz_jit_runs, fz_jit_skips;
 
 static u32 rs = 1;
 u32 fz_rnd()
@@ -230,6 +234,33 @@ static bool run_irint(const jit_profile& p0, u32 n, char* err, u32 errcap)
 	return true;
 }
 
+//lift + lower + translated code , one region of n insns at ctx.pc (FZ_PC , its words new every time : rt_inval)
+static bool run_jit(u32 n, char* err, u32 errcap)
+{
+	if (!rt_ready())
+	{
+		snprintf(err, errcap, "rt: not ready");
+		return false;
+	}
+	const jit_target& t0 = jit_host();
+	jit_profile p = *t0.prof;
+	p.max_insns = (u8)n;
+	jit_target t = t0;
+	t.prof = &p;
+	gc_context* x = gc_ctx();
+	rt_inval(x->pc & 0x1FFFFFFF, n * 4);
+	if (!jit_compile(t, x->pc, 0, err, errcap))
+		return false;
+	u32 ek = 0;
+	u32 why = rt_step(&ek);
+	if (why != RT_DONE && why != RT_EXIT)
+	{
+		snprintf(err, errcap, "rt_step: %u", why);
+		return false;
+	}
+	return true;
+}
+
 //the ir after every pass for this start state
 static void show_ir(const jit_profile& p0, u32 n)
 {
@@ -283,6 +314,30 @@ static void one(const fz_cfg& c, fz_run& r, const u32* words, u32 n)
 		{
 			put(s0);
 			show_ir(*c.prof[i], n);
+		}
+	}
+	if (c.jit)
+	{
+		put(s0);
+		char err[256];
+		if (!run_jit(n, err, sizeof(err)))
+			fz_jit_skips++;
+		else
+		{
+			fz_jit_runs++;
+			take(s2);
+			if (diff(s1, s2, false))
+			{
+				r.bad++;
+				if (r.reported++ < c.max_report)
+				{
+					printf("  fz jit :");
+					for (u32 k = 0; k < n; k++)
+						printf(" %08X (%s)", words[k], gisa::desc(gisa::decode(words[k])).name);
+					printf("\n");
+					diff(s1, s2, true);
+				}
+			}
 		}
 	}
 	put(s0);
@@ -407,8 +462,8 @@ u32 fz_ops(bool (*want)(u32 gop), const fz_cfg& c)
 	return bad;
 }
 
-//sequence word : operands r0-r26 , memory bases r28-r31 , index r27
-static u32 seq_word(u32 gop)
+//sequence word : operands r0-r26 (or the pool) , memory bases r28-r31 , index r27
+static u32 seq_word(u32 gop, u32 pool)
 {
 	u32 w = fz_word(gop);
 	if (!w)
@@ -420,7 +475,7 @@ static u32 seq_word(u32 gop)
 		u32 k = d.opr[i].kind;
 		if (k != gisa::K_rD && k != gisa::K_rS && k != gisa::K_rA && k != gisa::K_rA0 && k != gisa::K_rB)
 			continue;
-		u32 v = fz_rnd() % 27;
+		u32 v = pool ? 3 + fz_rnd() % pool : fz_rnd() % 27;
 		if (mem && (k == gisa::K_rA || k == gisa::K_rA0))
 			v = 28 + fz_rnd() % 4;
 		else if (mem && k == gisa::K_rB)
@@ -453,7 +508,7 @@ u32 fz_seq(const u32* ops, u32 nops, u32 len, const fz_cfg& c)
 			const gisa::op_desc& d = gisa::desc(g);
 			if ((d.flags & gisa::F_BRANCH) || (d.mem & (gisa::MF_MULTI | gisa::MF_STR)))
 				continue;
-			u32 v = seq_word(g);
+			u32 v = seq_word(g, c.pool);
 			if (!v)
 				continue;
 			if (c.tweak)
@@ -469,5 +524,23 @@ u32 fz_seq(const u32* ops, u32 nops, u32 len, const fz_cfg& c)
 	jit_debug = o;
 	if (c.verbose && r.bad)
 		printf("  fz seq of %u : %u mismatches\n", len, r.bad);
+	return r.bad;
+}
+
+u32 fz_fixed(const u32* w, u32 n, void (*set)(u32 it), const fz_cfg& c)
+{
+	rs = c.seed * 2654435761u + n * 131u + 3;
+	fz_run r = { 0, 0 };
+	jit_dbg o = jit_debug;
+	jit_debug.validate = true;
+	for (u32 it = 0; it < c.iters; it++)
+	{
+		fz_state();
+		if (set)
+			set(it);
+		put_words(w, n);
+		one(c, r, w, n);
+	}
+	jit_debug = o;
 	return r.bad;
 }

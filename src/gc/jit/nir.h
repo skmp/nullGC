@@ -27,6 +27,7 @@ enum ir_ty : u8
 	T_CR4,//cr field nibble , lt 8 gt 4 eq 2 so 1 (cr_pack order)
 	T_PTR,//host pointer
 	T_ANY,//op rows only : the node's ty decides
+	T_UNK,//op rows only : a value of any type , not checked (host call rows : helper arguments)
 	T_COUNT
 };
 
@@ -41,7 +42,7 @@ enum opk : u32
 	K_IMM,//[28:0] signed
 	K_POOL,//[15:0] index into the u64 pool : wide imms , f64 consts , lists (phi , call args)
 	K_BLK,//[15:0] block
-	K_HREG,//[7:0] {class:3|reg:5}
+	K_HREG,//[7:0] {class:3|reg:5} , a host register named in the operand (pre-coloured , hreg.h)
 	K_EXT//[15:0] helper / stub id
 };
 #define OPK_SHIFT 29
@@ -89,6 +90,10 @@ static INLINE opnd mk_pool(u32 i)
 static INLINE opnd mk_ext(u32 i)
 {
 	return mk_op(K_EXT, i & 0xFFFF);
+}
+static INLINE opnd mk_hreg(u32 h)
+{
+	return mk_op(K_HREG, h & 0xFF);
 }
 static INLINE u32 val_id(opnd o)
 {
@@ -202,6 +207,8 @@ enum nir_op : u16
 };
 static_assert((u32)OP_g_invalid == (u32)gisa::GOP_INVALID, "G op ids are gisa ids");
 #define OP_M_FIRST (OP_g_invalid + 1)
+//the host rows (ops_h.def , ops_x64.def) are the last ones
+#define OP_H_FIRST OP_h_copy
 //eval hooks , the rows name them
 #define OP(n, l, s, f, e) ev_fn e;
 #include "nir_ops.inc"
@@ -309,6 +316,7 @@ enum : u32
 #define NIR_SCRATCH (256 * 1024)//pass / ssa scratch (nir_scratch)
 #define NIR_NOBLK 0xFFFF
 #define NIR_NOGI 0xFFFF
+#define NIR_NOSMAP 0xFFFF
 
 //one guest insn of the region
 struct ginsn
@@ -348,7 +356,8 @@ enum : u32
 	P_USES = 1 << 4,//nuses valid
 	P_DEADF = 1 << 5,//G : dead flag masks (nfn.dead , NF_NO*) valid
 	P_SLOTMODE = 1 << 6,//slot mode lift (K_SLOT uses , st_slot after every guest write)
-	P_HIR = 1 << 7
+	P_HIR = 1 << 7,//blocks hold H nodes only (after select , hreg.h)
+	P_RA = 1 << 8//registers assigned (nfn.hreg , ra.h)
 };
 
 struct nir_arena;
@@ -358,7 +367,7 @@ struct nfn
 	u32 pc0;//region entry
 	u16 mtag;//mode tag compiled for
 	u8 oflow;//an arena array ran out , the region is unusable (the compile retries smaller)
-	u8 rsvd;
+	u8 fail;//a pass gave up (nir_fail , the message in nir_fail_msg) , the compile falls back
 
 	irn* n;
 	u32* aux;//per node payload : raw guest word (G) , exit pc , interp word , const bits , ..
@@ -377,6 +386,13 @@ struct nfn
 	u16 npool, maxpool;
 	ginsn* g;
 	u16 ng, maxg;
+	//host level : the register of each result (hreg.h , HR_NONE : none) , ra's state map of a sync site
+	//(NIR_NOSMAP : none , else a pool index , hreg.h SM_*) , the target's register description (printing ,
+	//parsing , ra) , the spill slots ra used
+	u8 (*hreg)[2];
+	u16* smap;
+	const struct hdesc* hd;
+	u16 nspill;
 	//cfg (P_CFG) : reverse post order from block 0 , idom (NIR_NOBLK unreachable / entry) , rpo index per block
 	u16* rpo;
 	u16* idom;
@@ -393,6 +409,11 @@ void nir_arena_free(nir_arena* a);
 void nfn_init(nfn& f, nir_arena* a);
 //NIR_SCRATCH bytes , 16 aligned , for the running pass / the lifter's ssa state (one user at a time)
 void* nir_scratch(nfn& f);
+//a pass can't handle the region (an op w/o a lowering , no registers left , ..) : sets f.fail , keeps the first
+//message , the pass manager stops there and the compile falls back . messages name the op , not the pc (cpu_jit
+//counts them by text)
+void nir_fail(nfn& f, const char* fmt, ...) NGC_PRINTF(2, 3);
+const char* nir_fail_msg(const nfn& f);
 
 //---- building / rewriting ----
 //blocks are built as chains , nb_end lays them out in seq . a rewrite (nb_begin) empties every block's new content ,
@@ -424,8 +445,11 @@ static INLINE opnd list_at(const nfn& f, u32 i, u32 k)
 {
 	return (opnd)f.pool[i + 1 + k];
 }
-//sets every block's succ from its terminator (M) , clears P_CFG
+//sets every block's succ from its terminator , clears P_CFG . a terminator's K_BLK operands in order are succ[0] ,
+//succ[1] (br b , cbr c , t , f , the H rows the same way)
 void nir_succ_from_terms(nfn& f);
+//the succ of a terminator node (succ[] left alone where it has no block)
+void nir_term_succ(const irn& n, u16* succ);
 //preds , rpo , idom (P_CFG)
 void cfg_build(nfn& f);
 //a dominates b (P_CFG)

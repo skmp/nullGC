@@ -1,0 +1,427 @@
+//rt : block table , lookup , linking , invalidation (rt.h) . owner : rt module
+//
+//table     a u32 per ram word (rt.tab , mmap'd , untouched pages are free) : block index + 1 of a chain of the blocks
+//          starting there (ea segments 0 / 8 / C , mtags) , jblock.next . blocks , call records , links , words
+//          are bump arrays reset by a flush
+//smc       every block starts w/ an entry check of the guest words it was compiled from (cmp [r15 - pa] , word ;
+//          jne stale) , like irint's code cache : whoever wrote them (a translated store , interp , irint , the
+//          interpreter , dma , the gx thread) , the block is retired at its next entry and the region recompiled .
+//          so nothing depends on hid0[icfi] (rt_icfi only counts) , and icbi / dirty pages (rt_inval) only retire
+//          blocks whose words did change , early . a sync (dcbz) or interp store into the running block's own later
+//          words ends it : the rest of the guest block runs on the interpreter (rt_x64.cpp , rt_c_call) , as the
+//          interpreter would . a plain store there doesn't : the block finishes on its old words (rt.h smc)
+//links     an exit is `call stub_link ; .dd gpc , kind | blk << 8` : the first run looks the target up and turns the
+//          call into a jmp (sec. 14.3) , kept in the target's in links . retiring a block turns its in links back
+//          into calls ; a flush drops everything
+#include "rt.h"
+#include "gc/gc_context.h"
+#include "gc/mem/gmem.h"
+
+#if NGC_JIT_HOST
+
+static u32 rd32(const u8* p)
+{
+	u32 v;
+	memcpy(&v, p, 4);
+	return v;
+}
+
+jblock* rt_lookup(u32 pc, u32 mtag)
+{
+	if (!rt.ready)
+		return 0;
+	u32 pa = mem_ram_pa(pc, 4);
+	if (pa == 0xFFFFFFFF)
+		return 0;
+	for (u32 i = rt.tab[pa >> 2]; i; i = rt.blk[i - 1].next)
+	{
+		jblock& b = rt.blk[i - 1];
+		if (b.gpc == pc && b.mtag == mtag)
+			return &b;
+	}
+	return 0;
+}
+
+jblock* rt_find_host(const void* p)
+{
+	if (!rt.ready || !rt.nblk)
+		return 0;
+	//bump allocated : code addresses grow w/ the index
+	const u8* a = (const u8*)p;
+	u32 lo = 0, hi = rt.nblk;
+	while (hi - lo > 1)
+	{
+		u32 m = (lo + hi) / 2;
+		if (rt.blk[m].code <= a)
+			lo = m;
+		else
+			hi = m;
+	}
+	jblock& b = rt.blk[lo];
+	//the stale record sits before the entry
+	if (a >= b.code - 16 && a < b.code + b.len)
+		return &b;
+	return 0;
+}
+
+//---- links ----
+static void put_call(u8* site, u8 op, const u8* tgt)
+{
+	s32 d = (s32)(tgt - (site + 5));
+	memcpy(site + 1, &d, 4);
+	site[0] = op;
+}
+
+static void link(u8* site, jblock& t)
+{
+	if (rt.nlnk >= RT_MAXLNK)
+		return;
+	rt_link& l = rt.lnk[rt.nlnk];
+	l.site = (u32)(site - rt.tcb);
+	l.next = t.inl;
+	t.inl = ++rt.nlnk;
+	put_call(site, 0xE9, t.code);
+	rt_st.links++;
+}
+
+//an exit call at tcb offset site , linked or not : a call to stub_link again , out of its target's list
+void rt_unlink_site(u32 site)
+{
+	u8* s = rt.tcb + site;
+	if (s[0] != 0xE9)
+		return;
+	s32 d;
+	memcpy(&d, s + 1, 4);
+	jblock* t = rt_find_host(s + 5 + d);
+	if (t)
+		for (u32* p = &t->inl; *p; p = &rt.lnk[*p - 1].next)
+			if (rt.lnk[*p - 1].site == site)
+			{
+				*p = rt.lnk[*p - 1].next;
+				break;
+			}
+	put_call(s, 0xE8, rt.s_link);
+	rt_st.unlinks++;
+}
+
+void rt_retire(u32 bi)
+{
+	jblock& b = rt.blk[bi];
+	if (b.dead)
+		return;
+	b.dead = 1;
+	rt_st.retired++;
+	for (u32* p = &rt.tab[b.pa >> 2]; *p; p = &rt.blk[*p - 1].next)
+		if (*p == bi + 1)
+		{
+			*p = b.next;
+			break;
+		}
+	for (u32 i = b.inl; i; i = rt.lnk[i - 1].next)
+	{
+		put_call(rt.tcb + rt.lnk[i - 1].site, 0xE8, rt.s_link);
+		rt_st.unlinks++;
+	}
+	b.inl = 0;
+}
+
+//guest words [from , to) of b as compiled
+bool rt_words_same(const jblock& b, u32 from, u32 to)
+{
+	for (u32 i = from; i < to; i++)
+	{
+		u64 w = rt.wd[b.w0 + i];
+		if (g_r32((u32)(w >> 32)) != (u32)w)
+			return false;
+	}
+	return true;
+}
+
+void rt_inval(u32 pa, u32 len)
+{
+	rt_st.invals++;
+	if (!rt.ready || !rt.nblk || pa >= RAM_SIZE)
+		return;
+	u32 e = pa + len > RAM_SIZE ? RAM_SIZE : pa + len;
+	u32 s = pa & ~3u;
+	s = s >= 4 * rt.maxng ? s - 4 * (rt.maxng - 1) : 0;
+	for (u32 a = s; a < e; a += 4)
+		for (u32 i = rt.tab[a >> 2]; i;)
+		{
+			jblock& b = rt.blk[i - 1];
+			u32 nx = b.next;
+			if (b.pa + 4 * b.ng > pa && !rt_words_same(b, 0, b.ng))
+				rt_retire(i - 1);
+			i = nx;
+		}
+}
+
+void rt_icfi()
+{
+	//the entry checks keep blocks right , nothing to drop (libogc flash invalidates many times a frame)
+	rt_st.icfi++;
+}
+
+//---- the stubs' C side ----
+static u64 out(u32 reason, u32 ek)
+{
+	rt.reason = reason;
+	rt.ek = ek;
+	return 0;
+}
+
+//leave the block for ctx.pc : the next block's code , or C
+static u64 go(u32 ek)
+{
+	if (ek == EK_STOPB || ek == EK_PRECOND)
+		return out(RT_EXIT, ek);
+	if (rt.step)
+		return out(RT_DONE, ek);
+	gc_context* c = gc_ctx();
+	jblock* t = rt_lookup(c->pc, c->mtag);
+	if (!t)
+	{
+		rt_st.misses++;
+		return out(RT_MISS, ek);
+	}
+	return (u64)(uintptr_t)t->code;
+}
+
+u64 rt_c_link(const u8* rec)
+{
+	gc_context* c = gc_ctx();
+	u32 gpc = rd32(rec), k = rd32(rec + 4);
+	u32 ek = k & 0xFF, src = k >> 8;
+	c->pc = c->npc = gpc;
+	//test mode stops before a 'b .' ; one a store in the block wrote over isn't one any more
+	if (ek == EK_STOPB && g_fetch32(gpc) != 0x48000000)
+		ek = EK_FIXED;
+	if (ek == EK_STOPB || ek == EK_PRECOND || rt.step)
+		return go(ek);
+	jblock* t = rt_lookup(gpc, c->mtag);
+	if (!t)
+	{
+		rt_st.misses++;
+		return out(RT_MISS, ek);
+	}
+	//direct exits of the same mode (a mode change in the block exits through exit_npc / csc anyway)
+	if ((ek == EK_FIXED || ek == EK_COND || ek == EK_CALL) && src < rt.nblk && !rt.blk[src].dead && rt.blk[src].mtag == c->mtag)
+		link((u8*)rec - 5, *t);
+	return (u64)(uintptr_t)t->code;
+}
+
+u64 rt_c_disp(u32 kind)
+{
+	gc_context* c = gc_ctx();
+	c->npc = c->pc;
+	return go(kind);
+}
+
+u64 rt_c_cont()
+{
+	return go(rt.pend);
+}
+
+u64 rt_c_time(const u8* rec, u8* frame)
+{
+	gc_context* c = gc_ctx();
+	u32 gpc = rd32(rec), sm = rd32(rec + 4);
+	rt_st.timeouts++;
+	//the dirty guest slots the smap lists (P2 : none , the context is canonical at block heads)
+	if (sm != 0xFFFFFFFF)
+	{
+		const u64* e = rt.sm + sm;
+		u32 n = (u32)e[0];
+		const u8* save = frame + RT_SAVE_OFS;
+		for (u32 i = 1; i <= n; i++)
+		{
+			u64 v = 0;
+			u32 loc = sm_loc(e[i]);
+			switch (sm_kind(e[i]))
+			{
+			case SMK_REG:
+				if (hr_cls(loc) == X64C_G)
+					memcpy(&v, save + 8 * hr_reg(loc), 8);
+				else
+					memcpy(&v, save + 16 * 8 + 16 * hr_reg(loc), 8);
+				slot_st(sm_slot(e[i]), v);
+				break;
+			case SMK_SPILL:
+				memcpy(&v, frame + RT_SPILL_OFS + 8 * loc, 8);
+				slot_st(sm_slot(e[i]), v);
+				break;
+			}
+		}
+	}
+	c->pc = c->npc = gpc;
+	return out(RT_TIME, EK_EVENT);
+}
+
+u64 rt_c_stale(const u8* rec)
+{
+	gc_context* c = gc_ctx();
+	u32 bi = rd32(rec);
+	rt_st.stale++;
+	rt_retire(bi);
+	c->pc = c->npc = rt.blk[bi].gpc;
+	return out(RT_MISS, EK_FIXED);
+}
+
+//---- emission ----
+bool rt_begin(rt_bld& b, const nfn& f, u32 rfl)
+{
+	memset(&b.cb, 0, sizeof(b.cb));
+	b.f = &f;
+	b.rfl = rfl;
+	b.ntail = 0;
+	b.nexit = 0;
+	b.bad = 1;
+	b.blk = 0xFFFFFFFF;
+	if (!rt.ready || !f.ng)
+		return false;
+	//guest code in ram only (the table , the entry check)
+	for (u32 i = 0; i < f.ng; i++)
+		if (mem_ram_pa(f.g[i].gpc, 4) == 0xFFFFFFFF)
+			return false;
+	if (rfl != rt.rfl)
+	{
+		rt_flush();
+		rt.rfl = rfl;
+	}
+	if (RT_TCB_SIZE - rt.used < RT_MINROOM || rt.nblk + 1 >= RT_MAXBLK || rt.nrec + f.nn >= RT_MAXREC || rt.nwd + f.ng >= RT_MAXWD || rt.nsite + f.nn >= RT_MAXSITE || rt.nsm + f.npool + 1 >= RT_MAXSM)
+		rt_flush();
+	if (rt.flush_pend)
+		return false;
+	b.bad = 0;
+	b.blk = rt.nblk;
+	b.rec0 = rt.nrec;
+	b.wd0 = rt.nwd;
+	b.site0 = rt.nsite;
+	b.sm0 = rt.nsm;
+	u8* p = rt.tcb + rt.used;
+	cb_init(b.cb, p, RT_TCB_SIZE - rt.used, (u64)(uintptr_t)p);
+	//stale : call stub_stale ; .dd blk  , then the entry : the words it was compiled from
+	u64 stale = cb_pc(b.cb);
+	x_call(b.cb, (u64)(uintptr_t)rt.s_stale);
+	cb_u32(b.cb, b.blk);
+	while (b.cb.len & 15)
+		x_int3(b.cb);
+	for (u32 i = 0; i < f.ng; i++)
+	{
+		u32 pa = mem_ram_pa(f.g[i].gpc, 4);
+		rt.wd[rt.nwd++] = ((u64)pa << 32) | f.g[i].word;
+		x_alu_mi(b.cb, XA_CMP, 32, xm_b(X64_BASE, -(s32)pa), (s32)f.g[i].word);
+		x_jcc(b.cb, XC_NE, stale);
+	}
+	return true;
+}
+
+jblock* rt_end(rt_bld& b)
+{
+	if (b.bad || b.cb.oflow || !rt.ready)
+	{
+		rt_abort(b);
+		return 0;
+	}
+	//cold tails
+	for (u32 i = 0; i < b.ntail; i++)
+	{
+		cb_bind32(b.cb, b.tail[i].at);
+		if (b.tail[i].kind == RT_TK_TIME)
+		{
+			x_call(b.cb, (u64)(uintptr_t)rt.s_time);
+			cb_u32(b.cb, b.tail[i].a0);
+			cb_u32(b.cb, b.tail[i].a1);
+		}
+	}
+	if (b.cb.oflow)
+	{
+		rt_abort(b);
+		return 0;
+	}
+	const nfn& f = *b.f;
+	u32 entry = 16;
+	jblock& j = rt.blk[b.blk];
+	memset(&j, 0, sizeof(j));
+	j.gpc = f.g[0].gpc;
+	j.mtag = f.mtag;
+	j.rfl = (u8)b.rfl;
+	j.code = b.cb.p + entry;
+	j.len = b.cb.len - entry;
+	j.ng = f.ng;
+	j.nexit = (u16)(rt.nsite - b.site0);
+	j.pa = mem_ram_pa(j.gpc, 4);
+	j.w0 = b.wd0;
+	j.s0 = b.site0;
+	rt.nblk = b.blk + 1;
+	rt.used += (b.cb.len + 15) & ~15u;
+	//one block per (pc , mtag) : the new one wins
+	jblock* old = rt_lookup(j.gpc, j.mtag);
+	if (old)
+		rt_retire((u32)(old - rt.blk));
+	j.next = rt.tab[j.pa >> 2];
+	rt.tab[j.pa >> 2] = b.blk + 1;
+	if (f.ng > rt.maxng)
+		rt.maxng = f.ng;
+	for (u32 i = 0; i < f.ng; i++)
+		gmem_code_mark((u32)(rt.wd[j.w0 + i] >> 32), 4);
+	rt_st.blocks++;
+	rt_st.tcb_used = rt.used;
+	b.bad = 1;//one rt_end per rt_begin
+	return &j;
+}
+
+void rt_abort(rt_bld& b)
+{
+	if (!rt.ready || b.blk != rt.nblk)
+		return;
+	rt.nrec = b.rec0;
+	rt.nwd = b.wd0;
+	rt.nsite = b.site0;
+	rt.nsm = b.sm0;
+	b.bad = 1;
+}
+
+#else
+
+void rt_inval(u32 pa, u32 len)
+{
+	rt_st.invals++;
+}
+
+void rt_icfi()
+{
+	rt_st.icfi++;
+}
+
+jblock* rt_lookup(u32 pc, u32 mtag)
+{
+	return 0;
+}
+
+jblock* rt_find_host(const void* p)
+{
+	return 0;
+}
+
+bool rt_begin(rt_bld& b, const nfn& f, u32 rfl)
+{
+	memset(&b.cb, 0, sizeof(b.cb));
+	b.f = &f;
+	b.rfl = rfl;
+	b.ntail = 0;
+	b.nexit = 0;
+	b.bad = 1;
+	return false;
+}
+
+jblock* rt_end(rt_bld& b)
+{
+	return 0;
+}
+
+void rt_abort(rt_bld& b)
+{
+}
+
+#endif

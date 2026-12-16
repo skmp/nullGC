@@ -1,5 +1,6 @@
 //pass manager , the profiles
 #include "pass.h"
+#include "ra.h"
 
 jit_dbg jit_debug;
 
@@ -53,10 +54,17 @@ bool pm_run(nfn& f, const jit_profile& p, char* err, u32 errcap)
 			return false;
 		}
 		x.run(f, p);
-		f.props = (f.props & ~x.kills) | x.gives;
+		//a failed pass gives nothing (the region is as it left it , for the dumps)
+		if (!f.fail)
+			f.props = (f.props & ~x.kills) | x.gives;
 		if (f.oflow)
 		{
 			snprintf(err, errcap, "%s: arena overflow", x.name);
+			return false;
+		}
+		if (f.fail)
+		{
+			snprintf(err, errcap, "%s: %s", x.name, nir_fail_msg(f));
 			return false;
 		}
 		if (jit_dump_on(x.name))
@@ -72,6 +80,11 @@ bool pm_run(nfn& f, const jit_profile& p, char* err, u32 errcap)
 			if (!nir_validate(f, e, sizeof(e)))
 			{
 				snprintf(err, errcap, "after %s: %s", x.name, e);
+				return false;
+			}
+			if ((f.props & P_RA) && f.hd && !ra_validate(f, *f.hd, e, sizeof(e)))
+			{
+				snprintf(err, errcap, "after %s: ra: %s", x.name, e);
 				return false;
 			}
 		}

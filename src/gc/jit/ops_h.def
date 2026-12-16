@@ -1,0 +1,22 @@
+//generic host rows (design sec. 4) , core . every target emits them ; ra , the peephole and the validators know them
+//by name . HG(name , "signature" , op flags , "constraints" , host flags) , the constraint string and HF_* in hreg.h
+//all of them are flag neutral on every host (x86 : mov forms only , h_const 0 is mov r,0 not xor)
+//copy : a register move (ra : fixed / tied constraints ; select : moves)
+HG(h_copy,     "* > *",         OF_PURE,                                                "r > r",    HF_RA)
+//const : aux = the low 32 bits , a 64 bit one is a[0] pool (aux 0) , like const . ra rematerializes it
+HG(h_const,    "#i64? > *",     OF_PURE,                                                "- > r",    HF_REMAT)
+//spill slot k (frame , rt.h RT_SPILL_OFS) <-> register , ra inserts them (spill once at the def , fills before uses)
+HG(h_fill,     "#i16 > *",      0,                                                      "- > r",    HF_RA)
+HG(h_spill,    "#i16 * >",      OF_SIDE,                                                "- r >",    HF_RA)
+//guest slot <-> context (S_SYN names : the frame , rt.h RT_SYN_OFS) , ld_slot / st_slot (the value may be an imm)
+HG(h_ldctx,    "slot > *",      OF_SLOTR,                                               "- > r",    0)
+HG(h_stctx,    "slot * >",      OF_SLOTW | OF_SIDE,                                     "- r >",    0)
+//guest block head , aux = its pc , gi its first insn : downcount test (timeout tail) , then the block's charge
+HG(h_gblk,     ">",             OF_SYNC | OF_TIME | OF_EXIT | OF_SIDE,                  "",         HF_WF)
+//one guest insn by the interpreter , aux = the word , gi = the insn (state flushed before , OF_SYNC)
+HG(h_interp,   ">",             OF_SYNC | OF_CALL | OF_TIME | OF_EXIT | OF_TRAP | OF_MEMR | OF_MEMW | OF_SIDE, "! call", HF_WF)
+//terminators : in region branch , exits (a[0] the kind EK_* , aux = pc / ctx.npc / a value)
+HG(h_br,       "blk >",         OF_TERM,                                                "-",        0)
+HG(h_exit,     "#i8 >",         OF_TERM | OF_EXIT | OF_SYNC,                            "-",        0)
+HG(h_exit_npc, "#i8 >",         OF_TERM | OF_EXIT | OF_SYNC,                            "-",        0)
+HG(h_exit_ind, "i32 #i8 >",     OF_TERM | OF_EXIT | OF_SYNC,                            "r -",      0)
