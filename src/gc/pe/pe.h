@@ -22,6 +22,20 @@
 //(its thread : pi_irq_thread_async there) , atomic on the pe state
 void pe_raise_token(u16 token);
 void pe_set_token(u16 token);
+void pe_draw_done();
+//finish latency : the hw signals a draw done only after it went down the whole pipe (cp , xf , su , ras ,
+//tev , pe) behind all the drawing before it , microseconds . the gx here takes no emulated time , so
+//w/o it a finish could land while a token irq the cpu hasn't taken yet is still pending , and a handler
+//that writes the isr back as it read it acks both (the finish is lost)
+//the draw dones the gx did are taken at the cpu side sync points (gx_poll / gx_sync , the same point in
+//both gx modes) and their status bit + pi line go up gc_cfg.pe_finish_delay cycles later , in order ,
+//0 : right there . tokens stay w/o latency (one behind a pending finish goes ahead of it)
+//2048 is an empirical stand-in , not measured on a console nor taken from any doc : fixed from the cpu
+//sync , not scaled w/ the gp work queued before the draw done (a guest that syncs , then runs longer
+//than this w/ ee off before taking a pending token irq would still lose the finish)
+#define PE_FINISH_DELAY 2048//~4 us
+void pe_sync();
+//finish status bit + pi line now (pe_sync / tests)
 void pe_raise_finish();
 
 //observer (the sw renderer trace , --gx-trace) : the raises above and the cpu's reads / acks of PE_ISR and

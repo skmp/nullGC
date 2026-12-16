@@ -1,5 +1,7 @@
 #include "pe.h"
+#include "gc/gc_config.h"
 #include "gc/gc_context.h"
+#include "gc/sched.h"
 #include "gc/mmio.h"
 #include "gc/pi/pi.h"
 #include "gc/gx/gx.h"
@@ -45,8 +47,39 @@ void pe_raise_finish()
 {
 	__atomic_fetch_or(&pe.isr, (u16)PE_ISR_FINISH, __ATOMIC_ACQ_REL);
 	pe_irq_update();
+}
+
+//gx side : counted , the cpu takes it at its next sync point
+void pe_draw_done()
+{
+	__atomic_add_fetch(&pe.fin_req, 1, __ATOMIC_ACQ_REL);
 	if (pe_obs)
 		pe_obs(PE_OBS_FINISH, (u32)(__atomic_load_n(&pe.isr, __ATOMIC_ACQUIRE) & 3) << 16);
+}
+
+//one event for all in flight : it raises , then waits for the last one taken if that's later
+static void pe_finish_ev(u32 param, u32 late)
+{
+	pe.fin_ev = 0;
+	pe_raise_finish();
+	if (pe.fin_due > sched_now())
+		pe.fin_ev = sched_add(pe.fin_due, pe_finish_ev, 0);
+}
+
+void pe_sync()
+{
+	u32 n = __atomic_load_n(&pe.fin_req, __ATOMIC_ACQUIRE);
+	if (n == pe.fin_seen)
+		return;
+	pe.fin_seen = n;
+	if (!gc_cfg.pe_finish_delay)
+	{
+		pe_raise_finish();
+		return;
+	}
+	pe.fin_due = sched_now() + gc_cfg.pe_finish_delay;
+	if (!sched_pending(pe.fin_ev))
+		pe.fin_ev = sched_add(pe.fin_due, pe_finish_ev, 0);
 }
 
 static u16 pe_r16(u32 off)
@@ -128,6 +161,7 @@ bool pe_init()
 
 void pe_reset()
 {
+	sched_cancel(pe.fin_ev);
 	memset(&pe, 0, sizeof(pe));
 }
 

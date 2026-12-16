@@ -52,7 +52,8 @@ void gx_cp_clear(u16 bits);
 
 //cpu side sync points : everything the cpu can observe of the gx (cp/pe/pi regs , the pi irq lines at
 //interrupt checks , the xfb at vi scan out) is taken after a poll , so threaded mode shows the cpu
-//exactly what inline mode does (inline drains at every burst) : the gx takes no emulated time
+//exactly what inline mode does (inline drains at every burst) : the gx takes no emulated time (but the pe
+//finish latency , pe.h , counted from the poll that saw the draw done)
 //inline : drains , threaded : waits until the consumer did all it can (fifo drained , parked on a
 //breakpoint , or out of data) , two atomic loads when it's idle
 void gx_poll();

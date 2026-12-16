@@ -7,6 +7,7 @@
 #include "gc/mem/mem.h"
 #include "gc/bootrom/boot.h"
 #include "gc/gx/backend.h"
+#include "gc/pe/pe.h"
 #ifdef NGC_FRONTEND_SDL
 #include "frontend/sdl/sdl_frontend.h"
 #endif
@@ -42,6 +43,7 @@ static void usage()
 	printf("  --gx-inline         run the gx fifo consumer on the cpu thread (deterministic)\n");
 	printf("  --gx-watermarks     cp fifo hi/lo watermark interrupts\n");
 	printf("  --gx-spin US        threaded gx : spin up to US us (<= 10000) before sleeping on a handoff (default : auto)\n");
+	printf("  --pe-finish-delay N cycles from a draw done the cpu syncs w/ to the pe finish (default %u , 0 none)\n", PE_FINISH_DELAY);
 	printf("  --gx-backend name   gx backend : sw (default) , null , webgpu , sw+webgpu (compare , webgpu builds)\n");
 	printf("  --gx-compare m      sw+webgpu : compare the efbs after every draw/op/sync (every) or sync (sync , default)\n");
 	printf("  --gx-compare-dump p sw+webgpu : dump both efbs as p_sw.ppm , p_webgpu.ppm (+ _z) on the first mismatch\n");
@@ -177,6 +179,11 @@ int main(int argc, char* argv[])
 		else if (strcmp(a, "--gx-spin") == 0 && more && num_arg(argv[i + 1], &n) && n <= 10000)
 		{
 			cfg->gx_spin = (s32)n;
+			i++;
+		}
+		else if (strcmp(a, "--pe-finish-delay") == 0 && more && num_arg(argv[i + 1], &n) && n <= 0xFFFFFFFF)
+		{
+			cfg->pe_finish_delay = (u32)n;
 			i++;
 		}
 		else if (strcmp(a, "--gx-backend") == 0 && more)
