@@ -51,7 +51,7 @@ struct xer_struct
 #define GP_BUF_SIZE 64
 
 //state shared w/ the gx consumer (gc/gx/gx_fifo.cpp) , own cache lines
-//atomics : wptr rptr dist status sleeping cpu_waiting park stop stall busy (__atomic , see gx_fifo.cpp)
+//atomics : wptr rptr dist status sleeping cpu_waiting park stop stall busy kick (__atomic , see gx_fifo.cpp)
 //config (base .. cr) : the cpu writes it only w/ the consumer parked (gx_park) , the gx thread reads it plain
 struct gx_shared
 {
@@ -60,12 +60,13 @@ struct gx_shared
 	u32 dist;//bytes queued , + by the cpu , - by the consumer
 	u32 status;//GXS_* (gx_fifo.cpp)
 	u32 sleeping;//consumer waits for the doorbell
-	u32 cpu_waiting;//cpu waits for room / idle / park
+	u32 cpu_waiting;//cpu waits on cpu_cv : 1 room (woken by publishes) , 2 idle (woken once the consumer is idle)
 	u32 park;//cpu asks the consumer to stop at a command boundary
 	u32 stop;//consumer thread exit
 	u32 stall;//dist when the consumer ran out of bytes mid command (0 : not stalled)
 	u32 busy;//consumer is in gx_drain (set/cleared under the mutex)
-	u32 rsvd0[6];
+	u32 kick;//+1 at every unpark , ends the consumer's idle spin (the config may let it run , dist unmoved)
+	u32 rsvd0[5];
 
 	//config , masked copies of the cp fifo regs
 	u32 base;//ring [base , end+32)

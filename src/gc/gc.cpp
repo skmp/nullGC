@@ -31,6 +31,7 @@ void gc_config_init(gc_config* c)
 	memset(c, 0, sizeof(*c));
 	c->dump_frame = -1;
 	c->pads = 1;
+	c->gx_spin = -1;
 }
 
 //the blocks , init/reset in this order , term in the opposite one

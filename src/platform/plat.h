@@ -13,6 +13,8 @@ struct plat_thread;
 plat_thread* plat_thread_create(plat_thread_fn* fn, void* param);
 //waits for the thread , frees it , returns what fn returned
 u32 plat_thread_join(plat_thread* t);
+//gives the core to another runnable thread , if any
+void plat_thread_yield();
 
 //mutex
 struct plat_mutex;
@@ -32,6 +34,22 @@ void plat_cond_wait(plat_cond* c, plat_mutex* m);
 bool plat_cond_wait_ms(plat_cond* c, plat_mutex* m, u32 ms);
 void plat_cond_signal(plat_cond* c);
 void plat_cond_broadcast(plat_cond* c);
+
+//spin wait hint : x86 pause , arm yield , ppc low priority nop , a compiler barrier elsewhere
+static inline void plat_cpu_relax()
+{
+#if defined(__i386__) || defined(__x86_64__)
+	__builtin_ia32_pause();
+#elif defined(__aarch64__) || (defined(__arm__) && (defined(__ARM_ARCH_6K__) || (defined(__ARM_ARCH) && __ARM_ARCH >= 7)))
+	__asm__ __volatile__("yield" ::: "memory");
+#elif defined(__powerpc__) || defined(__powerpc64__) || defined(__ppc__)
+	__asm__ __volatile__("or 1,1,1\n\tor 2,2,2" ::: "memory");
+#else
+	__asm__ __volatile__("" ::: "memory");
+#endif
+}
+//host cpus this process can run on (affinity mask , cgroup quota) , 1 if unknown
+u32 plat_cpu_count();
 
 //time
 void plat_sleep_ms(u32 ms);

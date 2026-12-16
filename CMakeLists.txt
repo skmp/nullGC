@@ -515,4 +515,28 @@ if(NOT CMAKE_CROSSCOMPILING OR CMAKE_CROSSCOMPILING_EMULATOR)
 			endif()
 		endforeach()
 	endforeach()
+	#gx thread handoffs (gl2gears syncs ~500 times a field) : condvars only (--gx-spin 0) , both threads on one cpu
+	#w/ the spin forced on (the spinner yields to the other side) , and the jit producing , the same fields as inline
+	find_program(NGC_TASKSET taskset)
+	if(EXISTS ${NGC_HB}/opengx/gl2gears/gl2gears.dol AND NOT hb_slow)
+		list(GET NGC_HBF_gl2gears 3 pass)
+		set(g ${NGC_HB}/opengx/gl2gears/gl2gears.dol)
+		set(hbx nospin)
+		set(hbx_nospin $<TARGET_FILE:nullGC_headless> --gx-spin 0)
+		if(NGC_TASKSET)
+			#the first cpu of the own affinity mask
+			list(APPEND hbx 1cpu)
+			set(hbx_1cpu sh -c "c=$(${NGC_TASKSET} -pc $$ | sed -e 's/.*: //' -e 's/[,-].*//') && exec ${NGC_TASKSET} -c $c \"$@\"" sh
+				$<TARGET_FILE:nullGC_headless> --gx-spin 50)
+		endif()
+		if(NGC_JIT_X64)
+			list(APPEND hbx jit)
+			set(hbx_jit $<TARGET_FILE:nullGC_headless> --cpu jit)
+		endif()
+		foreach(v ${hbx})
+			add_test(NAME hb_gl2gears_threaded_${v} COMMAND ${hbx_${v}} --rtc 0 --halt-on-invalid --frame-crc --frames 31 ${g})
+			set_tests_properties(hb_gl2gears_threaded_${v} PROPERTIES LABELS full TIMEOUT ${t_tmo}
+				PASS_REGULAR_EXPRESSION "${pass}" FAIL_REGULAR_EXPRESSION "not implemented")
+		endforeach()
+	endif()
 endif()
