@@ -1,6 +1,6 @@
 //gx cp fifo consumer : partial commands , ring wrap + bounce buffer , draws bigger than the ring ,
 //breakpoint (incl a command across it) , read enable / reconfig , bp mask , display lists , unknown opcodes ,
-//pe token/finish , back pressure w/ a producer thread , the same results inline and threaded
+//pe token/finish (+ the finish latency) , back pressure w/ a producer thread , the same results inline and threaded
 #include "unit.h"
 #include "gx_util.h"
 #include "gc/gc.h"
@@ -14,6 +14,7 @@
 #include "gc/cp/cp.h"
 #include "gc/pi/pi.h"
 #include "gc/pe/pe.h"
+#include "gc/sched.h"
 #include "platform/plat.h"
 
 static int fails;
@@ -253,6 +254,7 @@ static void t_reconfig(bool inl)
 static void t_commands(bool inl)
 {
 	gxt_mode(inl);
+	gc_cfg.pe_finish_delay = 0;
 	gxt_bp(BP_GENMODE, 0x123456);
 	gxt_bp(BP_MASK, 0x00FF00);
 	gxt_bp(BP_GENMODE, 0xABCDEF);
@@ -274,6 +276,7 @@ static void t_commands(bool inl)
 	gxt_flush();
 	CHECK_EQ(ReadMem16(0xCC00100A), 0);
 	CHECK_EQ(ReadMem16(0xCC00100E), 0x1234);
+	gc_cfg.pe_finish_delay = PE_FINISH_DELAY;
 	//cp regs
 	gxt_cp(CPR_VAT_C + 3, 0xC3);
 	gxt_cp(CPR_ARRAY_BASE + 7, 0x123460);
@@ -514,6 +517,71 @@ static void t_abort(bool inl)
 	CHECK((gxt_cp_sr() & CP_SR_CMD_IDLE) != 0);
 }
 
+//cpu time on by n cycles , the events due on the way run
+static void run(u64 n)
+{
+	u64 t = sched_now() + n;
+	while (sched_next <= t)
+	{
+		if (sched_next > sched_cyc)
+			sched_cyc = sched_next;
+		sched_run_due();
+	}
+	sched_cyc = t;
+	sched_run_due();
+}
+
+//pe finish latency : a draw done shows up pe_finish_delay cycles after the cpu synced w/ it , so a token
+//irq still pending is taken alone first (a handler that acks the isr as it read it doesn't eat the finish)
+static void t_finish_delay(bool inl)
+{
+	const u32 D = 1000;
+	const u16 EN = PE_ISR_TOKEN_EN | PE_ISR_FINISH_EN;
+	gxt_mode(inl);
+	gc_cfg.pe_finish_delay = D;
+	WriteMem16(0xCC00100A, EN);
+	WriteMem32(0xCC003004, PI_INT_PE_TOKEN | PI_INT_PE_FINISH);
+	gxt_bp(BP_TOKEN_INT, 1);
+	gxt_bp(BP_DRAW_DONE, 2);
+	gxt_flush();
+	CHECK_EQ(ReadMem16(0xCC00100A), EN | PE_ISR_TOKEN);
+	CHECK_EQ(pi_irq_active(), PI_INT_PE_TOKEN);
+	WriteMem16(0xCC00100A, ReadMem16(0xCC00100A));
+	CHECK_EQ(ReadMem16(0xCC00100A), EN);
+	CHECK_EQ(pi_irq_active(), 0);
+	run(D - 1);
+	CHECK_EQ(ReadMem16(0xCC00100A), EN);
+	run(1);
+	CHECK_EQ(ReadMem16(0xCC00100A), EN | PE_ISR_FINISH);
+	CHECK_EQ(pi_irq_active(), PI_INT_PE_FINISH);
+	WriteMem16(0xCC00100A, EN | PE_ISR_FINISH);
+	CHECK_EQ(pi_irq_active(), 0);
+	//two in flight : each at its own time , the ack of the first doesn't eat the second
+	gxt_bp(BP_DRAW_DONE, 3);
+	gxt_flush();
+	run(D / 2);
+	gxt_bp(BP_DRAW_DONE, 4);
+	gxt_flush();
+	CHECK_EQ(ReadMem16(0xCC00100A), EN);
+	run(D / 2);
+	CHECK_EQ(ReadMem16(0xCC00100A), EN | PE_ISR_FINISH);
+	WriteMem16(0xCC00100A, EN | PE_ISR_FINISH);
+	run(D / 2 - 1);
+	CHECK_EQ(ReadMem16(0xCC00100A), EN);
+	run(1);
+	CHECK_EQ(ReadMem16(0xCC00100A), EN | PE_ISR_FINISH);
+	WriteMem16(0xCC00100A, EN | PE_ISR_FINISH);
+	run(4 * D);
+	CHECK_EQ(ReadMem16(0xCC00100A), EN);
+	//0 : at the sync
+	gc_cfg.pe_finish_delay = 0;
+	gxt_bp(BP_DRAW_DONE, 5);
+	gxt_flush();
+	CHECK_EQ(ReadMem16(0xCC00100A), EN | PE_ISR_FINISH);
+	WriteMem32(0xCC003004, 0);
+	gc_cfg.pe_finish_delay = PE_FINISH_DELAY;
+}
+
 static int gx_fifo_tests()
 {
 	fails = 0;
@@ -525,6 +593,7 @@ static int gx_fifo_tests()
 		t_breakpoint(inl);
 		t_reconfig(inl);
 		t_commands(inl);
+		t_finish_delay(inl);
 		t_peek_flush(inl);
 		t_abort(inl);
 	}

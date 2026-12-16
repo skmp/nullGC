@@ -219,7 +219,7 @@ static void bp_write(u32 v)
 	{
 	case BP_DRAW_DONE:
 		gx_be->sync();
-		pe_raise_finish();
+		pe_draw_done();
 		break;
 	case BP_TOKEN:
 		gx_be->sync();

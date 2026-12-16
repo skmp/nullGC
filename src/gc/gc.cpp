@@ -32,6 +32,7 @@ void gc_config_init(gc_config* c)
 	c->dump_frame = -1;
 	c->pads = 1;
 	c->gx_spin = -1;
+	c->pe_finish_delay = PE_FINISH_DELAY;
 }
 
 //the blocks , init/reset in this order , term in the opposite one

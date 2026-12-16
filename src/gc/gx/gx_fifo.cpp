@@ -12,6 +12,7 @@
 #include "gc/gc_context.h"
 #include "gc/cp/cp.h"
 #include "gc/pi/pi.h"
+#include "gc/pe/pe.h"
 #include "platform/plat.h"
 
 #define sh (gc_ctx()->gx)
@@ -600,17 +601,17 @@ void gx_cp_clear(u16 bits)
 
 //fast path : nothing to run (checked first) and not in a drain (checked after : a drain that
 //was on when the first test passed is still marked busy , or done w/ all its effects)
+//the draw dones done by then go to the pe (its finish latency starts here)
 void gx_poll()
 {
 	if (gx_inline)
-	{
 		gx_drain();
-		return;
+	else if (gx_running && (can_run() || ld_sc(&sh.busy)))
+	{
+		idle_wait();
+		plat_mutex_unlock(gx_mtx);
 	}
-	if (!gx_running || (!can_run() && !ld_sc(&sh.busy)))
-		return;
-	idle_wait();
-	plat_mutex_unlock(gx_mtx);
+	pe_sync();
 }
 
 //+ the queued triangles to the backend : the efb has everything sent so far
@@ -626,6 +627,7 @@ void gx_sync()
 	idle_wait();
 	gx_tri_flush();
 	plat_mutex_unlock(gx_mtx);
+	pe_sync();
 }
 
 void gx_fifo_abort()
