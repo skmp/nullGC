@@ -23,7 +23,14 @@ struct fz_cfg
 	//after the word and the state are made (before both runs) : steer fields , registers , memory .
 	//the word may be changed , it must still decode to gop
 	void (*tweak)(u32 gop, u32* word, u32 it);
+	//P2 : also lift + lower + the jit (jit.h kJitX64 , rt_step) from the same state , compared like the irint runs .
+	//a region the back end can't take yet (or no runtime : other hosts , modules not landed) is counted in
+	//fz_jit_skips , not a mismatch
+	bool jit;
+	//fz_seq : the operands from r3 .. r3 + pool - 1 (0 : r0-r26) , so values chain between insns
+	u32 pool;
 };
+extern u64 fz_jit_runs, fz_jit_skips;
 //iters 200 , seed 1 , irint_noopt + irint , verbose 1 , report 4
 void fz_default(fz_cfg& c);
 
@@ -35,6 +42,8 @@ u32 fz_ops(bool (*want)(u32 gop), const fz_cfg& c);
 //straight line sequences of len insns drawn from ops[] (no branches , no lmw/stmw/string ops) : values cross insns
 //(ssa , passes) . memory bases are r28-r31 , r27 a small index , the other operands r0-r26
 u32 fz_seq(const u32* ops, u32 nops, u32 len, const fz_cfg& c);
+//fixed words from a random state (fz_state) , set(it) then steers it , c.iters times , returns the mismatches
+u32 fz_fixed(const u32* w, u32 n, void (*set)(u32 it), const fz_cfg& c);
 
 //the rng (xorshift , fz_cfg.seed) , for tweak hooks
 u32 fz_rnd();

@@ -35,7 +35,8 @@ static void t_rows()
 	{
 		const char* n = op_name(i);
 		CHECK(op_find(n, strlen(n)) == i);
-		CHECK(kOps[i].lvl == (i < OP_M_FIRST ? L_G : L_M));
+		CHECK(kOps[i].lvl == (i < OP_M_FIRST ? L_G : i < OP_H_FIRST ? L_M
+		                                                            : L_H));
 	}
 	const op_info& c = kOps[OP_cbr];
 	CHECK(c.na == 3 && c.nr == 0 && c.ak[0] == AK_VAL && c.at[0] == T_I1 && c.ak[1] == AK_BLK && (c.fl & OF_TERM));

@@ -3,6 +3,9 @@
 #include "gc_context.h"
 #include "cpu_if.h"
 #include "gc/bootrom/boot.h"
+#include "gc/jit/jit.h"
+#include "gc/jit/cpu_jit.h"
+#include "gc/jit/lockstep.h"
 
 #include "gc/mem/mem.h"
 #include "gc/cp/cp.h"
@@ -200,6 +203,23 @@ void gc_set_cpu_core(u32 core)
 		cpu = GetInterpreter();
 	else if (core == GC_CPU_IRINT)
 		cpu = GetIrint();
+	else if (core == GC_CPU_JIT)
+		cpu = GetJit();
 	else
 		cpu = GetDynarec();
+}
+
+bool gc_jit_available()
+{
+	return NGC_JIT_HOST != 0;
+}
+
+void gc_set_jit_lockstep(bool on)
+{
+	jit_lockstep = on;
+}
+
+bool gc_jit_lockstep_failed()
+{
+	return ls_failed();
 }

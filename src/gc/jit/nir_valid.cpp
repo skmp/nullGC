@@ -1,5 +1,5 @@
 //nir validator (design sec. 3.6) . the pass manager runs it between passes (NGC_JIT_VALIDATE=1 , tests)
-#include "nir.h"
+#include "hreg.h"
 #include <stdarg.h>
 
 struct vst
@@ -72,6 +72,8 @@ static void v_use(vst& v, u32 id, u32 k, opnd o, u8 ak, u8 at, bool phi_ok)
 		return;
 	}
 	u32 want = at == T_ANY ? n.ty : at;
+	if (want == T_UNK)
+		want = T_ANY;
 	if (kind == K_SLOT)
 	{
 		u32 s = slot_of(o);
@@ -231,6 +233,8 @@ bool nir_validate(const nfn& f, char* err, u32 errcap)
 			//level
 			if (gl != (o.lvl == L_G))
 				verr(v, "%%%u %s: level %u op in a %s region", id, o.name, o.lvl, gl ? "G" : "M");
+			if ((o.lvl == L_H) != ((f.props & P_HIR) != 0))
+				verr(v, "%%%u %s: level %u op in a%s H region", id, o.name, o.lvl, (f.props & P_HIR) ? "n" : " non");
 			if (o.lvl == L_G)
 			{
 				if (gisa::decode(f.aux[id]) != n.op)
@@ -272,15 +276,9 @@ bool nir_validate(const nfn& f, char* err, u32 errcap)
 				nterm++;
 				if (i != blk_lim(f, b) - 1)
 					verr(v, "%%%u %s: terminator not last in b%u", id, o.name, b);
-				u16 s0 = NIR_NOBLK, s1 = NIR_NOBLK;
-				if (n.op == OP_br)
-					s0 = blk_id(n.a[0]);
-				else if (n.op == OP_cbr)
-				{
-					s0 = blk_id(n.a[1]);
-					s1 = blk_id(n.a[2]);
-				}
-				if (x.succ[0] != s0 || x.succ[1] != s1)
+				u16 s[2] = { NIR_NOBLK, NIR_NOBLK };
+				nir_term_succ(n, s);
+				if (x.succ[0] != s[0] || x.succ[1] != s[1])
 					verr(v, "b%u: succ doesn't match its terminator", b);
 			}
 		}
@@ -313,6 +311,12 @@ bool nir_validate(const nfn& f, char* err, u32 errcap)
 		for (u32 i = 0; i < f.nseq; i++)
 			if (cnt[f.seq[i]] != f.nuses[f.seq[i]])
 				verr(v, "%%%u: nuses %u , counted %u", f.seq[i], f.nuses[f.seq[i]], cnt[f.seq[i]]);
+	}
+	if ((f.props & P_HIR) && !v.bad)
+	{
+		char e[192];
+		if (!h_validate(f, e, sizeof(e)))
+			verr(v, "%s", e);
 	}
 	return !v.bad;
 }

@@ -3,6 +3,7 @@
 #include "cpu_if.h"
 #include "gekko/gekko_int.h"
 #include "jit/cpu_irint.h"
+#include "jit/cpu_jit.h"
 #ifdef NGC_DYNAREC
 #include "gekko/rec_v1/driver.h"
 #endif
@@ -27,6 +28,11 @@ cpu_if* GetDynarec()
 cpu_if* GetIrint()
 {
 	return &cpu_irint;
+}
+
+cpu_if* GetJit()
+{
+	return &cpu_jit;
 }
 
 void cpu_code_inval(u32 pa, u32 len)

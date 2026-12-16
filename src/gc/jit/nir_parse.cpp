@@ -1,5 +1,5 @@
 //nir text form reader (the format is in nir_print.cpp) , for tests , fixtures and tools . node ids are kept as written
-#include "nir.h"
+#include "hreg.h"
 #include <stdarg.h>
 
 struct prs
@@ -198,6 +198,19 @@ static opnd p_opnd(prs& p, u8 ak)
 		p.s++;
 		return p_list(p);
 	}
+	if (c == '@')
+	{
+		p.s++;
+		const char* w;
+		u32 n = word(p, &w);
+		u32 h = n ? hr_find(p.f->hd, w, n) : HR_NONE;
+		if (h == HR_NONE)
+		{
+			perr(p, "bad host register");
+			return 0;
+		}
+		return mk_hreg(h);
+	}
 	const char* w;
 	u32 n = word(p, &w);
 	if (!n)
@@ -210,15 +223,15 @@ static opnd p_opnd(prs& p, u8 ak)
 		return mk_blk((u32)atoi(w + 1));
 	if (w[0] == 'x' && n > 1 && w[1] >= '0' && w[1] <= '9')
 		return mk_ext((u32)atoi(w + 1));
-	if (w[0] == 'h' && n > 1 && w[1] >= '0' && w[1] <= '7')
+	if (w[0] == 'h' && n > 3 && w[1] >= '0' && w[1] <= '7' && w[2] == '.')
 	{
-		const char* d = (const char*)memchr(w, '.', n);
-		if (!d)
+		u32 h = hr_find(0, w, n);
+		if (h == HR_NONE)
 		{
 			perr(p, "bad hreg");
 			return 0;
 		}
-		return mk_op(K_HREG, ((atoi(w + 1) & 7) << 5) | (atoi(d + 1) & 31));
+		return mk_hreg(h);
 	}
 	u32 s = slot_find(w, n);
 	if (s == S_SYN_END)
@@ -227,6 +240,34 @@ static opnd p_opnd(prs& p, u8 ak)
 		return 0;
 	}
 	return mk_slot(s);
+}
+
+//hr=r0[,r1] , registers by name ('-' none)
+static bool hr_attr(prs& p, u8* hr)
+{
+	const char* s0 = p.s;
+	if (!lit(p, "hr="))
+	{
+		p.s = s0;
+		return false;
+	}
+	for (u32 k = 0; k < 2; k++)
+	{
+		if (k && !lit(p, ","))
+			break;
+		if (lit(p, "-"))
+			continue;
+		const char* w;
+		u32 n = word(p, &w);
+		u32 h = n ? hr_find(p.f->hd, w, n) : HR_NONE;
+		if (h == HR_NONE)
+		{
+			perr(p, "bad hr=");
+			return false;
+		}
+		hr[k] = (u8)h;
+	}
+	return true;
 }
 
 //key=value attributes to the end of the line
@@ -313,13 +354,14 @@ static void p_node(prs& p, u8* seen)
 		if (p.bad)
 			return;
 	}
-	u64 aux = 0, gi = NIR_NOGI, fl = 0, dead = 0;
+	u64 aux = 0, gi = NIR_NOGI, fl = 0, dead = 0, sm = NIR_NOSMAP;
+	u8 hr[2] = { HR_NONE, HR_NONE };
 	for (;;)
 	{
 		ws(p);
 		if (p.s >= p.e)
 			break;
-		if (!attr(p, "aux", &aux, 0) && !attr(p, "gi", &gi, 10) && !attr(p, "fl", &fl, 0) && !attr(p, "dead", &dead, 0))
+		if (!attr(p, "aux", &aux, 0) && !attr(p, "gi", &gi, 10) && !attr(p, "fl", &fl, 0) && !attr(p, "dead", &dead, 0) && !hr_attr(p, hr) && !attr(p, "sm", &sm, 10))
 		{
 			perr(p, "junk '%.*s'", (int)(p.e - p.s), p.s);
 			return;
@@ -337,6 +379,11 @@ static void p_node(prs& p, u8* seen)
 		f.gidx[g] = NIR_NOGI;
 		f.dead[g] = 0;
 		f.nuses[g] = 0;
+		if (f.hreg)
+		{
+			f.hreg[g][0] = f.hreg[g][1] = HR_NONE;
+			f.smap[g] = NIR_NOSMAP;
+		}
 	}
 	irn& x = f.n[id];
 	x.op = op;
@@ -348,6 +395,12 @@ static void p_node(prs& p, u8* seen)
 	f.aux[id] = (u32)aux;
 	f.gidx[id] = (u16)gi;
 	f.dead[id] = dead;
+	if (f.hreg)
+	{
+		f.hreg[id][0] = hr[0];
+		f.hreg[id][1] = hr[1];
+		f.smap[id] = (u16)sm;
+	}
 	if (nb_cur(f) == NIR_NOBLK)
 	{
 		perr(p, "node outside a block");
@@ -384,12 +437,22 @@ bool nir_parse(nfn& f, const char* text, char* err, u32 errcap)
 		}
 		else if (lit(p, "rgn"))
 		{
-			u64 mt = 0, pr = 0;
+			u64 mt = 0, pr = 0, ns = 0;
 			if (!lit(p, "@") || !num(p, &v, 16) || !attr(p, "mtag", &mt, 0) || !attr(p, "props", &pr, 0))
 				perr(p, "bad rgn line");
+			if (lit(p, "host="))
+			{
+				const char* w;
+				u32 n = word(p, &w);
+				f.hd = hd_find(w, n);
+				if (!f.hd)
+					perr(p, "unknown host '%.*s'", (int)n, w);
+			}
+			attr(p, "nspill", &ns, 10);
 			f.pc0 = (u32)v;
 			f.mtag = (u16)mt;
-			f.props = (u32)pr & (P_GIR | P_MIR | P_SSA | P_DEADF | P_SLOTMODE | P_HIR);
+			f.nspill = (u16)ns;
+			f.props = (u32)pr & (P_GIR | P_MIR | P_SSA | P_DEADF | P_SLOTMODE | P_HIR | P_RA);
 		}
 		else if (lit(p, "gi "))
 		{

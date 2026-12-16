@@ -135,6 +135,14 @@ if(NGC_FRONTEND_SDL)
 	endif()
 endif()
 
+#the jit (src/gc/jit) runs translated code on x86-64 hosts only : the --cpu jit / lockstep tests are registered there
+#(the code generator and its unit tests build and run everywhere)
+set(NGC_JIT_X64 OFF)
+#(and not windows : jit.h's NGC_JIT_X64 , the same gate)
+if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|amd64)$" AND CMAKE_SIZEOF_VOID_P EQUAL 8 AND NOT WIN32)
+	set(NGC_JIT_X64 ON)
+endif()
+
 #tests
 enable_testing()
 
@@ -279,6 +287,31 @@ if(NOT CMAKE_CROSSCOMPILING OR CMAKE_CROSSCOMPILING_EMULATOR)
 			endif()
 			set_tests_properties(hw_${t}_irint PROPERTIES LABELS "smoke;irint;jit")
 		endif()
+		#and on --cpu jit (x86-64 hosts) , and under --jit-lockstep (every block against the interpreter)
+		if(NOT t_disabled AND NGC_JIT_X64)
+			foreach(v jit lockstep)
+				set(va --cpu jit)
+				if(v STREQUAL lockstep)
+					set(va --jit-lockstep)
+				endif()
+				if(t_wrap)
+					string(REPLACE ";" "|" t_emu "${CMAKE_CROSSCOMPILING_EMULATOR}")
+					set(t_disc)
+					if(t_gcm)
+						set(t_disc ${t_dir}/${t}.gcm)
+					endif()
+					string(REPLACE ";" "|" vx "${va}")
+					add_test(NAME hw_${t}_${v} COMMAND ${CMAKE_COMMAND} -DNGC_EXE=$<TARGET_FILE:nullGC_headless> "-DNGC_EMU=${t_emu}"
+						-DNGC_SRC=${t_src} -DNGC_DOL=${dol} -DNGC_DISC=${t_disc} -DNGC_DISC_DOL=${t_gcm_dol} -DNGC_KNOWN=${t_known}
+						"-DNGC_XARGS=${vx}" -P ${CMAKE_SOURCE_DIR}/hw-tests/run_test.cmake)
+				elseif(t_known)
+					add_test(NAME hw_${t}_${v} COMMAND nullGC_headless --test ${va} --known-fail ${t_known} ${dol})
+				else()
+					add_test(NAME hw_${t}_${v} COMMAND nullGC_headless --test ${va} ${dol})
+				endif()
+				set_tests_properties(hw_${t}_${v} PROPERTIES LABELS "smoke;jit;x64" FAIL_REGULAR_EXPRESSION "jit-lockstep: diverged;jit : [0-9]+ x ")
+			endforeach()
+		endif()
 		#webgpu builds : every gx test again on the webgpu backend (_webgpu) and the compare backend (_cmp , efbs
 		#compared after every draw/op/sync) , same expectations , skipped w/o an adapter
 		if(NGC_GX_WEBGPU AND t MATCHES "^gx_" AND NOT t_disabled)
@@ -325,6 +358,19 @@ if(NOT CMAKE_CROSSCOMPILING OR CMAKE_CROSSCOMPILING_EMULATOR)
 				${CMAKE_CROSSCOMPILING_EMULATOR} $<TARGET_FILE:nullGC_headless> --cpu irint --gx-inline --trace-mmio --halt-on-invalid --max-cycles ${cycles} ${NGC_HB}/${dol})
 			set_tests_properties(hb_${t}_irint PROPERTIES LABELS "full;jit" TIMEOUT 120
 				PASS_REGULAR_EXPRESSION "\n${stop}\ncpu thread term" FAIL_REGULAR_EXPRESSION "hb: exit;not implemented")
+			#jit , and the whole libogc init under lockstep
+			if(NGC_JIT_X64)
+				foreach(v jit lockstep)
+					set(va --cpu jit)
+					if(v STREQUAL lockstep)
+						set(va --jit-lockstep)
+					endif()
+					add_test(NAME hb_${t}_${v} COMMAND sh -c "\"$@\"; r=$?; [ $r = 0 ] || echo \"hb: exit $r\"" sh
+						$<TARGET_FILE:nullGC_headless> ${va} --gx-inline --trace-mmio --halt-on-invalid --max-cycles ${cycles} ${NGC_HB}/${dol})
+					set_tests_properties(hb_${t}_${v} PROPERTIES LABELS "full;jit;x64" TIMEOUT 300
+						PASS_REGULAR_EXPRESSION "\n${stop}\ncpu thread term" FAIL_REGULAR_EXPRESSION "hb: exit;not implemented;jit-lockstep: diverged;jit : [0-9]+ x ")
+				endforeach()
+			endif()
 		endif()
 	endforeach()
 	#rendered through gx (sw backend) , frame crcs at given fields (tens of seconds native , minutes under qemu or a sanitizer) .
@@ -432,12 +478,27 @@ if(NOT CMAKE_CROSSCOMPILING OR CMAKE_CROSSCOMPILING_EMULATOR)
 				--halt-on-invalid --frame-crc --frames ${nf} ${NGC_HB}/${dol})
 			set_tests_properties(${n} PROPERTIES LABELS full TIMEOUT ${t_tmo}
 				PASS_REGULAR_EXPRESSION "${pass}" FAIL_REGULAR_EXPRESSION "not implemented")
-			#the same fields on --cpu irint (the dynarec's ir interpreter , fp/ps through interp nodes) , inline , native only
+			#the same fields on --cpu irint (the dynarec's ir interpreter , fp/ps through interp nodes) and --cpu jit
+			#(x86-64 hosts) , inline , native only
 			if(m STREQUAL inline AND NOT hb_slow)
 				add_test(NAME ${n}_irint COMMAND $<TARGET_FILE:nullGC_headless> --cpu irint ${a} ${xa}
 					--halt-on-invalid --frame-crc --frames ${nf} ${NGC_HB}/${dol})
 				set_tests_properties(${n}_irint PROPERTIES LABELS "full;jit" TIMEOUT ${t_tmo}
 					PASS_REGULAR_EXPRESSION "${pass}" FAIL_REGULAR_EXPRESSION "not implemented")
+				#and under --jit-lockstep (every block against the interpreter , ~3-5x the jit run) , but swiss (the lzma
+				#unpack , ~40 minutes)
+				if(NGC_JIT_X64)
+					add_test(NAME ${n}_jit COMMAND $<TARGET_FILE:nullGC_headless> --cpu jit ${a} ${xa}
+						--halt-on-invalid --frame-crc --frames ${nf} ${NGC_HB}/${dol})
+					set_tests_properties(${n}_jit PROPERTIES LABELS "full;jit;x64" TIMEOUT ${t_tmo}
+						PASS_REGULAR_EXPRESSION "${pass}" FAIL_REGULAR_EXPRESSION "not implemented;jit : [0-9]+ x ")
+					if(NOT t STREQUAL swiss)
+						add_test(NAME ${n}_lockstep COMMAND $<TARGET_FILE:nullGC_headless> --jit-lockstep ${a} ${xa}
+							--halt-on-invalid --frame-crc --frames ${nf} ${NGC_HB}/${dol})
+						set_tests_properties(${n}_lockstep PROPERTIES LABELS "full;jit;x64" TIMEOUT 600
+							PASS_REGULAR_EXPRESSION "${pass}" FAIL_REGULAR_EXPRESSION "not implemented;jit-lockstep: diverged;jit : [0-9]+ x ")
+					endif()
+				endif()
 			endif()
 			if(NGC_GX_WEBGPU AND m IN_LIST wmd)
 				foreach(wb webgpu cmp)

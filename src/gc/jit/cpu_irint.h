@@ -23,6 +23,12 @@ struct irint_stats
 extern irint_stats irint_st;
 //the profile --cpu irint runs
 void irint_set_profile(const jit_profile* p);
+//the code cache for other cores (cpu_jit's fallback) : init / term it , run the region at ctx.pc (compiled w/ the
+//--cpu irint profile on a miss , rfl region.h RF_*) , returns its exit kind
+//counted : the last term frees it
+bool irint_cache_init();
+void irint_cache_term();
+u32 irint_region(u32 rfl);
 //drops every cached region (cpu->flush only counts : the entry check covers icbi / hid0[icfi] , a flash invalidate
 //per frame or more is common in libogc code) , for code that must recompile (ctrack's blacklisted seeds)
 void irint_cache_drop();

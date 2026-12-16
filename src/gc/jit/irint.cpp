@@ -164,7 +164,7 @@ static u32 pred_ix(const nfn& f, u32 b, u32 p)
 }
 
 //---- entry guard failed : the guest block at ctx.pc by the interpreter (gekko_int.cpp's loop body) ----
-static u32 interp_blk()
+u32 irint_interp_blk()
 {
 	gc_context* c = gc_ctx();
 	c->ileft = int_exact_events ? 1 : GISA_BLK_CAP;
@@ -194,7 +194,7 @@ static u32 guard_failed(const nfn& f)
 	irint_rst.guard_fails++;
 	if (ctrack_guard_failed(f.pc0))
 		irint_cache_drop();
-	return interp_blk();
+	return irint_interp_blk();
 }
 
 u32 irint_run(irx& x, const nfn& f)

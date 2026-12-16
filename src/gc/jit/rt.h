@@ -1,0 +1,238 @@
+#pragma once
+//rt : the jit runtime (design sec. 14 , 16 , 17 , 18) , x86-64 . owner : rt module (rt_tcb.cpp , rt_blk.cpp ,
+//rt_x64.cpp , tests/jit_rt_test.cpp) . this header is the contract (core) ; rt may add internal fields to rt_bld and
+//jblock , not change what the functions promise . on hosts w/o NGC_JIT_HOST everything here is a stub (rt_init
+//false) and builds w/o warnings
+//
+//tcb       24 MB inside .text , remapped rwx (fallback : an rwx mmap , reported once) . the stubs at offset 0 survive
+//          a flush , blocks are bump allocated , a full tcb flushes everything (sec. 14.1)
+//frame     the dispatcher's : callee saved regs pushed , r15 = mem_base (the context at r15 + CTX_OFS(f)) , rsp
+//          16 aligned in translated code , [rsp + RT_SPILL_OFS + 8k] spill slot k , [rsp + RT_SYN_OFS +
+//          8 (s - S_SYN0)] synthetic name s (ossa) . translated code never pushes ; it calls only rt stubs
+//time      ctx.dc = sched_next - sched_cyc at the end of the charged block (sec. 17) , in memory ([r15+dc]) . the
+//          dispatcher sets it from scyc on entry , scyc = snext - dc on every return to C . a stub that calls C
+//          sets scyc = snext - dc - rem first , dc = snext - scyc - rem after
+//lookup    pc -> block for (pc , mtag) (sec. 14.2 : a direct table of tcb offsets per ram word , entry 0 = miss) ;
+//          rfl (region.h RF_*) is constant during a run (rt_flush when it changes)
+//exits     the BL trick w/ an inline record (sec. 14.3) : add [dc],rem ; call stub_link ; record . stub_link looks the
+//          target up , rewrites the call into a jmp (linked , in links of the target for unlinking) , or returns
+//          RT_MISS to C . EK_STOPB / EK_PRECOND / EK_EXC .. never link (cpu_jit handles them) ; indirect exits look up
+//          (an IC is P3)
+//smc       a block is valid while its guest words are unchanged and correctness may not depend on hid0[icfi]
+//          (libogc flash invalidates many times a frame : rt_icfi must not drop the cache) . rt's pick : every block
+//          starts w/ an entry check of its words (cmp dword [r15 - pa] , word ; jne stale , like irint's code cache) ,
+//          a changed block retires there (RT_MISS) , whoever wrote the words (translated stores , interp , irint , the
+//          interpreter , dma , the gx thread) . icbi / dirty pages (rt_inval) retire blocks whose words changed early
+//          (frees their links) , icfi only counts . a sync store (dcbz) or an interp store into the running block's
+//          own later words ends it : the rest of the guest block runs on the interpreter from there (the interpreter's
+//          result) . a plain native store there doesn't (no smaps for the dirty values in host registers) : the block
+//          finishes on its old words and the entry check sees the change next time , so t_smc case (d) differs from
+//          the interpreter (jit_rt pins it) ; a gather pipe burst over its own block isn't seen
+//stubs     dispatcher (rt_run / rt_step) , stub_link , stub_timeout (smap flush , ctx.pc = the block , RT_TIME) ,
+//          stub_call (evcall / interp : time , pc , exc_taken -> refund + exit at ctx.npc) , exception exit . the
+//          dispatcher keeps the guest end of the charged block as dcref - ctx.dc (dc is clamped to +-2^30 , so
+//          sched_next far away is fine) . exits w/ EK_EXC / EK_CSC / indirect ones look the next block up , they
+//          never link ; EK_STOPB / EK_PRECOND return RT_EXIT . rt_step undoes its block's links first
+#include "jit.h"
+#include "x64_enc.h"
+
+#define RT_TCB_SIZE (24u << 20)
+#define RT_NSPILL 64
+#define RT_SPILL_OFS 0
+#define RT_SYN_OFS (RT_SPILL_OFS + 8 * RT_NSPILL)
+#define RT_FRAME (RT_SYN_OFS + 8 * (S_SYN_END - S_SYN0))
+//rt internal : the register save area of stub_timeout (smap flush) , 16 gprs then 16 xmms , and the whole
+//allocation (pushes + it = 8 mod 16 , so rsp is 16 aligned in translated code)
+#define RT_SAVE_OFS RT_FRAME
+#define RT_ALLOC (((RT_SAVE_OFS + 16 * 8 + 16 * 16 + 15) & ~15) + 8)
+
+//---- life ----
+//tcb , table , stubs . false : translated code can't run here (no rwx , not an x86-64 host) , cpu_jit then runs
+//everything through irint (reported)
+bool rt_init();
+void rt_term();
+bool rt_ready();
+//drops every block (tcb full , reset , a guard blacklisting) , the stubs stay
+void rt_flush();
+//guest ram [pa , pa+len) may hold new code (icbi , dirty pages) / hid0[icfi] (see smc above)
+void rt_inval(u32 pa, u32 len);
+void rt_icfi();
+
+//---- running ----
+enum : u32
+{
+	RT_MISS,//no block for (ctx.pc , ctx.mtag) : cpu_jit compiles one (or runs the region on irint)
+	RT_TIME,//a block head found the downcount out , ctx.pc = that block , nothing of it ran
+	RT_EXIT,//an exit cpu_jit handles , *ek its kind (EK_STOPB , EK_PRECOND)
+	RT_DONE//rt_step : the block ran and left normally , *ek its exit kind , ctx.pc the next pc
+};
+//translated code from ctx.pc until it needs C ; on return the context is canonical , scyc = snext - dc
+u32 rt_run(u32* ek);
+//one block (the one at ctx.pc) , no chaining (exits return instead of jumping) : lockstep , tests . RT_MISS if
+//none , RT_DONE after a normal exit
+u32 rt_step(u32* ek);
+
+//---- blocks ----
+struct jblock
+{
+	u32 gpc;
+	u16 mtag;
+	u8 rfl, rsvd;
+	u8* code;//entry (rx address)
+	u32 len;//host bytes (main + cold + records)
+	u16 ng;//guest insns
+	u16 nexit;
+	//rt internal
+	u32 pa;//of gpc
+	u32 next;//table chain (block index + 1 , 0 : end)
+	u32 inl;//in links (rt_glob.lnk index + 1)
+	u32 w0;//guest words rt_glob.wd[w0 ..] , ng of them
+	u32 s0;//exit sites rt_glob.site[s0 ..] , nexit of them (tcb offsets of the calls)
+	u8 dead;//retired (out of the table , code stays till a flush)
+};
+jblock* rt_lookup(u32 pc, u32 mtag);
+//the block whose code holds host address p (fault / profiler reverse lookup) , 0 if none
+jblock* rt_find_host(const void* p);
+
+//---- emission (x64_emit calls these) ----
+#define RT_MAXTAIL 256
+struct rt_bld
+{
+	cbuf cb;//the block's code , in the tcb
+	const nfn* f;
+	u32 rfl;
+	//cold tails the site emitters queue (timeout tails , ..) , rt_end emits them after the body
+	u32 ntail;
+	struct
+	{
+		u32 at;//the jcc's rel32 field
+		u32 kind, a0, a1;
+	} tail[RT_MAXTAIL];
+	u32 nexit;
+	u8 bad;//a site emitter failed (records full , ..) : rt_end refuses
+	//rt internal : the block's index , rt_glob counts at rt_begin (rt_abort rolls back)
+	u32 blk, rec0, wd0, site0, sm0;
+};
+//room in the tcb for f (flushes when full) , b.cb aimed there . false : not ready / doesn't fit an empty tcb
+bool rt_begin(rt_bld& b, const nfn& f, u32 rfl);
+//cold tails , records , publish (table , in links , code page marks) . 0 if the code overflowed (b.cb.oflow) or
+//a site failed ; the space is reclaimed
+jblock* rt_end(rt_bld& b);
+void rt_abort(rt_bld& b);
+
+//site emitters (the runtime protocol , x86-64) . rem : jit.h jit_rem_at (calls) / jit_rem_after (exits) . each
+//writes at most RT_SITE_MAX bytes into the body (its cold tail goes after it , rt_end)
+#define RT_SITE_MAX 40
+//h_gblk : cmp dword [r15+dc],0 ; jle <tail> ; sub dword [r15+dc],blen . the tail : flush smap sm (NIR_NOSMAP :
+//none , the context is canonical at block heads in P2) , ctx.pc = gpc , RT_TIME
+void rt_x64_gblk(rt_bld& b, u32 gpc, u32 blen, u32 sm);
+//h_exit (to gpc) , h_exit_npc (to ctx.npc) , h_exit_ind (to the pc in gpr r) , kind EK_*
+void rt_x64_exit(rt_bld& b, u32 kind, u32 gpc, u32 rem);
+void rt_x64_exit_npc(rt_bld& b, u32 kind, u32 rem);
+void rt_x64_exit_ind(rt_bld& b, u32 kind, u32 r, u32 rem);
+//x64_evcall / evcallv : args in rdi rsi rdx (a missing / imm one : x64_emit loaded it) , the result in rax masked to
+//ty (T_NONE : evcallv) . op the M op (kOps[op].eval , its flags : OF_TIME / OF_MEM* / OF_CALL -> sched_cyc , pc ,
+//npc exact before , dc after ; OF_TRAP -> exc_taken : refund rem - 1 , exit at ctx.npc) , aux its aux , gi the insn
+void rt_x64_evcall(rt_bld& b, u32 op, u32 aux, u32 ty, u32 gi, u32 rem);
+//h_interp : the insn gi (f.g[gi] word , gop) by the interpreter , time and exc_taken as above
+void rt_x64_interp(rt_bld& b, u32 gi, u32 rem);
+
+//---- stats ----
+struct rt_stats
+{
+	u64 blocks, flushes, links, unlinks, invals, icfi, misses, runs, timeouts;
+	u64 tcb_used;
+	u8 rwx_fallback;//the .text remap was refused , an mmap is in use
+	//retired : entry check saw new words (stale) , icbi / dirty pages w/ new words (inval) ; smc : a store into
+	//the running block's later words (the rest of the guest block ran on the interpreter) . calls : rt_c_call (the
+	//records that may leave the block : interp , trapping ops)
+	u64 stale, retired, smc, calls;
+};
+extern rt_stats rt_st;
+
+//---- rt internal (rt_tcb.cpp , rt_blk.cpp , rt_x64.cpp) ----
+#if NGC_JIT_HOST
+//a call site (evcall , interp) : the record x64 code passes in ecx (an index , the records live outside the tcb)
+enum : u8
+{
+	RR_TIME = 1 << 0,//sched_cyc / pc / npc exact before , dc after
+	RR_TRAP = 1 << 1,//exc_taken : refund , exit at ctx.npc
+	RR_MEMW = 1 << 2,//may store into the running block (smc) , RR_EA : a[0] is the ea (ea_n bytes)
+	RR_EA = 1 << 3,
+	RR_INTERP = 1 << 4//cpu_op_table[gop](word)
+};
+struct rt_rec
+{
+	ev_fn* ev;
+	u64 am[3], rm;//operand masks (the op's types , 0 : missing) , the result's (irint ty_mask)
+	u32 aux, gpc, blk, word;
+	u16 gop, gi, rem;//rem : jit_rem_at
+	u8 fl, ofs, ea_n;
+};
+//rt_bld.tail kinds
+#define RT_TK_TIME 0
+//an in link : the exit call at tcb offset site jumps to the block that owns the list
+struct rt_link
+{
+	u32 site, next;
+};
+struct rt_glob
+{
+	u8* tcb;
+	u32 stub_end, used;
+	u8 ready, in_code, flush_pend, step;
+	u8 generic;//tests : calls through rt_c_ev / rt_c_evt (rec.ev , a probe may replace it) , not the per op copies
+	u32 refs;
+	//time : the guest cycle at the end of the charged block is dcref - ctx.dc
+	u64 dcref;
+	u32 reason, ek, pend;
+	//stubs (rt_tcb.cpp)
+	u8 *s_enter, *s_toc, *s_link, *s_disp, *s_cont, *s_time, *s_stale;
+	//veneers to the call records' C side (rt_c_ev , rt_c_evt , rt_c_call) , blocks out of their rel32 reach use them
+	u8* v_call[3];
+	//blocks , table (a tcb offset chain per ram word) , call records , links , words , exit sites , smaps
+	jblock* blk;
+	u32 nblk;
+	u32* tab;
+	rt_rec* rec;
+	u32 nrec;
+	rt_link* lnk;
+	u32 nlnk;
+	u64* wd;//pa << 32 | word
+	u32 nwd;
+	u32* site;
+	u32 nsite;
+	u64* sm;
+	u32 nsm;
+	u32 rfl, maxng;
+};
+extern rt_glob rt;
+#define RT_MAXBLK (1u << 17)
+#define RT_MAXREC (1u << 20)
+#define RT_MAXLNK (1u << 18)
+#define RT_MAXWD (1u << 21)
+#define RT_MAXSITE (1u << 19)
+#define RT_MAXSM (1u << 18)
+//room a compile needs in the tcb (a region's worst case , rt_begin flushes below it)
+#define RT_MINROOM (2u << 20)
+//c side of the stubs : a host address to go on at , 0 : back to C (rt.reason / rt.ek)
+u64 rt_c_link(const u8* rec);
+u64 rt_c_disp(u32 kind);
+u64 rt_c_cont();
+u64 rt_c_time(const u8* rec, u8* frame);
+u64 rt_c_stale(const u8* rec);
+struct rt_ret
+{
+	u64 v, x;
+};
+//the call records' C side : pure evals (no time , no exits) , timed ones w/o exits (loads , stores) , the rest
+u64 rt_c_ev(u64 a0, u64 a1, u64 a2, u32 rec);
+u64 rt_c_evt(u64 a0, u64 a1, u64 a2, u32 rec);
+rt_ret rt_c_call(u64 a0, u64 a1, u64 a2, u32 rec);
+//the guest block end is now `end` : dc (clamped) , dcref
+void rt_set_end(u64 end);
+void rt_retire(u32 bi);
+void rt_unlink_site(u32 site);
+bool rt_words_same(const jblock& b, u32 from, u32 to);
+void rt_tables_init();
+#endif

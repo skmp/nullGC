@@ -1,0 +1,70 @@
+//x86-64 host rows (design sec. 4 , 12.4) , owned by the x64 module (select , emit) . HX(name , "signature" ,
+//op flags , "constraints" , host flags , max bytes) , names x64_<name> . width is the node's ty : i64 / ptr the 64 bit
+//form , every other int type the 32 bit one (i1 i8 i16 cr4 live zero extended in a 32 bit register) . an int
+//operand may be a K_IMM / K_POOL (the imm32 / imm8 form , no register ; select keeps a[0] of the two address rows a
+//value) . `unk` operands : select mixes types there (an i1 shifted into a cr4 , ..) . flags : the nearest HF_WF row
+//before an HF_RF one in its block is its producer (the validator checks there is one) , ra inserts nothing that
+//writes flags . a result w/ "r" may share a dying operand's register , the emitters read every operand first
+//two address alu , the result in a0's register
+HX(add,     "unk unk > *",      OF_PURE | OF_COMM,          "r r > =0",                 HF_WF,  7)
+HX(sub,     "unk unk > *",      OF_PURE,                    "r r > =0",                 HF_WF,  7)
+HX(and,     "unk unk > *",      OF_PURE | OF_COMM,          "r r > =0",                 HF_WF,  7)
+HX(or,      "unk unk > *",      OF_PURE | OF_COMM,          "r r > =0",                 HF_WF,  7)
+HX(xor,     "unk unk > *",      OF_PURE | OF_COMM,          "r r > =0",                 HF_WF,  7)
+//+ cf (carry chains : bt sets it first)
+HX(adc,     "unk unk > *",      OF_PURE,                    "r r > =0",                 HF_WF | HF_RF, 7)
+HX(neg,     "unk > *",          OF_PURE,                    "r > =0",                   HF_WF,  3)
+HX(not,     "unk > *",          OF_PURE,                    "r > =0",                   0,      3)
+HX(imul,    "unk unk > *",      OF_PURE | OF_COMM,          "r r > =0",                 HF_WF,  8)
+//shifts / rotates , a variable count in cl (an imm count : the imm8 form) , counts masked by the hardware (32 bit :
+//& 31 , rol is gekko's rotl)
+HX(shl,     "unk unk > *",      OF_PURE,                    "r rcx > =0",               HF_WF,  4)
+HX(shr,     "unk unk > *",      OF_PURE,                    "r rcx > =0",               HF_WF,  4)
+HX(sar,     "unk unk > *",      OF_PURE,                    "r rcx > =0",               HF_WF,  4)
+HX(rol,     "unk unk > *",      OF_PURE,                    "r rcx > =0",               HF_WF,  4)
+//gekko slw / srw / sraw w/ a variable count : the 64 bit shift (6 bit count , sec. 10.2) of the zero / sign
+//extended value , 32..63 give 0 / the sign
+HX(slw,     "unk unk > *",      OF_PURE,                    "r rcx > =0",               HF_WF,  11)
+HX(srw,     "unk unk > *",      OF_PURE,                    "r rcx > =0",               HF_WF,  11)
+HX(sraw,    "unk unk > *",      OF_PURE,                    "r rcx > =0",               HF_WF,  11)
+//the signed product overflows (mullwo) , 0 / 1
+HX(imulo,   "unk unk > *",      OF_PURE | OF_COMM,          "r r > r",                  HF_WF,  18)
+//high words of the product (one operand mul / imul : edx:eax)
+HX(mulhs,   "unk unk > *",      OF_PURE | OF_COMM,          "rax r > rdx ! rax",        HF_WF,  3)
+HX(mulhu,   "unk unk > *",      OF_PURE | OF_COMM,          "rax r > rdx ! rax",        HF_WF,  3)
+//gekko divs / divu w/ the guards (#DE on x/0 , 0x80000000/-1 : the interpreter's results , ops_int.def)
+HX(divs,    "unk unk > *",      OF_PURE,                    "rax rcx > rax ! rdx",      HF_WF,  32)
+HX(divu,    "unk unk > *",      OF_PURE,                    "rax rcx > rax ! rdx",      HF_WF,  20)
+//leading zeros (bsr , 0 -> 32)
+HX(clz,     "unk > *",          OF_PURE,                    "r > r",                    HF_WF,  14)
+//sign / zero extension of the low byte / half
+HX(sx8,     "unk > *",          OF_PURE,                    "r > r",                    0,      4)
+HX(sx16,    "unk > *",          OF_PURE,                    "r > r",                    0,      4)
+//lea r , [a0 + a1 << sc + disp] , aux = disp << 2 | sc (a1 absent : [a0 + disp]) , flag neutral
+HX(lea,     "unk unk? > *",     OF_PURE,                    "r r > r",                  0,      8)
+//cr4 <-> the context's cr field word (cr_pack / cr_unpack : a byte per bit) , h_ldctx / h_stctx of a guest cr slot
+//carry that word (an i32)
+HX(crpack,  "unk > *",          OF_PURE,                    "r > r",                    HF_WF,  10)
+HX(crunpk,  "unk > *",          OF_PURE,                    "r > r",                    HF_WF,  16)
+//flags only : cmp a0 , a1 / test a0 , a1 / bt a0 , k (cf = bit k)
+HX(cmp,     "* * >",            0,                          "r r >",                    HF_WF,  7)
+HX(test,    "* * >",            0,                          "r r >",                    HF_WF,  7)
+HX(bt,      "* #i8 >",          0,                          "r -",                      HF_WF,  5)
+//cc : x86 condition code (0 o .. 15 g , x64_enc.h XC_*) of the flags , setcc + movzx . a1 (optional) only keeps the
+//value the flags came from alive up to here (a carry out whose sum is dead : its tied def stays a used def)
+HX(setcc,   "#i8 unk? > *",     0,                          "- r > r",                  HF_RF,  8)
+//cmovcc : a2 if not cc , else a1 (into a2's register)
+HX(cmov,    "#i8 unk unk > *",  0,                          "- r r > =2",               HF_RF,  4)
+//context words outside the guest slots (sprs w/ storage in the context) : aux = the offset from mem_base
+HX(ldm,     "> *",              0,                          "> r",                      0,      8)
+HX(stm,     "* >",              OF_SIDE,                    "r >",                      0,      11)
+//the cr field's bytes in the context from the flags (setcc m8) / a byte (an i1) , aux = the offset from mem_base .
+//only for the st_slot of a cr field , which ossa puts after the block's last read of it
+HX(setm,    "#i8 >",            OF_SIDE,                    "-",                        HF_RF,  8)
+HX(stb,     "* >",              OF_SIDE,                    "r >",                      0,      8)
+//terminator : jcc a1 else a2
+HX(jcc,     "#i8 blk blk >",    OF_TERM,                    "- - -",                    HF_RF,  11)
+//the eval of an M op (op rows' ev_<name>) as a call : aux = pool index of { op << 32 | the M node's aux } ,
+//operands as the M node's (constants too) . time / pc / exc_taken per the op's flags (rt.h , the call record)
+HX(evcall,  "unk? unk? unk? > *", OF_CALL | OF_SIDE,        "rdi rsi rdx > rax ! call", HF_WF,  40)
+HX(evcallv, "unk? unk? unk? >",   OF_CALL | OF_SIDE,        "rdi rsi rdx > ! call",     HF_WF,  40)

@@ -1,5 +1,6 @@
 //nir core : the op table , arena , builder , cfg
 #include "nir.h"
+#include <stdarg.h>
 
 //---- op rows ----
 //the signature strings are parsed at compile time (gcc 7 : no lambdas , no continue)
@@ -17,17 +18,18 @@ static constexpr bool c_eq(const char* s, u32 n, const char* w)
 }
 static constexpr u8 c_ty(const char* s, u32 n)
 {
-	return c_eq(s, n, "i1") ? T_I1 : c_eq(s, n, "i8")                  ? T_I8
-	                                 : c_eq(s, n, "i16")               ? T_I16
-	                                   : c_eq(s, n, "i32")             ? T_I32
-	                                     : c_eq(s, n, "i64")           ? T_I64
-	                                       : c_eq(s, n, "f32")         ? T_F32
-	                                         : c_eq(s, n, "f64")       ? T_F64
-	                                           : c_eq(s, n, "v2f64")   ? T_V2F64
-	                                             : c_eq(s, n, "cr4")   ? T_CR4
-	                                               : c_eq(s, n, "ptr") ? T_PTR
-	                                                 : c_eq(s, n, "*") ? T_ANY
-	                                                                   : 0xFF;
+	return c_eq(s, n, "i1") ? T_I1 : c_eq(s, n, "i8")                      ? T_I8
+	                                 : c_eq(s, n, "i16")                   ? T_I16
+	                                   : c_eq(s, n, "i32")                 ? T_I32
+	                                     : c_eq(s, n, "i64")               ? T_I64
+	                                       : c_eq(s, n, "f32")             ? T_F32
+	                                         : c_eq(s, n, "f64")           ? T_F64
+	                                           : c_eq(s, n, "v2f64")       ? T_V2F64
+	                                             : c_eq(s, n, "cr4")       ? T_CR4
+	                                               : c_eq(s, n, "ptr")     ? T_PTR
+	                                                 : c_eq(s, n, "*")     ? T_ANY
+	                                                   : c_eq(s, n, "unk") ? T_UNK
+	                                                                       : 0xFF;
 }
 static constexpr sigp sig_parse(const char* s)
 {
@@ -144,6 +146,11 @@ static constexpr bool rows_ok()
 			ok = false;
 		if ((o.fl & OF_PURE) && (!o.nr || (o.fl & (OF_SIDE | OF_TERM | OF_EXIT))))
 			ok = false;
+		//the H rows are the last ones (hreg.h OP_H_FIRST) , unk only in their arguments
+		if (i >= OP_M_FIRST && (o.lvl == L_H) != (i >= OP_H_FIRST))
+			ok = false;
+		if (o.rt[0] == T_UNK || o.rt[1] == T_UNK || (o.lvl != L_H && (o.at[0] == T_UNK || o.at[1] == T_UNK || o.at[2] == T_UNK)))
+			ok = false;
 	}
 	return ok;
 }
@@ -222,6 +229,9 @@ struct nir_arena
 	u64 pool[NIR_MAXPOOL];
 	ginsn g[NIR_MAXG];
 	u16 rpo[NIR_MAXB], idom[NIR_MAXB], rpoi[NIR_MAXB];
+	u8 hreg[NIR_MAXN][2];
+	u16 smap[NIR_MAXN];
+	char failmsg[160];
 	//builder : per block chains , next node
 	u16 head[NIR_MAXB], tail[NIR_MAXB];
 	u16 nxt[NIR_MAXN];
@@ -268,6 +278,9 @@ void nfn_init(nfn& f, nir_arena* a)
 	f.rpo = a->rpo;
 	f.idom = a->idom;
 	f.rpoi = a->rpoi;
+	f.hreg = a->hreg;
+	f.smap = a->smap;
+	a->failmsg[0] = 0;
 	a->active = 0;
 	a->cur = NIR_NOBLK;
 }
@@ -275,6 +288,24 @@ void nfn_init(nfn& f, nir_arena* a)
 void* nir_scratch(nfn& f)
 {
 	return f.ar->scratch;
+}
+
+void nir_fail(nfn& f, const char* fmt, ...)
+{
+	if (f.fail)
+		return;
+	f.fail = 1;
+	if (!f.ar)
+		return;
+	va_list ap;
+	va_start(ap, fmt);
+	vsnprintf(f.ar->failmsg, sizeof(f.ar->failmsg), fmt, ap);
+	va_end(ap);
+}
+
+const char* nir_fail_msg(const nfn& f)
+{
+	return f.ar && f.fail ? f.ar->failmsg : "";
 }
 
 //---- builder ----
@@ -334,13 +365,15 @@ static void term_succ(nfn& f, u32 b, u32 id)
 		return;
 	irb& x = f.b[b];
 	x.succ[0] = x.succ[1] = NIR_NOBLK;
-	if (n.op == OP_br)
-		x.succ[0] = blk_id(n.a[0]);
-	else if (n.op == OP_cbr)
-	{
-		x.succ[0] = blk_id(n.a[1]);
-		x.succ[1] = blk_id(n.a[2]);
-	}
+	nir_term_succ(n, x.succ);
+}
+
+void nir_term_succ(const irn& n, u16* succ)
+{
+	u32 k = 0;
+	for (u32 i = 0; i < 3 && k < 2; i++)
+		if (okind(n.a[i]) == K_BLK)
+			succ[k++] = (u16)blk_id(n.a[i]);
 }
 
 static void chain_add(nfn& f, u32 b, u32 id)
@@ -380,6 +413,11 @@ u16 nir_node(nfn& f, u16 op, u8 ty, opnd a0, opnd a1, opnd a2, u32 aux, u16 gi)
 	f.gidx[id] = gi;
 	f.nuses[id] = 0;
 	f.dead[id] = 0;
+	if (f.hreg)
+	{
+		f.hreg[id][0] = f.hreg[id][1] = 0xFF;
+		f.smap[id] = NIR_NOSMAP;
+	}
 	return id;
 }
 

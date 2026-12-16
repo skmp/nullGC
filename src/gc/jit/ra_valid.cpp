@@ -1,0 +1,321 @@
+//ra validator (ra.h , design sec. 12.8) . owner : ra module
+//a forward simulation per block of what every register unit , spill slot and context slot holds , as value identities
+//(canons) : an original value is its own , a copy / fill / home refill the canon of what it reads , a remat clone the
+//canon of the first h_const w/ the same bits . a use must find its value's canon in its register , a fill / refill
+//the canon of the value it names (aux) . fills may repeat (no consuming unspill , Mansell's RAValidation w/o it)
+#include "ra.h"
+#include <stdarg.h>
+
+#define RV_NV (NIR_MAXN * 2)
+#define RV_MAXSLOT 1024
+#define RV_NC 1024//h_const table
+
+struct vstate
+{
+	u16 canon[RV_NV];
+	u16 stamp[RV_NV];//block + 1 : defined in it
+	u16 spst[RV_NV];//block + 1 : stored to a slot in it
+	u16 last[RV_NV];//position of its last use in its block
+	u16 reg[HB_MAX][64];//canon per unit , 0 unknown
+	u16 sl[RV_MAXSLOT];
+	u16 ctx[S_SYN_END];//canon of the value the slot holds (0 unknown) , read back as ctxty
+	u8 ctxty[S_SYN_END];
+	u16 cnode[RV_NC], cst[RV_NC];
+	//h_ldctx ra dropped (every use refilled) : ra keeps the node after it in its aux , the load is simulated there
+	u16 dq[RV_NV], dnext[RV_NV];//block + 1 : queued , the next queued at the same node
+	u16 dhead[NIR_MAXN], dst[NIR_MAXN];
+};
+static_assert(sizeof(vstate) <= NIR_SCRATCH, "ra validator state fits the scratch");
+
+static bool verr(char* err, u32 errcap, const char* fmt, ...) NGC_PRINTF(3, 4);
+static bool verr(char* err, u32 errcap, const char* fmt, ...)
+{
+	if (errcap)
+	{
+		va_list ap;
+		va_start(ap, fmt);
+		vsnprintf(err, errcap, fmt, ap);
+		va_end(ap);
+	}
+	return false;
+}
+
+static INLINE u32 b_first(u64 m)
+{
+	u32 i = 0;
+	while (i < 63 && !((m >> i) & 1))
+		i++;
+	return i;
+}
+static INLINE u32 vx_of(opnd o)
+{
+	return val_id(o) * 2 + val_res(o);
+}
+
+//the canon of an h_const : the first one in the block w/ the same type and bits
+static u16 c_canon(vstate& V, const nfn& f, u32 id, u16 st)
+{
+	const irn& n = f.n[id];
+	u32 hsh = (n.ty * 0x9E3779B1u) ^ (n.a[0] * 0x85EBCA6Bu) ^ (f.aux[id] * 0xC2B2AE35u);
+	for (u32 k = 0; k < RV_NC; k++)
+	{
+		u32 i = (hsh + k) & (RV_NC - 1);
+		if (V.cst[i] != st)
+		{
+			V.cst[i] = st;
+			V.cnode[i] = (u16)id;
+			return (u16)(id * 2 + 1);
+		}
+		const irn& m = f.n[V.cnode[i]];
+		if (m.ty == n.ty && m.a[0] == n.a[0] && f.aux[V.cnode[i]] == f.aux[id])
+			return (u16)(V.cnode[i] * 2 + 1);
+	}
+	return (u16)(id * 2 + 1);
+}
+
+//rows that may write guest words of the context besides h_stctx / OF_SLOTW : the validator's own list , not ra's
+//ra_gwrite (a slip there shows here) . calls and every row w/ a side effect but the frame's spill and the block head
+static bool v_gwrite(u32 op)
+{
+	if (op == OP_h_spill || op == OP_h_gblk)
+		return false;
+	return (kOps[op].fl & (OF_CALL | OF_SIDE)) != 0;
+}
+
+bool ra_validate(const nfn& f, const hdesc& d, char* err, u32 errcap)
+{
+	if (!(f.props & P_RA))
+		return verr(err, errcap, "no P_RA");
+	if (!f.ar)
+		return verr(err, errcap, "a frozen region (no scratch)");
+	if (f.nspill > d.nspill || f.nspill > RV_MAXSLOT)
+		return verr(err, errcap, "nspill %u , the frame has %u", f.nspill, d.nspill);
+	if (!h_validate(f, err, errcap))
+		return false;
+	vstate& V = *(vstate*)nir_scratch(const_cast<nfn&>(f));
+	for (u32 i = 0; i < f.nn * 2u; i++)
+		V.stamp[i] = V.spst[i] = V.dq[i] = 0;
+	for (u32 i = 0; i < f.nn; i++)
+		V.dst[i] = 0;
+	char hb[8];
+	for (u32 b = 0; b < f.nb; b++)
+	{
+		u16 st = (u16)(b + 1);
+		memset(V.reg, 0, sizeof(V.reg));
+		memset(V.sl, 0, sizeof(V.sl));
+		memset(V.ctx, 0, sizeof(V.ctx));
+		memset(V.cst, 0, sizeof(V.cst));
+		u32 beg = blk_beg(f, b), len = f.b[b].seq_len;
+		for (u32 i = 0; i < len; i++)
+		{
+			u32 id = f.seq[beg + i];
+			const irn& n = f.n[id];
+			for (u32 k = 0; k < 3; k++)
+				if (okind(n.a[k]) == K_VAL)
+					V.last[vx_of(n.a[k])] = (u16)i;
+			//a refill of a dropped load : queue the load at the node ra says followed it
+			if (n.op != OP_h_ldctx || !(n.fl & NF_RA) || okind(f.aux[id]) != K_VAL)
+				continue;
+			u32 av = vx_of(f.aux[id]);
+			if (av >= f.nn * 2u || !(f.n[av / 2].fl & NF_DEAD) || V.dq[av] == st)
+				continue;
+			const irn& m = f.n[av / 2];
+			u32 x = val_id(f.aux[av / 2]);
+			if (m.op != OP_h_ldctx || okind(f.aux[av / 2]) != K_VAL || x >= f.nn)
+				return verr(err, errcap, "%%%u h_ldctx: refills %%%u , a dropped node w/o its position", id, av / 2);
+			V.dq[av] = st;
+			V.dnext[av] = V.dst[x] == st ? V.dhead[x] : (u16)RV_NV;
+			V.dhead[x] = (u16)av;
+			V.dst[x] = st;
+		}
+		for (u32 i = 0; i < len; i++)
+		{
+			u32 id = f.seq[beg + i];
+			const irn& n = f.n[id];
+			const op_info& o = kOps[n.op];
+			const hop_info& h = hopi(n.op);
+			//dropped loads right before this node : the slot's value there
+			for (u32 av = V.dst[id] == st ? V.dhead[id] : RV_NV; av != RV_NV; av = V.dnext[av])
+			{
+				const irn& m = f.n[av / 2];
+				u32 s = slot_of(m.a[0]);
+				if (!V.ctx[s] || V.ctxty[s] != m.ty)
+				{
+					V.ctx[s] = (u16)(av + 1);
+					V.ctxty[s] = m.ty;
+				}
+				V.canon[av] = V.ctx[s];
+				V.stamp[av] = st;
+			}
+			//uses
+			for (u32 k = 0; k < o.na; k++)
+			{
+				opnd a = n.a[k];
+				if (okind(a) != K_VAL)
+					continue;
+				u32 vx = vx_of(a);
+				if (vx >= f.nn * 2u || V.stamp[vx] != st)
+					return verr(err, errcap, "%%%u %s: operand %u (%%%u) isn't defined before it in b%u", id, op_name(n.op), k, val_id(a), b);
+				if (h.a[k].k == HK_NONE)
+					return verr(err, errcap, "%%%u %s: operand %u is a value , the row takes none", id, op_name(n.op), k);
+				if (((a & OV_KILL) != 0) != (V.last[vx] == i))
+					return verr(err, errcap, "%%%u %s: operand %u (%%%u) %s", id, op_name(n.op), k, val_id(a), (a & OV_KILL) ? "killed , used later" : "last use w/o a kill");
+				u32 hr = f.hreg[val_id(a)][val_res(a)];
+				if (hr == HR_NONE)
+					return verr(err, errcap, "%%%u %s: operand %u (%%%u) has no register", id, op_name(n.op), k, val_id(a));
+				u32 rb = hr_bank(d, hr);
+				u64 m = hr_units(d, hr);
+				for (u32 u = 0; u < 64; u++)
+					if ((m >> u) & 1)
+						if (V.reg[rb][u] != V.canon[vx])
+						{
+							u32 c = V.reg[rb][u];
+							if (!c)
+								return verr(err, errcap, "%%%u %s: operand %u (%%%u) : %s holds nothing known (clobbered)", id, op_name(n.op), k, val_id(a), hr_name(&d, hr, hb));
+							return verr(err, errcap, "%%%u %s: operand %u (%%%u) : %s holds %%%u", id, op_name(n.op), k, val_id(a), hr_name(&d, hr, hb), (c - 1) / 2);
+						}
+			}
+			//what the result is
+			u16 c0 = 0;
+			bool ra = (n.fl & NF_RA) != 0;
+			//aux : the value a copy / fill / refill stands for (a remat clone's is its constant)
+			u32 av = ra && n.op != OP_h_const && okind(f.aux[id]) == K_VAL ? vx_of(f.aux[id]) : RV_NV;
+			if (av != RV_NV && av >= f.nn * 2u)
+				return verr(err, errcap, "%%%u %s: names no value", id, op_name(n.op));
+			//a constant dropped for its clones : its canon is the clones'
+			if (av != RV_NV && V.stamp[av] != st && !(av & 1) && f.n[av / 2].op == OP_h_const && n.op != OP_h_ldctx)
+			{
+				V.canon[av] = c_canon(V, f, av / 2, st);
+				V.stamp[av] = st;
+			}
+			if (n.op == OP_h_copy)
+			{
+				c0 = okind(n.a[0]) == K_VAL ? V.canon[vx_of(n.a[0])] : 0;
+				if (av != RV_NV && (V.stamp[av] != st || V.canon[av] != c0))
+					return verr(err, errcap, "%%%u h_copy: doesn't copy %%%u", id, av / 2);
+			}
+			else if (n.op == OP_h_fill || n.op == OP_h_spill)
+			{
+				s32 k = imm_val(n.a[0]);
+				if (okind(n.a[0]) != K_IMM || k < 0 || k >= (s32)f.nspill)
+					return verr(err, errcap, "%%%u %s: slot %d out of the frame (nspill %u)", id, op_name(n.op), k, f.nspill);
+				if (n.op == OP_h_fill)
+				{
+					c0 = V.sl[k];
+					if (!c0)
+						return verr(err, errcap, "%%%u h_fill: slot %d holds nothing", id, k);
+					if (av != RV_NV && (V.stamp[av] != st || V.canon[av] != c0))
+						return verr(err, errcap, "%%%u h_fill: slot %d doesn't hold %%%u (%%%u)", id, k, av / 2, (c0 - 1) / 2);
+				}
+				else if (okind(n.a[1]) == K_VAL)
+				{
+					u32 vx = vx_of(n.a[1]);
+					if (f.n[val_id(n.a[1])].op == OP_h_fill)
+						return verr(err, errcap, "%%%u h_spill: spills a fill", id);
+					if (ra && V.spst[vx] == st)
+						return verr(err, errcap, "%%%u h_spill: %%%u stored twice", id, val_id(n.a[1]));
+					V.spst[vx] = st;
+					V.sl[k] = V.canon[vx];
+				}
+			}
+			else if (n.op == OP_h_const)
+				c0 = c_canon(V, f, id, st);
+			else if (n.op == OP_h_ldctx)
+			{
+				u32 s = slot_of(n.a[0]);
+				if (ra)
+				{
+					if (av == RV_NV || res_ty(f.n[av / 2], av & 1) != n.ty)
+						return verr(err, errcap, "%%%u h_ldctx: a refill w/o a value or of another type", id);
+					//(a dropped load got its canon where it was , above)
+					if (V.stamp[av] != st)
+						return verr(err, errcap, "%%%u h_ldctx: refills %%%u , not loaded before it", id, av / 2);
+					if (V.ctx[s] != V.canon[av] || V.ctxty[s] != n.ty)
+						return verr(err, errcap, "%%%u h_ldctx: the home of %%%u was written since", id, av / 2);
+					c0 = V.canon[av];
+				}
+				else
+				{
+					//the bits a store of the same type left , else a value of its own
+					if (!V.ctx[s] || V.ctxty[s] != n.ty)
+					{
+						V.ctx[s] = (u16)(id * 2 + 1);
+						V.ctxty[s] = n.ty;
+					}
+					c0 = V.ctx[s];
+				}
+			}
+			//the state map (the state at the site : operands read , nothing written)
+			if (f.smap[id] != NIR_NOSMAP)
+			{
+				u32 p = f.smap[id];
+				if (p >= f.npool || p + f.pool[p] >= f.npool)
+					return verr(err, errcap, "%%%u: state map out of the pool", id);
+				for (u32 j = 0; j < f.pool[p]; j++)
+				{
+					u64 e = f.pool[p + 1 + j];
+					u32 c = 0, s = sm_slot(e), loc = sm_loc(e);
+					if (sm_kind(e) == SMK_REG)
+					{
+						if (hr_cls(loc) >= d.ncls)
+							return verr(err, errcap, "%%%u: state map , bad register", id);
+						u64 m = hr_units(d, loc);
+						c = V.reg[hr_bank(d, loc)][b_first(m)];
+					}
+					else if (sm_kind(e) == SMK_SPILL)
+						c = loc < f.nspill ? V.sl[loc] : 0;
+					else if (sm_kind(e) == SMK_HOME)
+						c = s < S_SYN_END ? V.ctx[s] : 0;
+					bool ok = c != 0;
+					if (ok)
+					{
+						ok = false;
+						for (u32 k = 0; k < o.na; k++)
+							if (okind(n.a[k]) == K_VAL && (n.a[k] & OV_WEAK) && V.canon[vx_of(n.a[k])] == c)
+								ok = true;
+					}
+					if (!ok)
+						return verr(err, errcap, "%%%u %s: state map entry %u (slot %u) doesn't hold a weak value of the site", id, op_name(n.op), j, s);
+				}
+			}
+			//writes : clobbers , the context , the results
+			for (u32 rb = 0; rb < d.nbank; rb++)
+			{
+				u64 m = hop_clob(d, n.op, rb);
+				for (u32 u = 0; u < 64; u++)
+					if ((m >> u) & 1)
+						V.reg[rb][u] = 0;
+			}
+			if (n.op == OP_h_stctx)
+			{
+				u32 s = slot_of(n.a[0]);
+				V.ctx[s] = okind(n.a[1]) == K_VAL ? V.canon[vx_of(n.a[1])] : 0;
+				V.ctxty[s] = n.ty;
+			}
+			else if (o.fl & OF_SLOTW)
+				memset(V.ctx, 0, sizeof(V.ctx));
+			else if (v_gwrite(n.op))
+			{
+				//helpers write guest state , not the frame's names
+				for (u32 s = 0; s < S_SYN0; s++)
+					V.ctx[s] = 0;
+			}
+			for (u32 r = 0; r < o.nr; r++)
+			{
+				u32 vx = id * 2 + r;
+				u16 c = r == 0 && c0 ? c0 : (u16)(vx + 1);
+				V.canon[vx] = c;
+				V.stamp[vx] = st;
+				u32 hr = f.hreg[id][r];
+				if (hr == HR_NONE)
+					continue;
+				u32 rb = hr_bank(d, hr);
+				u64 m = hr_units(d, hr);
+				for (u32 u = 0; u < 64; u++)
+					if ((m >> u) & 1)
+						V.reg[rb][u] = c;
+			}
+		}
+	}
+	return true;
+}

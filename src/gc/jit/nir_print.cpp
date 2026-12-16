@@ -6,8 +6,10 @@
 //    %4:i32,i1 = addc %3, #1 gi=0
 //    %5 = st_slot r3, %4
 //    %6 = cbr %7, b0, b1 gi=3
+//H level : rgn host=x64 nspill=N , results' registers hr=rax[,rcx] ('-' none) , sm=<pool list> a state map ,
+//a K_HREG operand @rax
 //every node prints its id (garbage nodes , not in seq , don't print) , attributes only when not 0 . ';' starts a comment
-#include "nir.h"
+#include "hreg.h"
 #include <stdarg.h>
 
 struct pbuf
@@ -27,7 +29,7 @@ static void pf(pbuf& b, const char* fmt, ...)
 		b.len += n;
 }
 
-static const char* const ty_names[T_COUNT] = { "none", "i1", "i8", "i16", "i32", "i64", "f32", "f64", "v2f64", "cr4", "ptr", "any" };
+static const char* const ty_names[T_COUNT] = { "none", "i1", "i8", "i16", "i32", "i64", "f32", "f64", "v2f64", "cr4", "ptr", "any", "unk" };
 const char* nir_ty_name(u32 t)
 {
 	return t < T_COUNT ? ty_names[t] : "?";
@@ -74,9 +76,11 @@ static void p_opnd(pbuf& b, const nfn& f, opnd o, u8 ak)
 	case K_BLK:
 		pf(b, "b%u", blk_id(o));
 		break;
-	case K_HREG:
-		pf(b, "h%u.%u", (opay(o) >> 5) & 7, opay(o) & 31);
+	case K_HREG: {
+		char hb[8];
+		pf(b, "@%s", hr_name(f.hd, opay(o) & 0xFF, hb));
 		break;
+	}
 	case K_EXT:
 		pf(b, "x%u", opay(o) & 0xFFFF);
 		break;
@@ -124,6 +128,15 @@ static void p_node(pbuf& b, const nfn& f, u32 id)
 		pf(b, " fl=0x%X", n.fl);
 	if (f.dead && f.dead[id])
 		pf(b, " dead=0x%llX", (unsigned long long)f.dead[id]);
+	if (f.hreg && (f.hreg[id][0] != HR_NONE || f.hreg[id][1] != HR_NONE))
+	{
+		char hb[8];
+		pf(b, " hr=%s", hr_name(f.hd, f.hreg[id][0], hb));
+		if (f.hreg[id][1] != HR_NONE)
+			pf(b, ",%s", hr_name(f.hd, f.hreg[id][1], hb));
+	}
+	if (f.smap && f.smap[id] != NIR_NOSMAP)
+		pf(b, " sm=%u", f.smap[id]);
 	//G : the fields , for reading
 	if (is_gop(n.op) && n.op != OP_g_invalid)
 	{
@@ -148,7 +161,12 @@ u32 nir_print(const nfn& f, char* buf, u32 cap)
 	pbuf b = { buf, cap, 0 };
 	if (cap)
 		buf[0] = 0;
-	pf(b, "rgn @%08X mtag=0x%04X props=0x%X\n", f.pc0, f.mtag, f.props & (P_GIR | P_MIR | P_SSA | P_DEADF | P_SLOTMODE | P_HIR));
+	pf(b, "rgn @%08X mtag=0x%04X props=0x%X", f.pc0, f.mtag, f.props & (P_GIR | P_MIR | P_SSA | P_DEADF | P_SLOTMODE | P_HIR | P_RA));
+	if (f.hd)
+		pf(b, " host=%s", f.hd->name);
+	if (f.nspill)
+		pf(b, " nspill=%u", f.nspill);
+	pf(b, "\n");
 	for (u32 i = 0; i < f.ng; i++)
 	{
 		const ginsn& g = f.g[i];

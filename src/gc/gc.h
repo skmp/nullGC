@@ -38,4 +38,11 @@ void gc_set_exact_events(bool exact);
 #define GC_CPU_DYNAREC     1
 //the ir interpreter (gc/jit/cpu_irint.h) , regions lifted to nir and interpreted , the dynarec's oracle
 #define GC_CPU_IRINT       2
+//the jit (gc/jit/cpu_jit.h) , x86-64 hosts : gc_jit_available() , else the frontends refuse it
+#define GC_CPU_JIT         3
 void gc_set_cpu_core(u32 core);
+bool gc_jit_available();
+//--jit-lockstep : every block on the interpreter and the jit , compared (gc/jit/lockstep.h)
+void gc_set_jit_lockstep(bool on);
+//true once lockstep found a divergence (the cpu stopped there)
+bool gc_jit_lockstep_failed();

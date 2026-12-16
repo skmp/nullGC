@@ -1,0 +1,628 @@
+//rt module : the runtime (src/gc/jit/rt.h) . tcb , block table , dispatcher , exits + linking , stubs , invalidation .
+//x86-64 hosts only run anything (elsewhere rt_init is false and the tests say so) . the blocks here are hand emitted
+//(the site emitters + the encoder) over real guest words , and checked against the interpreter's block
+//(irint_interp_blk) from the same state where the result is the guest's
+#include "unit.h"
+#include "jit_fuzz.h"
+#include "gc/gc.h"
+#include "gc/cpu_if.h"
+#include "gc/gc_context.h"
+#include "gc/mem/gmem.h"
+#include "gc/gekko/gisa.h"
+#include "gc/jit/jit.h"
+#include "gc/jit/rt.h"
+#include "gc/jit/irint.h"
+#include "gc/jit/cpu_jit.h"
+#include "gc/jit/x64_enc.h"
+#include "gc/sched.h"
+
+static int fails;
+#define CHECK(c) do { if (!(c)) { fails++; printf("FAIL %s:%d : %s\n",__FILE__,__LINE__,#c); } } while(0)
+
+#if NGC_JIT_HOST
+
+static u32 e_d(u32 p, u32 dd, u32 a, s32 imm)
+{
+	return (p << 26) | (dd << 21) | (a << 16) | ((u32)imm & 0xFFFF);
+}
+#define ADDI(dd, a, i) e_d(14, dd, a, i)
+#define STW(s, a, i) e_d(36, s, a, i)
+#define B(disp) ((18u << 26) | ((u32)(disp) & 0x3FFFFFC))
+#define SC 0x44000002u
+
+#define PA 0x80003100u
+#define PB 0x80003200u
+#define PC 0x80003300u
+#define PSTOP 0x80003380u//a 'b .' , B's EK_STOPB exit stops before it
+#define DATA 0x80010000u
+
+static nir_arena* ar;
+static nfn F;
+static rt_bld bld;
+static cbuf& cb = bld.cb;
+
+static xm cx(int ofs)
+{
+	return xm_b(X64_BASE, ofs);
+}
+static u32 pa(u32 ea)
+{
+	return ea & 0x01FFFFFF;
+}
+
+//a region of one guest block : the words at pc (written to ram) , rt_begin
+static bool begin(u32 pc, const u32* w, u32 n)
+{
+	nfn_init(F, ar);
+	F.pc0 = pc;
+	F.mtag = gc_ctx()->mtag;
+	for (u32 i = 0; i < n; i++)
+	{
+		g_w32(pa(pc) + 4 * i, w[i]);
+		F.g[i].gpc = pc + 4 * i;
+		F.g[i].word = w[i];
+		F.g[i].gop = (u16)gisa::decode(w[i]);
+		F.g[i].ofs = (u8)i;
+	}
+	F.ng = (u16)n;
+	return rt_begin(bld, F, 0);
+}
+//add dword [gpr r] , v (what an addi lowers to , near enough)
+static void addg(u32 r, s32 v)
+{
+	x_alu_mi(cb, XA_ADD, 32, cx(CTX_OFS(gpr) + 4 * (int)r), v);
+}
+
+//state
+static gc_context s0, si;
+//the cpu part
+#define CPU_PART offsetof(gc_context, cp)
+static void save()
+{
+	memcpy(&s0, gc_ctx(), CPU_PART);
+}
+static void restore()
+{
+	memcpy(gc_ctx(), &s0, CPU_PART);
+}
+static void start(u32 pc, u64 cyc, u64 next)
+{
+	gc_context* c = gc_ctx();
+	c->pc = pc;
+	c->npc = pc + 4;
+	c->scyc = cyc;
+	c->snext = next;
+}
+//the interpreter's block from the state now (kept in si , the state put back)
+static void interp_ref()
+{
+	gc_context* c = gc_ctx();
+	static gc_context t;
+	memcpy(&t, c, CPU_PART);
+	irint_interp_blk();
+	memcpy(&si, c, CPU_PART);
+	memcpy(c, &t, CPU_PART);
+}
+static bool same_as_interp()
+{
+	gc_context* c = gc_ctx();
+	bool ok = memcmp(c->gpr, si.gpr, sizeof(si.gpr)) == 0 && c->pc == si.pc && c->msr == si.msr && c->scyc == si.scyc && c->spr_srr0 == si.spr_srr0 && c->spr_srr1 == si.spr_srr1 && c->spr_lr == si.spr_lr;
+	if (!ok)
+		printf("  rt vs interp : pc %08X %08X , scyc %llu %llu , r3 %u %u , msr %08X %08X\n", c->pc, si.pc, (unsigned long long)c->scyc, (unsigned long long)si.scyc, c->gpr[3], si.gpr[3], c->msr, si.msr);
+	return ok;
+}
+
+//A : addi r3,r3,1 ; addi r3,r3,1 ; b B   B : addi r3,r3,1 ; b C   (C : the end , an EK_STOPB exit)
+static jblock* mk_a()
+{
+	const u32 w[] = { ADDI(3, 3, 1), ADDI(3, 3, 1), B(PB - (PA + 8)) };
+	if (!begin(PA, w, 3))
+		return 0;
+	rt_x64_gblk(bld, PA, 3, NIR_NOSMAP);
+	addg(3, 1);
+	addg(3, 1);
+	rt_x64_exit(bld, EK_FIXED, PB, 0);
+	return rt_end(bld);
+}
+static jblock* mk_b(u32 ek)
+{
+	const u32 w[] = { ADDI(3, 3, 1), B(PSTOP - (PB + 4)) };
+	if (!begin(PB, w, 2))
+		return 0;
+	g_w32(pa(PSTOP), 0x48000000);
+	rt_x64_gblk(bld, PB, 2, NIR_NOSMAP);
+	addg(3, 1);
+	rt_x64_exit(bld, ek, PSTOP, 0);
+	return rt_end(bld);
+}
+
+static void t_step()
+{
+	gc_context* c = gc_ctx();
+	rt_flush();
+	jblock* a = mk_a();
+	CHECK(a && rt_lookup(PA, c->mtag) == a && a->gpc == PA && a->ng == 3 && a->nexit == 1);
+	CHECK(rt_find_host(a->code + 3) == a && rt_find_host(rt.tcb) == 0);
+	start(PA, 1000, 5000);
+	c->gpr[3] = 5;
+	interp_ref();
+	u32 ek = 99;
+	CHECK(rt_step(&ek) == RT_DONE && ek == EK_FIXED);
+	CHECK(same_as_interp() && c->gpr[3] == 7 && c->pc == PB && c->npc == PB && c->scyc == 1003);
+	//the downcount out at the head : nothing ran
+	start(PA, 1000, 1000);
+	CHECK(rt_step(&ek) == RT_TIME && c->pc == PA && c->scyc == 1000 && c->gpr[3] == 7);
+	//past it : the head saw time left , the block runs to its end (sec. 17)
+	start(PA, 1000, 1001);
+	CHECK(rt_step(&ek) == RT_DONE && c->pc == PB && c->scyc == 1003);
+	//a side exit after the first insn refunds the one not run
+	const u32 w[] = { ADDI(3, 3, 1), ADDI(3, 3, 1), ADDI(3, 3, 1) };
+	CHECK(begin(PC, w, 3));
+	rt_x64_gblk(bld, PC, 3, NIR_NOSMAP);
+	addg(3, 1);
+	rt_x64_exit(bld, EK_COND, PC + 0x40, 2);
+	CHECK(rt_end(bld) != 0);
+	start(PC, 2000, 9000);
+	c->gpr[3] = 0;
+	CHECK(rt_step(&ek) == RT_DONE && ek == EK_COND && c->pc == PC + 0x40 && c->scyc == 2001 && c->gpr[3] == 1);
+	CHECK(rt_lookup(PC + 4, c->mtag) == 0 && rt_lookup(0xFFF00100, c->mtag) == 0);
+}
+
+static void t_link()
+{
+	gc_context* c = gc_ctx();
+	rt_flush();
+	jblock* a = mk_a();
+	jblock* b = mk_b(EK_STOPB);
+	CHECK(a && b);
+	if (!a || !b)
+		return;
+	u8* site = rt.tcb + rt.site[a->s0];
+	CHECK(site[0] == 0xE8);
+	u64 l0 = rt_st.links;
+	start(PA, 1000, 5000);
+	c->gpr[3] = 0;
+	u32 ek;
+	CHECK(rt_run(&ek) == RT_EXIT && ek == EK_STOPB && c->pc == PSTOP && c->gpr[3] == 3 && c->scyc == 1005);
+	CHECK(rt_st.links == l0 + 1 && site[0] == 0xE9 && b->inl != 0);
+	//linked : A jumps to B
+	start(PA, 1000, 5000);
+	CHECK(rt_run(&ek) == RT_EXIT && c->pc == PSTOP && c->gpr[3] == 6 && rt_st.links == l0 + 1);
+	//time out at B's head : the context at B
+	start(PA, 1000, 1003);
+	CHECK(rt_run(&ek) == RT_TIME && c->pc == PB && c->scyc == 1003 && c->gpr[3] == 8);
+	//rt_step runs one block : A's link is undone
+	start(PA, 1000, 5000);
+	CHECK(rt_step(&ek) == RT_DONE && c->pc == PB && c->gpr[3] == 10 && site[0] == 0xE8 && b->inl == 0);
+	start(PA, 1000, 5000);
+	rt_run(&ek);
+	CHECK(site[0] == 0xE9);
+	//new words at B : an inval retires it and unlinks A , the same words don't
+	rt_inval(pa(PB), 8);
+	CHECK(rt_lookup(PB, c->mtag) == b && site[0] == 0xE9);
+	g_w32(pa(PB), ADDI(3, 3, 2));
+	rt_inval(pa(PB), 4);
+	CHECK(rt_lookup(PB, c->mtag) == 0 && b->dead && site[0] == 0xE8);
+	start(PA, 1000, 5000);
+	CHECK(rt_run(&ek) == RT_MISS && c->pc == PB && c->scyc == 1003);
+	//new words at A w/o an inval (a plain store) : its entry check
+	b = mk_b(EK_STOPB);
+	g_w32(pa(PA) + 4, ADDI(3, 3, 7));
+	u64 st = rt_st.stale;
+	start(PA, 1000, 5000);
+	c->gpr[3] = 0;
+	CHECK(rt_run(&ek) == RT_MISS && c->pc == PA && c->scyc == 1000 && c->gpr[3] == 0 && rt_st.stale == st + 1);
+	CHECK(rt_lookup(PA, c->mtag) == 0);
+	//indirect exits look the target up
+	const u32 w[] = { ADDI(3, 3, 1), B(PB - (PC + 4)) };
+	CHECK(begin(PC, w, 2));
+	rt_x64_gblk(bld, PC, 2, NIR_NOSMAP);
+	addg(3, 1);
+	x_mov_ri(cb, 32, X_R9, PB);
+	rt_x64_exit_ind(bld, EK_IND, X_R9, 0);
+	CHECK(rt_end(bld) != 0);
+	start(PC, 1000, 5000);
+	CHECK(rt_run(&ek) == RT_EXIT && ek == EK_STOPB && c->pc == PSTOP && c->gpr[3] == 2 && c->scyc == 1004);
+	start(PC, 1000, 5000);
+	CHECK(rt_step(&ek) == RT_DONE && ek == EK_IND && c->pc == PB && c->npc == PB && c->gpr[3] == 3);
+	rt_flush();
+	CHECK(rt_lookup(PB, c->mtag) == 0 && rt_lookup(PC, c->mtag) == 0);
+}
+
+//a probe in place of an eval : what the helper saw
+static u64 p_cyc;
+static u32 p_pc, p_npc;
+static void probe(u64* r, const u64* a, u32 aux)
+{
+	gc_context* c = gc_ctx();
+	p_cyc = c->scyc;
+	p_pc = c->pc;
+	p_npc = c->npc;
+	r[0] = a[0] + a[1] + aux;
+}
+
+static void t_calls()
+{
+	gc_context* c = gc_ctx();
+	rt_flush();
+	//addi ; mftb-ish (rdtime , a probe) ; addi ; b : the call sees the cycle of its insn , its pc
+	const u32 w[] = { ADDI(3, 3, 1), ADDI(4, 4, 0), ADDI(3, 3, 1), B(0x100) };
+	CHECK(begin(PA, w, 4));
+	rt_x64_gblk(bld, PA, 4, NIR_NOSMAP);
+	addg(3, 1);
+	x_mov_ri(cb, 32, X_RDI, 0xFFFFFFFF);
+	x_mov_ri(cb, 32, X_RSI, 2);
+	u32 ri = rt.nrec;
+	rt.generic = 1;
+	rt_x64_evcall(bld, OP_rdtime, 5, T_I32, 1, 3);
+	rt.generic = 0;
+	rt.rec[ri].ev = probe;
+	x_st(cb, 32, cx(CTX_OFS(gpr) + 16), X_RAX);
+	addg(3, 1);
+	rt_x64_exit(bld, EK_FIXED, PA + 12 + 0x100, 0);
+	CHECK(rt_end(bld) != 0);
+	start(PA, 3000, 9000);
+	u32 ek;
+	CHECK(rt_step(&ek) == RT_DONE && p_cyc == 3001 && p_pc == PA + 4 && p_npc == PA + 8 && c->scyc == 3004);
+	//operands masked to the op's types (rdtime : #i8 , i32 result) : 0xFF + 0 + 5
+	CHECK(c->gpr[4] == 0xFF + 5);
+
+	//a store into the block's own later word : at a sync site (interp , dcbz) the rest of the guest block runs on the
+	//interpreter (as it would) ; a plain store (evcall st32 , not a sync site) leaves the block on its old words
+	//till its exit , like irint (the next entry retires it)
+	const u32 v[] = { STW(4, 5, 8), ADDI(3, 3, 1), ADDI(3, 3, 1), B(0x100) };
+	for (u32 k = 0; k < 3; k++)
+	{
+		rt_flush();
+		u32 ea = k == 1 ? DATA : PA + 8, val = ADDI(3, 3, 5);
+		CHECK(begin(PA, v, 4));
+		rt_x64_gblk(bld, PA, 4, NIR_NOSMAP);
+		if (k < 2)
+			rt_x64_interp(bld, 0, 4);
+		else
+		{
+			x_mov_ri(cb, 32, X_RDI, ea);
+			x_mov_ri(cb, 32, X_RSI, val);
+			rt_x64_evcall(bld, OP_st32, 0, T_NONE, 0, 4);
+		}
+		addg(3, 1);
+		addg(3, 1);
+		rt_x64_exit(bld, EK_FIXED, PA + 12 + 0x100, 0);
+		CHECK(rt_end(bld) != 0);
+		start(PA, 4000, 9000);
+		c->gpr[3] = 0;
+		c->gpr[4] = val;
+		c->gpr[5] = ea - 8;
+		interp_ref();
+		g_w32(pa(PA) + 8, v[2]);
+		g_w32(pa(DATA), 0);
+		u64 smc = rt_st.smc;
+		CHECK(rt_step(&ek) == RT_DONE && ek == EK_FIXED && (k == 2 || same_as_interp()));
+		CHECK(c->gpr[3] == (k == 0 ? 6u : 2u) && rt_st.smc == smc + (k == 0) && c->scyc == 4004);
+		CHECK((rt_lookup(PA, c->mtag) == 0) == (k == 0));
+		CHECK(g_r32(pa(ea)) == val);
+	}
+
+	//interp : sc raises , the block leaves at the handler w/ the rest refunded
+	rt_flush();
+	const u32 s[] = { ADDI(3, 3, 1), SC };
+	CHECK(begin(PA, s, 2));
+	rt_x64_gblk(bld, PA, 2, NIR_NOSMAP);
+	addg(3, 1);
+	rt_x64_interp(bld, 1, 1);
+	rt_x64_exit_npc(bld, EK_CSC, 0);
+	CHECK(rt_end(bld) != 0);
+	start(PA, 5000, 9000);
+	interp_ref();
+	CHECK(rt_step(&ek) == RT_DONE && ek == EK_EXC && same_as_interp() && c->scyc == 5002);
+	rt_flush();
+}
+
+//---- self modifying code , the jit_brls t_smc cases on --cpu jit : the interpreter's results , case (d) included ----
+static u32 e_x(u32 dd, u32 a, u32 b, u32 xo)
+{
+	return (31u << 26) | (dd << 21) | (a << 16) | (b << 11) | (xo << 1);
+}
+#define ADDIS(dd, a, i) e_d(15, dd, a, i)
+#define ORI(a, s, i) e_d(24, s, a, i)
+#define BL(disp) (B(disp) | 1)
+#define BCLR(bo, bi, lk) ((19u << 26) | ((bo) << 21) | ((bi) << 16) | (16 << 1) | (lk))
+#define I_B_SELF 0x48000000u
+#define P0 0x80003100u
+#define SMC_F 0x80003180u
+#define SMC_NEW 0x38630002u
+
+static u32 smc_run(cpu_if* core, const u32* code, u32 n, u32 again)
+{
+	cpu_if* old = cpu;
+	cpu = core;
+	gc_reset(P0);
+	for (u32 i = 0; i < n; i++)
+		g_w32(pa(P0) + i * 4, code[i]);
+	g_w32(pa(SMC_F), ADDI(3, 3, 1));
+	g_w32(pa(SMC_F) + 4, BCLR(20, 0, 0));
+	g_w32(0x3200, SMC_NEW);
+	g_w32(0x3204, I_B_SELF);
+	gc_ctx()->gpr[3] = 0;
+	gc_set_test_mode(true, 100000);
+	cpu->run();
+	if (again)
+	{
+		static const u8 w[4] = { SMC_NEW >> 24, (SMC_NEW >> 16) & 0xFF, (SMC_NEW >> 8) & 0xFF, SMC_NEW & 0xFF };
+		if (again == 1)
+			g_copy_in(pa(SMC_F), w, 4);
+		gc_ctx()->pc = P0;
+		cpu->run();
+	}
+	gc_set_test_mode(false, 0);
+	u32 r3 = gc_ctx()->gpr[3];
+	cpu = old;
+	gc_reset(P0);
+	return r3;
+}
+
+static void t_smc()
+{
+	cpu_if* jt = GetJit();
+	bool own = cpu != jt;
+	if (own && !jt->init())
+	{
+		CHECK(false);
+		return;
+	}
+#define SMC_ST ADDIS(4, 0, SMC_NEW >> 16), ORI(4, 4, SMC_NEW & 0xFFFF), ADDIS(5, 0, 0x8000), ORI(5, 5, SMC_F & 0xFFFF), STW(4, 5, 0)
+	static const u32 plain[] = { BL(0x80), SMC_ST, BL(0x80 - 0x18), I_B_SELF };
+	static const u32 synced[] = { BL(0x80), SMC_ST, e_x(0, 0, 5, 54), 0x7C0004AC, e_x(0, 0, 5, 982), 0x4C00012C, BL(0x80 - 0x28), I_B_SELF };
+	static const u32 dma[] = { BL(0x80), I_B_SELF };
+	static const u32 self[] = { ADDIS(4, 0, SMC_NEW >> 16), ORI(4, 4, SMC_NEW & 0xFFFF), ADDIS(5, 0, 0x8000), ORI(5, 5, 0x3114), STW(4, 5, 0), ADDI(3, 3, 1), I_B_SELF };
+	//the same through a sync store (stfd , interp in P2) : f1 = { addi r3,r3,2 , b . } over the words at +0x14
+	//lis r5,0x8000 ; ori r5,r5,0x3200 ; lfd f1,0(r5) ; stfd f1,-0xEC(r5) ; addi r3,r3,1 ; addi r3,r3,1 ; b .
+	static const u32 selff[] = { ADDIS(5, 0, 0x8000), ORI(5, 5, 0x3200), e_d(50, 1, 5, 0), e_d(54, 1, 5, -0xEC), ADDI(3, 3, 1), ADDI(3, 3, 1), I_B_SELF };
+	//over the 'b .' the region stops before (test mode) : the new addi runs , then the 'b .' after it
+	static const u32 selfb[] = { ADDIS(5, 0, 0x8000), ORI(5, 5, 0x3200), e_d(50, 1, 5, 0), e_d(54, 1, 5, -0xE8), ADDI(3, 3, 1), ADDI(3, 3, 1), I_B_SELF };
+#undef SMC_ST
+	struct smc_case
+	{
+		const char* name;
+		const u32* code;
+		u32 n, again, r3, r3_jit;
+	};
+	//a plain store over its own later word is the one divergence (as irint : not a sync site , see rt.h)
+	static const smc_case cases[] = {
+		{ "plain stw", plain, sizeof(plain) / 4, 0, 3, 3 },
+		{ "dcbst/icbi/isync", synced, sizeof(synced) / 4, 0, 3, 3 },
+		{ "dma", dma, sizeof(dma) / 4, 1, 3, 3 },
+		{ "own later word", self, sizeof(self) / 4, 2, 4, 3 },
+		{ "own later words , stfd", selff, sizeof(selff) / 4, 2, 6, 6 },
+		{ "own 'b .' , stfd", selfb, sizeof(selfb) / 4, 2, 8, 8 },
+	};
+	for (u32 k = 0; k < sizeof(cases) / sizeof(cases[0]); k++)
+	{
+		const smc_case& s = cases[k];
+		u32 ri = smc_run(GetInterpreter(), s.code, s.n, s.again);
+		u64 n0 = jit_st.emitted;
+		u32 rj = smc_run(jt, s.code, s.n, s.again);
+		if (ri != s.r3 || rj != s.r3_jit)
+		{
+			printf("  smc %s : r3 interp %u jit %u (want %u , %u)\n", s.name, ri, rj, s.r3, s.r3_jit);
+			fails++;
+		}
+		//translated code ran (not the irint fallback alone)
+		CHECK(jit_st.emitted > n0);
+	}
+	if (own)
+		jt->term();
+}
+
+//---- event boundaries : the jit delivers an event at the same guest time and instruction as the interpreter ----
+static u64 ev_now, ev_late, ev_r3;
+static void ev_cb(u32, u32 late)
+{
+	ev_now = sched_now();
+	ev_late = late;
+	ev_r3 = gc_ctx()->gpr[3];
+	gc_stop();
+}
+//5 addi ; b . w/ an event dt cycles on : a 'b .' after ops (scyc past snext already) is one cycle , the skip to the
+//event only when it's due later
+static void idle_run(cpu_if* core, u32 dt, u64* r)
+{
+	cpu_if* old = cpu;
+	cpu = core;
+	gc_reset(P0);
+	for (u32 i = 0; i < 5; i++)
+		g_w32(pa(P0) + i * 4, ADDI(3, 3, 1));
+	g_w32(pa(P0) + 20, I_B_SELF);
+	gc_ctx()->gpr[3] = 0;
+	gc_set_test_mode(false, 0);
+	ev_now = ev_late = ev_r3 = ~0ull;
+	u64 t = gc_ctx()->scyc;
+	sched_add(t + dt, ev_cb, 0);
+	*cpu->cpu_running = true;
+	cpu->run();
+	r[0] = ev_now - t;
+	r[1] = ev_late;
+	r[2] = ev_r3;
+	cpu = old;
+	gc_reset(P0);
+}
+//A : addi r3,r3,1 ; b B    B : add r4,r13,r3 ; b A . A -> B linked w/ r13 0 (a const track guard on r13) , then
+//r13 changed and an event due right after A : B's guard fails on a link w/ the event due , B must wait for it
+static void guard_run(cpu_if* core, u64* r)
+{
+	cpu_if* old = cpu;
+	cpu = core;
+	gc_reset(P0);
+	g_w32(pa(P0), ADDI(3, 3, 1));
+	g_w32(pa(P0) + 4, B(4));
+	g_w32(pa(P0) + 8, e_x(4, 13, 3, 266));
+	g_w32(pa(P0) + 12, B(-12));
+	gc_context* c = gc_ctx();
+	c->gpr[3] = c->gpr[13] = 0;
+	gc_set_test_mode(false, 20000);
+	*cpu->cpu_running = true;
+	cpu->run();
+	c->pc = c->npc = P0;
+	c->gpr[13] = 0x1000;
+	c->gpr[4] = 0;
+	u64 t = c->scyc;
+	c->snext = t + 2;
+	gc_set_test_mode(false, t + 1);
+	*cpu->cpu_running = true;
+	cpu->run();
+	gc_set_test_mode(false, 0);
+	r[0] = c->gpr[3];
+	r[1] = c->gpr[4];
+	r[2] = c->pc;
+	r[3] = c->scyc - t;
+	cpu = old;
+	gc_reset(P0);
+}
+static void t_events()
+{
+	cpu_if* jt = GetJit();
+	bool own = cpu != jt;
+	if (own && !jt->init())
+	{
+		CHECK(false);
+		return;
+	}
+	for (u32 dt = 1; dt <= 8; dt++)
+	{
+		u64 a[3], b[3];
+		idle_run(GetInterpreter(), dt, a);
+		idle_run(jt, dt, b);
+		if (a[0] != b[0] || a[1] != b[1] || a[2] != b[2] || a[0] < (dt < 6 ? 6 : dt))
+		{
+			printf("  idle dt %u : interp at +%llu late %llu r3 %llu , jit at +%llu late %llu r3 %llu\n", dt, (unsigned long long)a[0], (unsigned long long)a[1], (unsigned long long)a[2], (unsigned long long)b[0], (unsigned long long)b[1], (unsigned long long)b[2]);
+			fails++;
+		}
+	}
+	u64 a[4], b[4];
+	guard_run(GetInterpreter(), a);
+	u64 g0 = cpu_jit_st.guards;
+	guard_run(jt, b);
+	if (memcmp(a, b, sizeof(a)))
+	{
+		printf("  guard : interp r3 %llu r4 %llX pc %llX +%llu , jit r3 %llu r4 %llX pc %llX +%llu\n", (unsigned long long)a[0], (unsigned long long)a[1], (unsigned long long)a[2], (unsigned long long)a[3], (unsigned long long)b[0], (unsigned long long)b[1], (unsigned long long)b[2], (unsigned long long)b[3]);
+		fails++;
+	}
+	//the guard path ran (else the case tests nothing : const track seeds off , NGC_JIT_NOSEED)
+	if (!getenv("NGC_JIT_NOSEED"))
+		CHECK(cpu_jit_st.guards > g0);
+	if (own)
+		jt->term();
+}
+
+static void lea_st(const u32* g, u32 ca)
+{
+	gc_context* c = gc_ctx();
+	for (u32 i = 0; i < 6; i++)
+		c->gpr[3 + i] = g[i];
+	c->xer.ca = ca;
+}
+static void lea_st_a(u32)
+{
+	static const u32 g[] = { 0x05063A4F, 0xBFC64492, 0x3C41C112, 0xAAAAAAAA, 0x55555555, 0x0000FFFF };
+	lea_st(g, 1);
+}
+static void lea_st_b(u32)
+{
+	static const u32 g[] = { 0x7FFFFFFF, 0, 0x35EF9D25, 0x80F29E70, 1, 0xAAAAAAAA };
+	lea_st(g, 0);
+}
+
+//---- the differential fuzz w/ translated code (jit_fuzz.h c.jit) : every safe op , int / int load-store sequences .
+//NGC_RT_FUZZ=k : k times the iterations ----
+static void t_fuzz()
+{
+	const char* e = getenv("NGC_RT_FUZZ");
+	u32 k = e && atoi(e) > 0 ? (u32)atoi(e) : 1;
+	fz_cfg c;
+	fz_default(c);
+	c.nprof = 0;
+	c.jit = true;
+	c.verbose = 0;
+	c.iters = 10 * k;
+	u64 r0 = fz_jit_runs, s0 = fz_jit_skips;
+	u32 bad = fz_ops(0, c);
+	static u32 ops[gisa::GOP_COUNT];
+	u32 n = 0;
+	for (u32 g = 0; g < gisa::GOP_COUNT; g++)
+	{
+		const gisa::op_desc& d = gisa::desc(g);
+		if (fz_safe(g) && !(d.flags & (gisa::F_FPU | gisa::F_PS | gisa::F_PRIV | gisa::F_SPR | gisa::F_BRANCH | gisa::F_TRAP)))
+			ops[n++] = g;
+	}
+	c.iters = 20 * k;
+	for (u32 len = 2; len <= 64; len *= 4)
+		bad += fz_seq(ops, n, len, c);
+	//a short operand pool : values chain (doubled , then into a fixed register ...)
+	for (u32 pool = 3; pool <= 6; pool += 3)
+	{
+		c.pool = pool;
+		for (u32 len = 4; len <= 16; len *= 2)
+			bad += fz_seq(ops, n, len, c);
+	}
+	c.pool = 0;
+	//add rD,rA,rA w/ rA's copy fused into a lea (the lea read d before the copy wrote it) , as found
+	static const u32 lea_a[] = { 0x7D062630, 0x7CE63214, 0x7D057E70, 0x7CC42114, 0x7CE73E30, 0x7C843815 };
+	static const u32 lea_b[] = { 0x7C653E31, 0x7C652815, 0x7CA32614, 0x30E86D11, 0x7C672915 };
+	c.iters = 4;
+	bad += fz_fixed(lea_a, 6, lea_st_a, c);
+	bad += fz_fixed(lea_b, 5, lea_st_b, c);
+	printf("  fuzz : %llu jit runs , %llu skipped , %u mismatches\n", (unsigned long long)(fz_jit_runs - r0), (unsigned long long)(fz_jit_skips - s0), bad);
+	//a region the back end refuses (validators , select) is a failure here , not lost coverage
+	CHECK(bad == 0 && fz_jit_runs > r0 && fz_jit_skips == s0);
+	gc_reset(0x80003100);
+}
+
+static int t_rt()
+{
+	fails = 0;
+	bool up = rt_init();
+	if (!up)
+	{
+		printf("  rt : not ready , skipped\n");
+		CHECK(!rt_ready());
+		return fails;
+	}
+	ar = nir_arena_new();
+	save();
+	CHECK(rt_ready());
+	printf("  rt : tcb %s , stubs %u bytes\n", rt_st.rwx_fallback ? "an rwx mmap (the .text remap was refused)" : "in .text (rwx)", rt.stub_end);
+	if (getenv("NGC_RT_DIS"))
+	{
+		static char dis[1 << 16];
+		printf("%s", jit_dis(rt.tcb, 0x200, (u64)(uintptr_t)rt.tcb, dis, sizeof(dis)));
+	}
+	t_step();
+	restore();
+	t_link();
+	restore();
+	t_calls();
+	restore();
+	t_fuzz();
+	restore();
+	nir_arena_free(ar);
+	rt_flush();
+	rt_term();
+	t_smc();
+	t_events();
+	return fails;
+}
+
+#else
+
+static int t_rt()
+{
+	fails = 0;
+	CHECK(!rt_init() && !rt_ready());
+	u32 ek = 0;
+	CHECK(rt_step(&ek) == RT_MISS && rt_run(&ek) == RT_MISS);
+	printf("  rt : not an x86-64 host , skipped\n");
+	return fails;
+}
+
+#endif
+UNIT_TEST(jit_rt, t_rt);

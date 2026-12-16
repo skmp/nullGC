@@ -136,8 +136,10 @@ void int_cpu_thread_run()
 						sched_break();
 						break;
 					}
+					//nothing runs until the next event : skip to it (the same as one op at a time) . mid block scyc
+					//can be past snext already , then it is the one op
 					npc = pc;
-					c->scyc += CPU_CPI;
+					c->scyc = c->scyc < c->snext ? c->snext : c->scyc + CPU_CPI;
 					break;
 				}
 
