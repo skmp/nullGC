@@ -59,9 +59,12 @@ struct tex_img
 	u32 lo, hi;//ram bytes read , [lo , hi)
 	u32 nlev;
 	u32 lw[TEX_LEVELS], lh[TEX_LEVELS], lofs[TEX_LEVELS];//level sizes , texel offsets in px
+	u32 la[TEX_LEVELS], lb[TEX_LEVELS];//level source addresses (tex_src a , b)
 	u32 bytes, cost;//px bytes , tex_img_cost
 	u8* px;//r g b a
 };
+
+void (*tex_ram_read_hook)(u32 lo, u32 hi);
 
 static tex_img* cache[TEX_HASH];
 static u32 cache_bytes;
@@ -253,6 +256,8 @@ static tex_img* img_make(const u32* k)
 	u32 tl = k[K_TLUT] & 0xFFFFF, tf = k[K_TLUT] >> 20;
 	for (u32 l = 0; l < im->nlev; l++)
 	{
+		im->la[l] = s.a;
+		im->lb[l] = s.b;
 		tex_dec_level(fmt, &s, im->lw[l], im->lh[l], tf, tl, im->px + im->lofs[l] * 4);
 		u32 sz = tex_level_bytes(fmt, im->lw[l], im->lh[l]);
 		if (!s.tmem)
@@ -272,6 +277,8 @@ static tex_img* img_make(const u32* k)
 		}
 	}
 	im->hi = s.tmem ? im->lo : (s.a & GX_PA_MASK);
+	if (tex_ram_read_hook && !s.tmem)
+		tex_ram_read_hook(im->lo, im->hi);
 	im->cost = tex_img_cost(fmt, w, h, im->nlev);
 	cache_bytes += im->cost;
 	return im;
@@ -469,6 +476,47 @@ static void texel(const tex_map* m, const tex_img* im, u32 l, s32 s, s32 t, bool
 		out[c] = (p00[c] * w00 + p10[c] * w10 + p01[c] * w01 + p11[c] * w11 + (1 << (2 * GX_TC_FRAC - 1))) >> (2 * GX_TC_FRAC);
 }
 
+//the levels and filter of a quad sample
+struct lsel
+{
+	u32 l0, l1, f;
+	bool lin;
+};
+
+static INLINE void pick(const tex_map* m, const tex_img* im, const s32 st[4][2], lsel* o)
+{
+	//the filter from the biased lod , the level from the clamped one
+	s32 lod = quad_lod(m, st);
+	o->lin = lod <= 0 ? m->mag != 0 : (m->min & 4) != 0;
+	if (lod < m->minlod)
+		lod = m->minlod;
+	if (lod > m->maxlod)
+		lod = m->maxlod;
+	o->l0 = o->l1 = o->f = 0;
+	u32 mip = m->min & 3;
+	if (mip && lod > 0)
+	{
+		u32 top = im->nlev - 1;
+		if (mip == 1)
+		{
+			o->l0 = (u32)(lod + 8) >> 4;
+			if (o->l0 > top)
+				o->l0 = top;
+		}
+		else if (mip >= 2)
+		{
+			o->l0 = (u32)lod >> 4;
+			o->f = lod & 15;
+			if (o->l0 >= top)
+			{
+				o->l0 = top;
+				o->f = 0;
+			}
+			o->l1 = o->l0 + 1;
+		}
+	}
+}
+
 void tex_sample(const tex_ctx* t, u32 map, const s32 st[4][2], u32 mask, u8 out[4][4])
 {
 	const tex_map* m = &t->map[map & 7];
@@ -478,52 +526,107 @@ void tex_sample(const tex_ctx* t, u32 map, const s32 st[4][2], u32 mask, u8 out[
 		memset(out, 0, 16);
 		return;
 	}
-	//the filter from the biased lod , the level from the clamped one
-	s32 lod = quad_lod(m, st);
-	bool lin = lod <= 0 ? m->mag != 0 : (m->min & 4) != 0;
-	if (lod < m->minlod)
-		lod = m->minlod;
-	if (lod > m->maxlod)
-		lod = m->maxlod;
-	u32 l0 = 0, l1 = 0, f = 0;
-	u32 mip = m->min & 3;
-	if (mip && lod > 0)
-	{
-		u32 top = im->nlev - 1;
-		if (mip == 1)
-		{
-			l0 = (u32)(lod + 8) >> 4;
-			if (l0 > top)
-				l0 = top;
-		}
-		else if (mip >= 2)
-		{
-			l0 = (u32)lod >> 4;
-			f = lod & 15;
-			if (l0 >= top)
-			{
-				l0 = top;
-				f = 0;
-			}
-			l1 = l0 + 1;
-		}
-	}
+	lsel ls;
+	pick(m, im, st, &ls);
 	for (u32 i = 0; i < 4; i++)
 	{
 		if (!(mask & (1 << i)))
 			continue;
 		u32 a[4];
-		texel(m, im, l0, st[i][0], st[i][1], lin, a);
-		if (f)
+		texel(m, im, ls.l0, st[i][0], st[i][1], ls.lin, a);
+		if (ls.f)
 		{
 			u32 b[4];
-			texel(m, im, l1, st[i][0], st[i][1], lin, b);
+			texel(m, im, ls.l1, st[i][0], st[i][1], ls.lin, b);
 			for (u32 c = 0; c < 4; c++)
-				a[c] = (a[c] * (16 - f) + b[c] * f + 8) >> 4;
+				a[c] = (a[c] * (16 - ls.f) + b[c] * ls.f + 8) >> 4;
 		}
 		for (u32 c = 0; c < 4; c++)
 			out[i][c] = (u8)a[c];
 	}
+}
+
+//source byte of texel (x , y) of a w wide level at base
+static u32 tap_addr(u32 fmt, bool tmem, u32 base, u32 w, u32 x, u32 y)
+{
+	u32 wl = tex_blk_wl(fmt), hl = tex_blk_hl(fmt);
+	u32 bpr = (w + (1 << wl) - 1) >> wl;
+	u32 blk = (y >> hl) * bpr + (x >> wl);
+	u32 bx = x & ((1 << wl) - 1), by = y & ((1 << hl) - 1);
+	u32 o;
+	if (fmt == TF_CMPR)
+		o = ((by >> 2) * 2 + (bx >> 2)) * 8 + 4 + (by & 3);
+	else
+	{
+		u32 bpp = fmt == TF_I4 || fmt == TF_CI4 ? 4 : fmt == TF_I8 || fmt == TF_CI8 || fmt == TF_IA4 ? 8
+		                                                                                             : 16;
+		o = ((by << wl | bx) * bpp) >> 3;
+	}
+	u32 a = base + blk * (fmt == TF_RGBA8 && !tmem ? 64 : 32) + o;
+	return tmem ? a & TEX_TMEM_MASK : a & GX_PA_MASK;
+}
+
+//the taps of one pixel at level l , the same texels texel() reads
+static void level_taps(const tex_map* m, const tex_img* im, u32 l, s32 s, s32 t, bool lin, tex_taps* o)
+{
+	u32 w = im->lw[l], h = im->lh[l], fmt = im->key[K_FMT];
+	bool tm = im->key[K_SRC] != 0;
+	s >>= l;
+	t >>= l;
+	if (!lin)
+	{
+		o->a[o->n++] = tap_addr(fmt, tm, im->la[l], w, wrap(s >> GX_TC_FRAC, w, m->wrap_s), wrap(t >> GX_TC_FRAC, h, m->wrap_t));
+		return;
+	}
+	const s32 half = 1 << (GX_TC_FRAC - 1);
+	s -= half;
+	t -= half;
+	u32 x0 = wrap(s >> GX_TC_FRAC, w, m->wrap_s), x1 = wrap((s >> GX_TC_FRAC) + 1, w, m->wrap_s);
+	u32 y0 = wrap(t >> GX_TC_FRAC, h, m->wrap_t), y1 = wrap((t >> GX_TC_FRAC) + 1, h, m->wrap_t);
+	o->a[o->n++] = tap_addr(fmt, tm, im->la[l], w, x0, y0);
+	o->a[o->n++] = tap_addr(fmt, tm, im->la[l], w, x1, y0);
+	o->a[o->n++] = tap_addr(fmt, tm, im->la[l], w, x0, y1);
+	o->a[o->n++] = tap_addr(fmt, tm, im->la[l], w, x1, y1);
+}
+
+void tex_taps_get(const tex_ctx* t, u32 map, const s32 st[4][2], u32 mask, tex_taps* out)
+{
+	const tex_map* m = &t->map[map & 7];
+	const tex_img* im = map_img(m);
+	out->n = 0;
+	out->l0 = 0;
+	out->fmt = m->key[K_FMT];
+	if (!im)
+	{
+		out->flags = TEX_TAP_NONE;
+		return;
+	}
+	lsel ls;
+	pick(m, im, st, &ls);
+	out->flags = (ls.lin ? TEX_TAP_LIN : 0) | (ls.f ? TEX_TAP_TRI : 0) | (im->key[K_SRC] ? TEX_TAP_TMEM : 0);
+	out->l0 = ls.l0;
+	for (u32 i = 0; i < 4; i++)
+	{
+		if (!(mask & (1 << i)))
+			continue;
+		level_taps(m, im, ls.l0, st[i][0], st[i][1], ls.lin, out);
+		if (ls.f)
+			level_taps(m, im, ls.l1, st[i][0], st[i][1], ls.lin, out);
+	}
+}
+
+bool tex_map_get(const tex_ctx* t, u32 map, tex_map_src* out)
+{
+	const tex_map* m = &t->map[map & 7];
+	out->fmt = m->key[K_FMT];
+	out->w = m->key[K_WH] & 0xFFFF;
+	out->h = m->key[K_WH] >> 16;
+	out->nlev = m->key[K_NLEV];
+	out->tmem = m->key[K_SRC] != 0;
+	out->a = m->key[K_A];
+	out->b = m->key[K_B];
+	out->tlut = m->key[K_TLUT];
+	return m->ok;
 }
 
 void tex_decode_rgba(u32 fmt, u32 pa, u32 w, u32 h, u32 tlut_fmt, u32 tlut_tmem, u8* out)

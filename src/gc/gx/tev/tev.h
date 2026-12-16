@@ -28,3 +28,16 @@ void tev_shade(const tev_ctx* t, const tex_ctx* tx, const gx_quad* in, gx_quad_o
 //texture sampling , tex_sample unless a test installs its own (fake textures w/ known coordinates)
 typedef void tev_sampler(const tex_ctx* t, u32 map, const s32 st[4][2], u32 mask, u8 out[4][4]);
 void tev_set_sampler(tev_ctx* t, tev_sampler* fn);
+
+//sw trace (sw/sw_trace.cpp) : the samples tev_shade makes for a quad , in call order : the indirect stages
+//(ind 1) , then the tev stages w/ a texture . dep : the coordinates depend on an indirect texel (an offset
+//from ind stage bt , or add prev chained from such a stage)
+#define TEV_FETCH_MAX 20
+struct tev_fetch
+{
+	u8 ind, idx, map, coord;
+	u8 dep, bt;
+};
+u32 tev_fetch_plan(const tev_ctx* t, tev_fetch* out);
+//the alpha test can kill pixels (not always pass)
+bool tev_atest_kills(const tev_ctx* t);

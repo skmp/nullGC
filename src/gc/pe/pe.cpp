@@ -6,6 +6,8 @@
 
 #define pe (gc_ctx()->pe)
 
+void (*pe_obs)(u32 ev, u32 v);
+
 //levels to the pi , status & enable
 //re checked after setting them , a raise on the other thread in between is not lost
 static void pe_irq_update()
@@ -28,17 +30,23 @@ void pe_raise_token(u16 token)
 	__atomic_fetch_or(&pe.isr, (u16)PE_ISR_TOKEN, __ATOMIC_ACQ_REL);
 	__atomic_store_n(&pe.token, token, __ATOMIC_RELEASE);
 	pe_irq_update();
+	if (pe_obs)
+		pe_obs(PE_OBS_TOKEN_INT, token | (u32)(__atomic_load_n(&pe.isr, __ATOMIC_ACQUIRE) & 3) << 16);
 }
 
 void pe_set_token(u16 token)
 {
 	__atomic_store_n(&pe.token, token, __ATOMIC_RELEASE);
+	if (pe_obs)
+		pe_obs(PE_OBS_TOKEN, token | (u32)(__atomic_load_n(&pe.isr, __ATOMIC_ACQUIRE) & 3) << 16);
 }
 
 void pe_raise_finish()
 {
 	__atomic_fetch_or(&pe.isr, (u16)PE_ISR_FINISH, __ATOMIC_ACQ_REL);
 	pe_irq_update();
+	if (pe_obs)
+		pe_obs(PE_OBS_FINISH, (u32)(__atomic_load_n(&pe.isr, __ATOMIC_ACQUIRE) & 3) << 16);
 }
 
 static u16 pe_r16(u32 off)
@@ -49,6 +57,8 @@ static u16 pe_r16(u32 off)
 		return pe.cfg[off >> 1];
 	if (off >= PE_PERF && off < PE_PERF_END)
 		return 0;
+	if (pe_obs && (off == PE_ISR || off == PE_TOKEN))
+		pe_obs(PE_OBS_RD, off);
 	switch (off)
 	{
 	case PE_ISR:
@@ -74,6 +84,8 @@ static void pe_w16(u32 off, u16 v)
 	switch (off)
 	{
 	case PE_ISR: {
+		if (pe_obs)
+			pe_obs(PE_OBS_WR_ISR, v);
 		//enables written , status bits acked by 1
 		u16 o = __atomic_load_n(&pe.isr, __ATOMIC_ACQUIRE);
 		u16 n;

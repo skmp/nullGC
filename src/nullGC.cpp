@@ -42,6 +42,10 @@ static void usage()
 	printf("  --gx-backend name   gx backend : sw (default) , null , webgpu , sw+webgpu (compare , webgpu builds)\n");
 	printf("  --gx-compare m      sw+webgpu : compare the efbs after every draw/op/sync (every) or sync (sync , default)\n");
 	printf("  --gx-compare-dump p sw+webgpu : dump both efbs as p_sw.ppm , p_webgpu.ppm (+ _z) on the first mismatch\n");
+	printf("  --gx-trace file     sw backend : write the render trace there (docs/fpga/TRACE.md)\n");
+	printf("  --gx-trace-frames s:n  trace only after s xfb copies , n of them (0 : to the end)\n");
+	printf("  --gx-golden file    sw backend : write fpga golden vectors there (docs/fpga/GOLDEN.md)\n");
+	printf("  --gx-golden-frames s:n  golden vectors after s xfb copies , n of them (0 : to the end)\n");
 	printf("  --disc image        gcm disc image , boots it when no dol is given\n");
 	printf("  --wav file          write the audio output there\n");
 }
@@ -160,6 +164,14 @@ int main(int argc, char* argv[])
 			cfg->gx_compare = argv[++i];
 		else if (strcmp(a, "--gx-compare-dump") == 0 && more)
 			cfg->gx_compare_dump = argv[++i];
+		else if (strcmp(a, "--gx-trace") == 0 && more)
+			cfg->gx_trace = argv[++i];
+		else if (strcmp(a, "--gx-trace-frames") == 0 && more && sscanf(argv[i + 1], "%u:%u", &cfg->gx_trace_skip, &cfg->gx_trace_count) == 2)
+			i++;
+		else if (strcmp(a, "--gx-golden") == 0 && more)
+			cfg->gx_golden = argv[++i];
+		else if (strcmp(a, "--gx-golden-frames") == 0 && more && sscanf(argv[i + 1], "%u:%u", &cfg->gx_golden_skip, &cfg->gx_golden_count) == 2)
+			i++;
 		else if (strcmp(a, "--max-cycles") == 0 && more && num_arg(argv[i + 1], &n))
 		{
 			max_cycles = n;

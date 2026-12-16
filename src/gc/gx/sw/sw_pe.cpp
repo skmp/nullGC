@@ -276,11 +276,16 @@ static void pixel(u32 x, u32 y, const u8* in, u32 z)
 	*e = (*e & ~p.wmask) | (nv & p.wmask);
 }
 
-void sw_pe_quad(gx_quad* q)
+//tm : the trace's masks (sw_pe_quad_t) , 0 (folded away) in sw_pe_quad
+static INLINE void pe_quad(gx_quad* q, u32* tm)
 {
 	const sw_pe_t& p = sw_pe;
+	if (tm)
+		tm[0] = tm[1] = tm[2] = tm[3] = 0;
 	//quads start on even lines : pixels 0 1 even , 2 3 odd
 	u32 m = q->mask & ((p.lines & 2 ? 3 : 0) | (p.lines & 1 ? 12 : 0));
+	if (tm)
+		tm[0] = m;
 	if (!m)
 		return;
 	if (p.early && p.zen)
@@ -289,6 +294,8 @@ void sw_pe_quad(gx_quad* q)
 		if (!m)
 			return;
 	}
+	if (tm)
+		tm[1] = m;
 	q->mask = m;
 	gx_quad_out o;
 	if (sw_shade_hook)
@@ -296,9 +303,23 @@ void sw_pe_quad(gx_quad* q)
 	else
 		tev_shade(sw_tev, sw_tex, q, &o);
 	m &= o.mask;
+	if (tm)
+		tm[2] = m;
 	if (!p.early && p.zen)
 		m = zquad(q, o.z, m);
+	if (tm)
+		tm[3] = m;
 	for (u32 i = 0; i < 4; i++)
 		if (m >> i & 1)
 			pixel((u32)(q->x + GX_QUAD_PX(i)), (u32)(q->y + GX_QUAD_PY(i)), o.c[i], o.z[i]);
+}
+
+void sw_pe_quad(gx_quad* q)
+{
+	pe_quad(q, 0);
+}
+
+void sw_pe_quad_t(gx_quad* q, u32 m[4])
+{
+	pe_quad(q, m);
 }

@@ -1,0 +1,315 @@
+# DE10-Nano / MiSTer board note for clipper-rtl-lite
+
+Status: research note, 2026-12-16. It describes the resources the FPGA renderer (clipper-rtl-lite) and the ARM side of nullGC have on a MiSTer (Terasic DE10-Nano), and what still has to be measured on hardware. It feeds the memory models of the texture-traffic study (`docs/fpga/TEXTURE_STUDY.md`) and the memory map of `docs/fpga/COMMANDS.md`.
+
+## How to read the numbers
+
+Every number carries a tag:
+
+- **[S n]**: taken from source n in the reference list at the end (datasheet, manual, vendor code, or a published measurement). Checked for this note.
+- **[D]**: derived by arithmetic from [S] numbers. The working is shown.
+- **[U]**: unverified: an estimate, a secondary source, a forum post, or something recalled and not re-checked. Do not design to a [U] number without measuring it.
+- **[M]**: to be measured on hardware (section 8).
+
+"polly2" means the owner's polly2-rtl repository [S 14]. Its `main` branch (polly2-rtl-lite, r6b) is the core that ran on a DE10-Nano. Its `r8/develop` branch is the accurate, not-cut-down core and has no board data.
+
+## 1. Summary
+
+| Item | Value | Tag |
+|---|---|---|
+| FPGA | Cyclone V SE 5CSEBA6U23I7: 41,910 ALMs, 166,036 registers, 553 M10K (5,662,720 bits), 621 Kb MLAB, 112 DSP blocks (224 18x18), 6 FPGA PLLs | [S 1, 2, 9] |
+| HPS | 2x Cortex-A9 at 800 MHz, 32 KB + 32 KB L1 each, 512 KB shared L2, NEON/VFP | [S 1, 2] |
+| HPS DDR3 | 1 GB, two x16 chips, 32-bit bus, 400 MHz (800 MT/s): 3.2 GB/s theoretical | [S 2, 3] |
+| FPGA access to DDR3 | f2sdram: up to 6 command ports, 4x64-bit read + 4x64-bit write data ports (256 bits each way). Not cache coherent | [S 1, 4, 5] |
+| What the MiSTer framework takes | the 128-bit f2sdram port (ascal scaler, 100 MHz) and one 64-bit port (ALSA audio + palette). The core gets ONE 64-bit port (`DDRAM_*`) | [S 6] |
+| Measured f2sdram throughput (DE1-SoC, same DDR3 rate, 100 MHz fabric, bare metal, long DMA streams) | 64-bit port: ~800 MB/s read or write (= port peak); 128-bit: ~1570 MB/s; 256-bit read: 2779 MB/s | [S 7] |
+| DDR3 read latency seen from the fabric | unknown. A secondary source says 100-200 ns, non-deterministic | [U], [M] |
+| SDRAM module | 32 MB: one AS4C16M16SA-6 or W9825G6KH-6 (256 Mbit, x16, 4 banks x 8192 rows x 512 columns), 13 address lines, 16-bit data | [S 8, 10] |
+| SDRAM peak | 2 bytes per clock: 200 MB/s at 100 MHz, 266 at 133, 333 at 167 | [D] |
+| SDRAM clock in practice | fastest listed MiSTer core 126 MHz; boards are tested at 130-140 MHz; 167 MHz is the chip rating but not a board guarantee | [S 11], [U 18] |
+
+Main conclusions for the design (details in section 7):
+
+1. The FPGA has room for a tile engine but not a lavish one. The framework and the HDMI path take a large, unmeasured share of the device (section 4.3).
+2. A 32x32 tile of colour plus Z fits in about 6-8 M10K. The tile buffers are not where the block RAM goes; the texture cache and the queues are.
+3. In the standard framework the core has a single 64-bit DDR3 port. A second one is only available if the core drops ALSA and the palette (or the whole framework, as polly2 did).
+4. The SDRAM peak is tight for full EFB traffic at 60 fps (section 5.5). Skipping the load of cleared tiles and storing only what is needed is required, not optional.
+5. f2sdram is not coherent with the A9 caches. Texture data the CPU writes into guest RAM must be cleaned out of L1/L2 before the FPGA reads it. This sets a CPU cost on every GX sync point (section 6.4).
+
+## 2. The FPGA: Cyclone V SE A6 (5CSEBA6U23I7)
+
+| Resource | Count | Tag |
+|---|---|---|
+| Logic elements | 110 K | [S 1] |
+| ALMs | 41,910 | [S 1] |
+| Registers | 166,036 | [S 1] |
+| M10K blocks | 553 (10,240 bits each, 5,662,720 bits) | [S 1 Table 18, 9] |
+| MLAB | 994 blocks, 621 Kb (32 x 20 bits each; up to 25% of ALMs) | [S 1] |
+| Variable-precision DSP blocks | 112 (224 18x18, or 112 27x27, or 336 9x9) | [S 1] |
+| FPGA PLLs | 6 | [S 1] |
+| FPGA GPIO in the U484 package | 145 | [S 1] |
+| Speed grade | I7 (industrial temperature, speed grade 7) | [S 2] |
+
+Notes:
+
+- The Cyclone V overview gives the SE A6 M10K total as 5,570 Kb in its resource table and 5,530 Kb (553 blocks) in its memory table [S 1]. 553 blocks is what Quartus reports for a full design on this part [S 9]. Use 553.
+- M10K shapes (single port): 256x40/32, 512x20/16, 1Kx10/8, 2Kx5/4, 4Kx2, 8Kx1 [S 1]. A 1024-deep, 24-bit wide array (one 32x32 tile of 24-bit values) needs 3 blocks in 1Kx10 mode [D].
+- polly2 timing results on this part, for scale: units closed at 103-133 MHz after work; its core ran with a selectable clock of 75 / 90 / 100 / 112.5 MHz (polly2 `main`, `polly2-de10nano/rtl/sys_top.v`), and a `r7` branch added 130 MHz and says "Stable @ 130 mhz" (commit 951095c) [S 14]. Plan the tile engine for 100 MHz first [U].
+- A full design that fills the part: the Konami Hornet MiSTer core used 39,705 ALMs (95%), all 553 RAM blocks, 103 of 112 DSPs [S 9]. It shows that the full MiSTer framework plus a large core can be fitted, and that block RAM runs out first.
+
+## 3. The HPS (ARM side)
+
+- Dual Cortex-A9 MPCore at 800 MHz on the DE10-Nano (the device allows up to 925 MHz) [S 1, 2]. Each core: 32 KB I + 32 KB D L1. Shared 512 KB L2 [S 1]. NEON/VFPv3.
+- nullGC runs the Gekko CPU on one core and GX FIFO / CP / vertex loading / XF / setup / binning on the other (owner decision; `docs/dynarec/DESIGN.md`). Linux and the MiSTer main process also run there.
+- The HPS reaches the FPGA through three bridges: HPS-to-FPGA AXI (32/64/128 bit), lightweight HPS-to-FPGA (32 bit, low latency, for registers), FPGA-to-HPS AXI (32/64/128 bit, the only path to the ACP, i.e. cache-coherent access) [S 1, 5].
+- polly2 put its register map on the lightweight bridge at 0xFF200000, loaded its VRAM image with `/dev/mem`, and signalled render done on FPGA-to-HPS interrupt 1 = GIC ID 73 (SPI 41), with a small kernel driver turning it into a signal (polly2 `main`, `driver/polly2/README.md`) [S 14]. The same scheme fits nullGC.
+
+## 4. The MiSTer framework (`sys/`)
+
+Source: Template_MiSTer at d6324f2 (2026-11-20) [S 6]. Only the facts below were read from the code; the framework is GPL, and nothing of it is copied here.
+
+### 4.1 What `sys/sys_top.v` instantiates
+
+- `sysmem_lite`: the f2sdram wrapper with three ports:
+  - `ram1`: 64-bit Avalon-MM, 29-bit word address, 8-bit burst count, clocked by the core. Exposed to the core as `DDRAM_*` (`DDRAM_CLK`, `DDRAM_ADDR`, `DDRAM_BURSTCNT`, `DDRAM_BUSY`, `DDRAM_DOUT`, ...).
+  - `ram2`: 64-bit, clocked by `clk_audio`, shared by `ddr_svc` between the ALSA audio reader (channel 0, unless `MISTER_DISABLE_ALSA`) and the palette loader (channel 1, 128-beat bursts).
+  - `vbuf`: 128-bit, 28-bit address, at `clk_100m` (100 MHz), used by the `ascal` scaler.
+  - 128 + 64 + 64 = 256 bits: all four read and four write data ports of the f2sdram interface are in use [D from S 4].
+- `ascal`: the video scaler, with its frame store at DDR3 0x20000000, size 8 MB (2 MB with `MISTER_SMALL_VBUF`), 128-bit Avalon at 100 MHz. Filters: nearest, bilinear, sharp bilinear, bicubic, polyphase. Single or triple buffering.
+- With `MISTER_FB`, the core can point `ascal` at its own frame buffer in DDR3 (`FB_EN`, `FB_FORMAT`, `FB_BASE`, `FB_WIDTH`, `FB_HEIGHT`, `FB_STRIDE`). Formats: 8 bpp palette, 16 bpp (565 or 1555), 24 bpp, 32 bpp. There is no YUV 4:2:2 format, so the GameCube XFB (YUV 4:2:2 in guest RAM) cannot be scanned out directly; something must convert it [S 6].
+- The Linux frame buffer path (`LFB_*`, set from the HPS) uses the same `ascal` frame-buffer input [S 6]. Whether nullGC can drive it directly from user space is [U].
+- OSD, HDMI PLL and its fractional adjust (`pll_hdmi_adj`), audio filters and outputs, the analogue video path (scandoubler, scanlines, shadow mask, YC out, VGA), `hps_io` (the core's link to the MiSTer main process), and the f2h interrupts (`f2h_irq = {video_sync, HDMI_TX_VS}`).
+- Optional second SDRAM (`MISTER_DUAL_SDRAM`, `SDRAM2_*` pins), which takes over pins used by other add-on boards.
+
+### 4.2 What a core gets
+
+- One 64-bit DDR3 port (`ram1`) at the core's clock.
+- The SDRAM pins (`SDRAM_A[12:0]`, `SDRAM_BA[1:0]`, `SDRAM_DQ[15:0]`, `SDRAM_DQML/DQMH`, controls, `SDRAM_CLK`, `SDRAM_CKE`). The core brings its own SDRAM controller.
+- The video, audio, OSD and HPS I/O interfaces.
+
+If the core needs a second DDR3 port, the choices are:
+
+1. Disable ALSA (`MISTER_DISABLE_ALSA`) and the palette and take over `ram2`. This needs a framework edit; the palette path is used only with `MISTER_FB` palette formats [S 6].
+2. Share `ram1` between texture reads and other traffic with an arbiter in the core.
+3. Drop the framework, as polly2 did: its own `sys_top` (no OSD, no scaler, no analogue output, a 1080p SPG reading a doubled 640x480 frame from `vbuf`), `ram1` read-only for the renderer, `ram2` write-only for frame-buffer writes, both at the core clock [S 14].
+
+Option 3 frees the `ascal` area but loses the OSD, the scaler and MiSTer integration. It is a valid PoC route; for a released core option 1 or 2 is more likely [U].
+
+### 4.3 How much of the FPGA the framework uses
+
+Not known from a primary source. Data points:
+
+- A secondary guide estimates 15-20% of the fabric for `sys/` [U 15].
+- A MiSTer DVD core developer reports that DSP use (60%) was driven mostly by `ascal`, not by the core [U 16].
+- The Hornet core fits everything with 95% of ALMs and 100% of M10K [S 9], so the framework is not the dominant cost there.
+
+This must be measured: build the template (empty `emu`) with the same Quartus version and read the per-entity fit report (section 8.4) [M].
+
+## 5. The SDRAM module
+
+### 5.1 Parts and organization
+
+- MiSTer SDRAM boards: 32 MB boards use one 256 Mbit x16 chip: Alliance AS4C16M16SA-6TCN or Winbond W9825G6KH-6 (166 MHz grade). 64 MB / 128 MB boards use 512 Mbit chips (AS4C32M16SB-6TIN / -7TIN) [S 10]. How two chips are selected on the dual-chip boards is not documented on that page [U]. The owner's target is the 32 MB board.
+- AS4C16M16SA: 4 banks x 4M words x 16 bits. Row address A0-A12 (8192 rows), column address A0-A8 (512 columns) [S 8]. One row ("page") per bank is 512 x 2 bytes = 1 KB [D].
+- CAS latency 2 or 3; burst length 1, 2, 4, 8 or full page; sequential or interleaved; burst stop; auto precharge [S 8].
+- The MiSTer connector has the 13 address lines, 2 bank lines, 16 data lines, DQML/DQMH, and the usual controls [S 6].
+- Byte masks: MiSTer SDRAM controllers drive `{SDRAM_DQMH, SDRAM_DQML} = SDRAM_A[12:11]` (Menu and Genesis cores) [S 12]. The DQM pins must therefore follow A12/A11. During a WRITE command A11/A12 are free (column address is A0-A8, A10 is auto precharge), so per-word write masks work. Read masking and any cycle that carries a row address on A11/A12 constrain DQM [D]. Why the controllers do this (board wiring vs. compatibility with boards where DQM is not connected) is [U]. Design the tile store so it never needs a read mask and only needs write masks on WRITE cycles.
+
+### 5.2 Timing (AS4C16M16SA, datasheet Rev 3.0)
+
+| Parameter | -6 | -7 | Source |
+|---|---|---|---|
+| clock (CL3) | 166 MHz (tCK 6 ns) | 143 MHz (7 ns) | [S 8] |
+| tCK at CL2 | 10 ns (100 MHz max) | 10 ns | [S 8] |
+| tRCD | 18 ns | 21 ns | [S 8] |
+| tRP | 18 ns | 21 ns | [S 8] |
+| tRC | 60 ns | 63 ns | [S 8] |
+| tRAS | 42 ns min, 120 us max | 42 ns | [S 8] |
+| tRRD | 12 ns | 14 ns | [S 8] |
+| tWR | 12 ns | 14 ns | [S 8] |
+| tRFC | 60 ns | 63 ns | [S 8] |
+| refresh | 8192 per 64 ms, tREFI 7.8 us | same | [S 8] |
+
+In clocks (-6 part, rounded up) [D]:
+
+| Clock | CL | tRCD | tRP | tRC | tRAS | tRRD | tWR | tRFC | tREFI |
+|---|---|---|---|---|---|---|---|---|---|
+| 100 MHz | 2 | 2 | 2 | 6 | 5 | 2 | 2 | 6 | 780 |
+| 133 MHz | 3 | 3 | 3 | 8 | 6 | 2 | 2 | 8 | 1040 |
+| 167 MHz | 3 | 3 | 3 | 10 | 7 | 2 | 2 | 10 | 1300 |
+
+The MiSTer Menu core uses exactly these at 100 MHz: CAS latency 2 below 100 MHz and 3 above, a refresh every 780 clocks [S 12]. The Genesis core comments "accessed at up to 128MHz" [S 12].
+
+### 5.3 Clock in practice
+
+- MiSTer cores run their SDRAM between 35 and 126 MHz; the fastest listed is the Archimedes core at 126 MHz; the SDRAM board test core sweeps 70-167 MHz [S 11].
+- Forum statements: 130 MHz is treated as the baseline for an acceptable board (because of the Archimedes core), and better sellers test at 140 MHz [U 18]. Some boards lose about 10 MHz of margin [U 18].
+- 167 MHz needs the -6 parts and a good board and is not something a released core can assume [U]. The study should model 100, 133 and 167 MHz as asked, and treat 133 MHz as the realistic upper bound until the measurement core says otherwise [U].
+- The SDRAM clock is generated in the FPGA and leaves through a DDIO output or a phase-shifted PLL clock; cores tune the phase per design [S 13]. The board, cable length and phase decide the real limit [M].
+
+### 5.4 Throughput by access pattern [D]
+
+Peak (data bus busy every clock): 2 bytes x f = 200 / 266 / 333 MB/s at 100 / 133 / 167 MHz.
+
+Refresh costs tRFC / tREFI = 6/780 = 0.77% of the clocks at any of the three clocks, plus a precharge-all and re-activation of open rows per refresh (a few clocks every 7.8 us). Under 1.5% in total [D].
+
+Random reads, each to a row that is not open, one at a time (no bank overlap; the controller waits for the data before the next command):
+
+| Access | 100 MHz (CL2) | 133 MHz (CL3) | 167 MHz (CL3) |
+|---|---|---|---|
+| 8 B (BL4): tRCD + CL + 4 | 8 clk, 100 MB/s | 10 clk, 106 MB/s | 10 clk, 133 MB/s |
+| 32 B (16 beats): tRCD + CL + 16 | 20 clk, 160 MB/s | 22 clk, 194 MB/s | 22 clk, 242 MB/s |
+
+With the four banks interleaved (activate the next bank while the current one streams), the data bus can approach the peak for bursts of 8 bytes or more, as long as consecutive accesses hit different banks; a same-bank miss costs up to tRC (6-10 clocks) [D]. Read-to-write turnaround costs about CL + 1 idle clocks each way [U: controller dependent].
+
+These are idealised. A real controller adds clocks for command pipelining and arbitration, and the PoC controller will not reorder. The measurement core (section 8.1) gives the real figures [M].
+
+### 5.5 What the EFB tile traffic costs [D]
+
+GameCube EFB 640 x 528, tiles of 32 x 32 (`src/gc/gx/setup/setup.h`): 20 x 17 = 340 tiles. One tile is 1024 pixels; colour or Z stored as 32-bit words is 4 KB per tile, as packed 24-bit is 3 KB.
+
+Per full-screen pass, 32-bit storage:
+
+| Traffic | Bytes per frame | MB/s at 60 fps | % of 200 MB/s (100 MHz) | % of 266 MB/s (133 MHz) |
+|---|---|---|---|---|
+| store colour only | 1.39 MB | 84 | 42% | 31% |
+| store colour + Z | 2.79 MB | 167 | 84% | 63% |
+| load + store colour and Z | 5.57 MB | 334 | 167% (does not fit) | 126% (does not fit) |
+
+So, at 60 fps:
+
+- Colour-only store with load skipped on clear is affordable.
+- Keeping Z in SDRAM across passes (the Z is needed after the frame, or the game draws in several passes over the same tiles) is already 63-84% of the bus before any texture traffic.
+- A full load/store of both is impossible at 100 or 133 MHz.
+
+Games that render to texture or draw several EFB passes per frame multiply this. This is the main reason the working hypothesis keeps textures in DDR3 and uses SDRAM for FB tiles only. The texture study measures the real mix per program.
+
+## 6. HPS DDR3 and the f2sdram ports
+
+### 6.1 Memory
+
+- 1 GB DDR3 made of two 256M x 16 chips, 32-bit bus, on the HPS hard memory controller, "target speed is 400 MHz" [S 2]. That is 800 MT/s x 4 bytes = 3.2 GB/s theoretical [D], the figure also used in [S 7].
+- The controller supports command and data reordering, deficit round-robin arbitration with aging, and high-priority bypass [S 1]. The priorities and weights of the f2sdram ports against the CPU (L2) and L3 ports are set by registers in the SDRAM controller [U: register names and defaults not checked; see the HPS TRM [S 4]].
+
+### 6.2 The f2sdram interface
+
+- Up to six command ports, four 64-bit read data ports and four 64-bit write data ports; total 256 bits each way; an Avalon-MM port of width W uses W/64 read and W/64 write data ports and one command port; a 256-bit AXI port uses two command ports [S 4].
+- Port widths on Cyclone V: 32, 64, 128 or 256 bits. No ready-latency support (unlike Arria 10) [S 5].
+- MiSTer configuration: 128 (`vbuf`) + 64 (`ram1`) + 64 (`ram2`), all Avalon-MM, burst count 8 bits [S 6]. polly2 raised its maximum burst to 128 beats (commit d29fc18) [S 14].
+- polly2 learned on hardware that the f2sdram port does not tolerate a read being withdrawn while it is stalled, nor a 0-beat burst: hold every command until accepted, reset or not, and never issue a 0-beat burst (polly2 `main` commit log) [S 14].
+- A forum post says single-word reads are inefficient and bursts of at least 8 are needed [U 17].
+
+### 6.3 Throughput and latency
+
+Measured on a DE1-SoC (Cyclone V SE, DDR3 at 800 MT/s, same as the DE10-Nano), Quartus 18.1, fabric at 100 MHz, MSGDMA, bursts of 16, 32 MiB transfers, bare metal [S 7]:
+
+| Port width | HPS-to-FPGA (read) | FPGA-to-HPS (write) | Duplex |
+|---|---|---|---|
+| 64 bit | 799.6 MB/s (100% of 800) | 799.6 MB/s | 1580 MB/s |
+| 128 bit | 1570 MB/s | 1577 MB/s | 2019 MB/s |
+| 256 bit | 2779 MB/s | 2465 MB/s | 2037 MB/s |
+
+- A 64-bit port at 100 MHz is fully usable for long streams; only streams above 512 KiB reached 90% of the theoretical rate in the duplex test [S 7]. Short, scattered texture reads will see far less [U].
+- At 100 MHz, 800 MB/s on one 64-bit port is 4x the SDRAM peak at 100 MHz, before latency [D]. Bandwidth is not DDR3's problem; latency and contention are.
+- Latency: no primary measurement was found. A secondary source gives 100-200 ns, non-deterministic [U 15]. MiSTer core authors report that DDR3 latency limits the N64 core and that PSX DDR3 access is unpredictable for small random accesses [U 19]. At 100 MHz, 100-200 ns is 10-20 fabric clocks, plus clock-domain crossing in the port [U].
+- polly2's simulation DDR model used a fixed read latency of 8 clocks, or 8-23 clocks with an address-dependent spread (`+ddrvary`), and up to 16 outstanding bursts; its comment says the real port's maximum pending reads is in the generated Qsys component [S 14]. These were simulation choices, not measurements.
+- A MiSTer DVD core developer measured that read traffic sharing `ram1` with another reader dropped frames where the same traffic on its own port did not, that reads hurt much more than writes, and that halving the traffic cut the cost 8.7x [U 16]. This suggests the cost of contention is very non-linear.
+
+### 6.4 Sharing, coherency and the address map
+
+- The DDR3 is shared by both A9 cores (through L2), the L3 interconnect (DMA, peripherals) and the f2sdram ports [S 1].
+- **f2sdram is not cache coherent.** Coherent FPGA access goes through the FPGA-to-HPS bridge into the ACP only; Intel recommends ACP for small data and software-managed coherency for large data [S 5]. Consequences for nullGC:
+  - Guest RAM (24 MB MEM1) must live at a physical address the f2sdram port can reach, in memory Linux does not use [U: exact reservation].
+  - If the CPU thread maps guest RAM cacheable (it must, for speed), every texture, TLUT and display list the FPGA reads must be cleaned from L1/L2 before the FPGA reads it, and every EFB-to-texture copy the FPGA writes into guest RAM must be invalidated in the CPU caches before the CPU reads it. The natural points are the GX sync points already planned (COMMANDS.md barriers). The cost of cleaning megabytes of L2 per frame is [M].
+  - polly2 cleared (flushed) its own texture caches at every render start, because it had no other coherency [S 14].
+- MiSTer address map: the wiki recommends cores set the top four address bits to 3, i.e. use 0x30000000-0x3FFFFFFF, because writes elsewhere can crash Linux [S 20]. `ascal` uses 0x20000000 + 8 MB [S 6]. A forum post says Linux frame buffers sit at the 512 MB boundary [U 21]. The memory map in COMMANDS.md should place guest RAM and any FPGA-owned DDR3 region in 0x30000000-0x3FFFFFFF until the kernel's reservation is confirmed [U].
+- The dynarec design asks for a 1 GB contiguous virtual window for guest addressing (`docs/dynarec/DESIGN.md`); that is virtual and does not conflict with a 24 MB physical region for MEM1, but both must be checked together on the MiSTer kernel [U].
+
+## 7. What this means for clipper-rtl-lite
+
+These are working assumptions for the C model and the study, not decisions.
+
+- **Clock.** Model the tile engine at 100 MHz with one fragment per clock as the base case, 133 MHz as the stretch case [U]. Per-fragment budget: at 100 MHz and 60 fps, 1.67 M clocks per frame, or 4,900 clocks per tile if all 340 tiles are processed serially [D].
+- **Block RAM budget.** Two tile buffers (ping-pong) of 24-bit colour + 24-bit Z: 2 x (3 + 3) = 12 M10K [D]. With 32-bit storage (alpha, or simpler addressing): 16 M10K. A 32 KB texture cache is 32 M10K of data; 64 KB is 64, plus the tag RAM [D]. (262,144 bits / 10,240 is 26, but byte-wide data cannot use the 10-bit-wide modes' extra bits: an M10K holds 8 Kbit of data in the x8/x16/x32 modes.) The framework share is unknown (section 4.3); polly2-lite filled the device without the framework. The texture study should report hit rates down to 8-16 KB caches [U].
+- **DDR3 for textures.** One 64-bit port has the bandwidth (800 MB/s streaming) but not the latency. The texture queue (polly2 style: serve hits while misses are outstanding, look ahead and issue misses early) must cover tens of clocks of latency with several bursts in flight [U until measured].
+- **SDRAM for FB tiles.** 200-266 MB/s peak, less in practice; section 5.5 shows that load-skip on clear and colour-only store are needed to stay well under the bus limit at 60 fps.
+- **Coherency.** The ARM cleans caches for texture ranges at GX sync points; the FPGA invalidates its texture cache at the same points (COMMANDS.md).
+- **Display.** XFB is YUV 4:2:2 and `ascal` has no YUV input format. Either the FPGA converts on EFB-to-XFB copy (writing an RGB shadow for scan-out as well as the guest XFB), or the VI path has its own reader as polly2 did [U: to decide in COMMANDS.md].
+
+## 8. Hardware measurement plan
+
+Goal: replace every [U] that feeds the texture study's memory models with a measured distribution. One small measurement core ("membench") plus an ARM program. Results go into `docs/fpga/BOARD.md` (this file) as a new section and as parameter files for the simulator.
+
+### 8.1 SDRAM (32 MB board)
+
+The core contains a parameterised SDRAM controller (CL, tRCD, tRP, tRC, tRAS, tWR, tRFC, tREFI in clocks; bank-interleaved or not; burst length) and a traffic generator with an LFSR data checker. The ARM sets the pattern and reads counters over the lightweight bridge.
+
+Measure, at 100, 120, 133, 150 and 167 MHz (one PLL output per clock, selected at run time like polly2's glitch-free clock mux), and for each SDRAM clock phase in a small sweep:
+
+1. **Reliability:** maximum clock and phase window with zero errors over 10 minutes of mixed traffic, per board. Test at least the owner's boards and one cheap 32 MB board.
+2. **Sequential throughput:** read only, write only, alternating read/write blocks, for burst lengths 1, 2, 4, 8 and full page.
+3. **Random throughput:** 8, 16, 32 and 64-byte reads and writes at random addresses; same with bank-interleaved address streams (bank chosen round-robin, row random); same with all accesses in one bank (worst case).
+4. **Tile patterns:** store and load of a 32x32 tile of 32-bit and packed 24-bit words for the tile layout COMMANDS.md proposes (tile contiguous in one row vs. split over banks); colour-only store; colour + Z store; load + store; measured in clocks per tile.
+5. **Refresh:** the clocks lost to refresh with and without "refresh only when idle" scheduling.
+6. **Byte masks:** write-mask behaviour with DQM driven from A11/A12 (section 5.1), to confirm the board wiring.
+
+Output: MB/s and clocks per access for each case, and the error-free clock/phase window.
+
+### 8.2 DDR3 latency and throughput (f2sdram)
+
+The core issues reads on `ram1` (and on `ram2` when the framework allows it) and timestamps them with a free-running counter in the port clock.
+
+1. **Latency histogram:** for each read burst, clocks from command accepted (waitrequest low) to first data beat, and to last beat. Bins of 1 clock up to 1023, plus overflow, kept in M10K; also min, max, mean, and the 50/90/99/99.9 percentiles computed on the ARM.
+2. **Shapes:** burst lengths 1, 2, 4, 8, 16, 32 beats; 1, 2, 4, 8 and 16 bursts outstanding; sequential, random within 64 KB, random within 24 MB, and replay of a texture address trace from the texture study (uploaded into DDR3, read by the core).
+3. **Port clock:** 100 MHz and the planned engine clock (if different), to see the crossing cost.
+4. **Load scenarios**, each run for at least 30 s:
+   - idle: Linux idle, `ascal` off (standalone top) and on;
+   - `ascal` on, HDMI 1080p60, output from a 640x480 frame buffer in DDR3;
+   - ARM stress: both A9 cores running a memory streaming loop (memcpy of 64 MB buffers) and a random-access loop (pointer chasing over 64 MB);
+   - nullGC running a homebrew program with the software renderer (the real CPU + GX thread load);
+   - a second f2sdram port streaming writes at 100, 200 and 400 MB/s (models EFB-to-XFB copies and FB write-out);
+   - all of the above together.
+5. **Throughput under load:** the same scenarios with the core streaming 4 KB bursts, to measure the bandwidth left to the core.
+6. **Controller priorities:** repeat the worst scenario with the f2sdram port priority / weight registers changed, if Linux lets them be changed [U].
+
+Output: a latency distribution per scenario, written as a table that the simulator's DDR3 model loads directly (cumulative histogram), plus the sustained MB/s per scenario.
+
+### 8.3 ARM-side costs
+
+1. Cache clean by virtual address range (`DCCMVAC` loop or the kernel's cacheflush path) for 4 KB, 64 KB, 1 MB, 8 MB; and full L1+L2 clean. Clocks per MB.
+2. Invalidate cost for an EFB copy destination of 600 KB.
+3. Lightweight-bridge register read and write latency (polling cost), and FPGA-to-HPS interrupt latency to a user-space thread (polly2 driver scheme).
+4. Throughput of ARM writes into the FPGA's command FIFO window (if the command stream is pushed by MMIO) vs. the FPGA reading a command ring from DDR3.
+
+### 8.4 Fit and timing baseline
+
+1. Build Template_MiSTer with an empty `emu` and read the Quartus fit report per entity: ALMs, M10K, DSP for `sys/` as a whole, `ascal`, OSD, audio, analogue video. Same with `MISTER_DISABLE_ADAPTIVE`, `MISTER_SMALL_VBUF`, `MISTER_DISABLE_ALSA`, and with the analogue video path removed, to see what can be won.
+2. Build the membench core in both shapes (framework and polly2-style standalone top) and record fmax of the SDRAM controller and of the f2sdram clients.
+
+### 8.5 Acceptance
+
+The plan is done when every [U] in sections 5, 6 and 7 that the texture study uses as a parameter has a measured value or distribution, with the board, SDRAM module, Quartus version, MiSTer Linux version and bitstream hash recorded next to it.
+
+## References
+
+1. Cyclone V Device Overview, CV-51001 / 683694, version 2018.05.07 (Table 10 SE resources, Table 18 memory capacity, Table 19 M10K configurations, HPS block diagram, HPS SDRAM controller subsystem). Mirror used: https://media.digikey.com/pdf/Data%20Sheets/Intel%20PDFs/Cyclone_V_Device_Overview_Web.pdf (Intel's copy: https://www.intel.com/content/www/us/en/docs/programmable/683694/current/summary-of-features.html).
+2. Terasic DE10-Nano User Manual, March 13, 2017 (5CSEBA6U23I7; 800 MHz dual Cortex-A9; 1 GB DDR3, 2x256Mx16, 32-bit; DDR3 target speed 400 MHz). Mirror used: https://download.kamami.pl/p564537-p564536-DE10-Nano_User_manual.pdf
+3. Terasic DE10-Nano development board user manual page at Intel: https://www.intel.com/content/www/us/en/developer/articles/guide/de10-nano-development-board-user-manual.html
+4. Cyclone V Hard Processor System Technical Reference Manual, FPGA-to-HPS SDRAM interface (6 command ports, 4x64-bit read and 4x64-bit write data ports, 256-bit limit, port use per width): https://www.intel.com/content/www/us/en/docs/programmable/683126/current/fpga-to-hps-sdram-interface-97091.html ; Arria V TRM port utilisation table (same controller): https://www.intel.com/content/www/us/en/docs/programmable/683011/21-2/fpga-to-hps-sdram-interface-36440.html
+5. AN 796: Cyclone V and Arria V SoC Device Design Guidelines, FPGA-to-HPS SDRAM access and coherency (f2sdram non-coherent; ACP only via the FPGA-to-HPS bridge): https://www.intel.com/content/www/us/en/docs/programmable/683360/18-0/fpga-to-hps-sdram-access.html and https://intel.com/content/www/us/en/docs/programmable/683360/18-0/coherency-between-fpga-logic-and-hps.html ; HPS-FPGA bridge differences (f2sdram widths, no ready latency on Cyclone V): https://www.intel.com/content/www/us/en/docs/programmable/683648/current/hps-fpga-bridge-differences.html
+6. MiSTer-devel/Template_MiSTer, commit d6324f2 (2026-11-20): `sys/sys_top.v`, `sys/sysmem.sv`, `sys/ddr_svc.sv`, `sys/ascal.vhd`. https://github.com/MiSTer-devel/Template_MiSTer
+7. J. Vieira, "Assessing On-Chip High-Performance Interfaces on Xilinx and Intel FPGA-SoC Devices" (DE1-SoC measurements, Table 5): https://v2.joaomiguelvieira.com/~joaovieira/public/docs/reports/fpga_dma.pdf
+8. Alliance Memory AS4C16M16SA-C&I datasheet, Rev 3.0, March 2015 (organization, Table 16 AC timing, refresh). Copy used: https://community.nxp.com/pwmxy87654/attachments/pwmxy87654/imxrt/14546/1/AS4C16M16SA-7BCN.pdf
+9. Konami Hornet MiSTer core README, resource table (5CSEBA6: 41,910 ALMs, 553 RAM blocks, 5,662,720 block memory bits, 112 DSPs): https://github.com/ppriest/Arcade-KonamiHornet_MiSTer
+10. MiSTer wiki, SDRAM Board Assembly (DIY), BOM per board version: https://github.com/MiSTer-devel/Wiki_MiSTer/wiki/SDRAM-Board-Assembly-(DIY)
+11. MiSTer wiki, Cores that use SDRAM (per-core SDRAM clock; board test 70-167 MHz): https://github.com/MiSTer-devel/Wiki_MiSTer/wiki/Cores-that-use-SDRAM
+12. MiSTer core SDRAM controllers (read for parameters only; GPL, not copied): https://github.com/MiSTer-devel/Menu_MiSTer/blob/master/rtl/sdram.sv and https://github.com/MiSTer-devel/Genesis_MiSTer/blob/master/rtl/sdram.sv
+13. jotego/jtsdram, SDRAM check core for MiST/MiSTer (clock phase notes): https://github.com/jotego/jtsdram
+14. skmp/polly2-rtl (owner's code, MIT): branches `main` (polly2-rtl-lite r6b: `polly2-de10nano/rtl/sys_top.v`, `mister/sysmem.sv`, `driver/polly2/README.md`, `polly2-core/tb/sim_ddr_fb.sv`, commit log), `r7/dual-peeling-4` (clock options), `r8/develop` (`docs/reuse.md` section 4, `docs/timing.md` section 6). https://github.com/skmp/polly2-rtl
+15. [secondary] alfishe/fpga-bootcamp, MiSTer notes (framework 15-20% of fabric; DDR3 latency 100-200 ns): https://github.com/alfishe/fpga-bootcamp/blob/main/12_open_source_open_hardware/retro_computing/mister.md
+16. [secondary] owenb321/MiSTer_DVD pull request 118 (DSP use driven by ascal; DDR3 port contention observations): https://github.com/owenb321/MiSTer_DVD/pull/118
+17. [forum] RocketBoards, "FPGA to SDRAM - Cyclone V - can write but cannot read": https://forum.rocketboards.org/t/fpga-to-sdram-cyclone-v-can-write-but-cannot-read/2796
+18. [forum] MiSTer FPGA forum, SDRAM module frequency testing (130 MHz baseline, 140 MHz tests): https://www.misterfpga.org/viewtopic.php?p=12978 and https://misterfpga.org/viewtopic.php?p=14982 (not fetched: the forum refused the automated request; statements taken from search-result excerpts)
+19. [forum] MiSTer FPGA forum, N64 core DDR3 latency ceiling: https://misterfpga.org/viewtopic.php?t=6947&start=480 ; PSX GPU VRAM moved to SDRAM2 (DDR3 unpredictable for small random accesses): https://misterfpga.org/viewtopic.php?p=119907 (search-result excerpts)
+20. MiSTer wiki, DDR Usage (DDR shared with Linux; set the top 4 address bits to 3): https://github.com/MiSTer-devel/Wiki_MiSTer/wiki/DDR-Usage
+21. [forum] MiSTer FPGA forum, "Temporarily increase RAM available to HPS": https://mail.misterfpga.org/viewtopic.php?p=3616 (search-result excerpt)

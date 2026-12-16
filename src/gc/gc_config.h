@@ -29,6 +29,10 @@ struct gc_config
 	const char* gx_backend;//--gx-backend name : sw (default) , null , webgpu , sw+webgpu (NGC_GX_WEBGPU builds)
 	const char* gx_compare;//--gx-compare every|sync : sw+webgpu compares the efbs after every draw/op/sync or every sync
 	const char* gx_compare_dump;//--gx-compare-dump prefix : sw+webgpu dumps both efbs on the first mismatch
+	const char* gx_trace;//--gx-trace file : the sw renderer's trace (docs/fpga/TRACE.md) , 0 = off
+	u32 gx_trace_skip, gx_trace_count;//--gx-trace-frames skip:count : xfb copies before the trace starts , how many it keeps (0 all)
+	const char* gx_golden;//--gx-golden file : fpga golden vectors from the sw renderer (docs/fpga/GOLDEN.md) , 0 = off
+	u32 gx_golden_skip, gx_golden_count;//--gx-golden-frames skip:count : xfb copies before recording , how many it keeps (0 all)
 
 	//di
 	const char* disc_file;//--disc image : gcm image

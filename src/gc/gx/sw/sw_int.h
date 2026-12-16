@@ -41,6 +41,9 @@ extern s32 sw_ofs_x, sw_ofs_y;
 void sw_pe_setup(const gx_snap* st);
 //one quad of the rasterizer : early z , shading (tev or the test hook) , late z , fog , blend , efb write
 void sw_pe_quad(gx_quad* q);
+//the same , for the trace : m = the pixels left after the field mask , early z , the tev (alpha test) , the
+//pixels written (after late z)
+void sw_pe_quad_t(gx_quad* q, u32 m[4]);
 
 //efb pixel <-> r g b a 8 bit , per format
 void sw_efb_dec(u32 fmt, u32 v, u8 c[4]);
@@ -53,6 +56,8 @@ static INLINE u32 sw_fmt(const gx_snap* st)
 void sw_raster_setup(const gx_snap* st);
 void sw_raster(const gx_tri* t, u32 n);
 void sw_raster_term();
+//one set up prim on one 32x32 tile (the golden vector replay , fpga/common/) , what a binned draw does there
+void sw_raster_tile(const gx_prim* p, u32 tile);
 
 //BP_COPY : efb -> xfb / texture , clear
 void sw_copy(const gx_snap* st);

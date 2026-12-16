@@ -2,7 +2,7 @@
 #unit_main.cpp does gc_init/gc_reset once and runs the registered tests (ngc_unit [name..])
 file(GLOB NGC_UNIT_SRC CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/*.cpp ${CMAKE_CURRENT_SOURCE_DIR}/*.h)
 add_executable(ngc_unit ${NGC_UNIT_SRC})
-target_link_libraries(ngc_unit ngc_core)
+target_link_libraries(ngc_unit ngc_core gold_read)
 add_test(NAME ngc_unit COMMAND ngc_unit)
 set_tests_properties(ngc_unit PROPERTIES LABELS unit)
 #the dynarec (src/gc/jit) : nir core , the op / sequence / program differential fuzz (interpreter vs lift + irint) of the

@@ -1,0 +1,266 @@
+# C model of the tile engine (v0.1)
+
+`fpga/model/` is a C model of clipper-rtl-lite, the FPGA GX renderer. It reads the command stream of
+[COMMANDS.md](COMMANDS.md) from golden vectors ([GOLDEN.md](GOLDEN.md)), runs it through units laid out like
+the planned RTL, and checks every expected output. On every vector we have, it gives the same bits as the sw
+renderer. It also counts clocks, stalls and memory bytes, so it is cycle-approximate.
+
+Nothing here has run on hardware. The timing numbers come from a simple model with guessed parameters
+(section 4). Treat them as relative numbers, not predictions.
+
+## 1. Running it
+
+    gx_model file.ngv [-q] [-v] [--perf] [--cov] [--frames] [parameters, section 4]
+    gx_model --fuzz n [--seed s] [-v]
+
+- With a file, gx_model runs the vectors and compares:
+  - the tiles after each segment, after each clear, and at the end;
+  - guest RAM after each copy;
+  - TMEM after each load;
+  - each CPU EFB read.
+- It prints the first 20 mismatches, then one summary line ending in `: N mismatches`, then clocks, stalls and
+  bytes. `--perf` adds the PERF counters of COMMANDS.md 2, `--cov` the feature coverage table and `--frames`
+  the clocks of each frame.
+- Exit code 0 means every comparable check matched. Segments flagged INEXACT or SPLIT are reported, not
+  failed, and the model then loads the expected tiles (GOLDEN.md 4.7).
+- `--fuzz n` is a differential fuzz of the texture unit, the PE and the copy unit against the sw renderer's own
+  functions (section 3.3).
+
+ctests (label `fpga`; vectors are recorded at test time and never committed):
+
+| Test | Labels | What it does |
+|---|---|---|
+| `model_cube_tex`, `model_fbo`, `model_gl2gears`, `model_3D_Light1`, `model_3D_sample3`, `model_240p_menu` | `full;fpga` | record 2 frames with `--gx-golden`, then `gx_model` must report 0 mismatches |
+| `model_unit` | `unit;fpga` | the vectors of `tests/gx_golden_test.cpp` (TMEM loads, CI and preloaded maps, blending, late z, copy then sample, ZDEAD, peek/poke, reset) |
+| `model_fuzz` | `unit;fpga` | `gx_model --fuzz 400`: 400 texture rounds (16 quads each), 6400 PE quads, 100 copies; must report 0 failures |
+
+## 2. Structure
+
+The model is split the way the RTL will be. Each unit computes its bits in the order the hardware would, and
+separately a clock for when it would have them. The timing never changes a bit.
+
+| Unit | File | COMMANDS.md | What it does |
+|---|---|---|---|
+| command processor, tile sequencer | `mdl_cmd.cpp` | 4, 5, 9, 11 | commands, NW and address-byte checks, error codes 0x01-0x06; per-tile state (CPEND/CMASK/CVAL/ZPEND/ZVAL); tile load with load skip, tile store of only the changed parts, ZDEAD; state slots (LRU, pinned while an open batch uses them); TMEM loads; invalidates; EFB_RESET; the aperture |
+| ISP | `mdl_isp.cpp` | 6.2-6.4 | coverage (`gx_px_edges`, `gx_px_in`, tile x bbox), field mask, z in the ISP for ISPZ prims, the late-z drain, the batch tag buffer (hidden surface removal inside a batch), the batch flush rules, the cutter, the span queue with pixel credits |
+| TSP | `mdl_tsp.cpp` | 6.6 | span to quads, attributes of all 4 pixels (`gx_px_z/weights/color/tc`), the TEV, texture requests |
+| texture unit | `mdl_tex.cpp` | 10 | map state from the TEX group, quad LOD, filter and level choice, wrap, texel to (32-byte line, byte), a set-associative line cache that holds the data, per-texel decode of every format, palettes from TMEM; the queue timing |
+| PE | `mdl_tsp.cpp` | 6.6 | late z for PEZ prims, fog, blend / subtract / logic, destination alpha, dither, format encode, WMASK merge into the tile buffer |
+| copy unit | `mdl_copy.cpp` | 7.3, 9.2 | EFB to XFB / texture from the SDRAM tiles with pending clears applied; vertical filter, box filter, gamma, y scale, every copy format; drops the texture cache lines it wrote; clears (whole tiles become pending state, partial tiles are written in SDRAM) |
+| harness | `gx_model.cpp` | - | reads the vectors (`fpga/common/gold_read`), drives the model, compares, prints |
+| fuzz | `mdl_fuzz.cpp` | - | section 3.3 |
+
+Memories the model keeps: guest RAM (guest byte order, as with GUEST_FWD = 1), a sparse DDR3 image for the
+arenas, the 1 MB TMEM image, the EFB tiles in "SDRAM" (340 colour and 340 z tiles of 32-bit words), the
+per-tile pending state, one tile buffer, and the texture cache.
+
+Code linked from `src/` (the reference functions of COMMANDS.md 13; everything else is the model's own code):
+
+- `tev_setup`, `tev_shade`, `tev_fetch_plan`, `tev_set_sampler` (tev/tev.cpp): the TEV combiner. Its texture
+  samples go through `tev_set_sampler` into the model's texture unit, so no sw texture code runs.
+- `gx_px_edges`, `gx_px_in`, `gx_px_z`, `gx_px_weights`, `gx_px_color`, `gx_px_tc`, `gx_fog_setup`,
+  `gx_fog_factor` (setup/): the per-pixel integer model.
+- `gv_isp_word`, `gv_wmask` (sw/sw_gold_fmt.h) and the reader `gold_read` (fpga/common).
+- The XFB gamma tables are copied from `sw_copy.cpp` (generated values, checked equal when copied).
+
+The texture data path is the hardware's, not the sw renderer's. The sw renderer decodes whole images into a
+cache. The model computes each texel's line address, reads the line through its cache, and decodes that one
+texel. The LOD, wrap, filter and decode arithmetic re-implement `tex.cpp` and `tex_dec.cpp`. The PE re-implements
+`sw_pe.cpp`'s `pixel()`, and the copy unit re-implements `sw_copy.cpp`.
+
+## 3. Coverage
+
+### 3.1 Implemented
+
+All of COMMANDS.md v0.1 that changes a bit:
+
+- every command;
+- segments, with any tile order;
+- every ISP class: BATCH, ordered, NOSHADE, and PEZ with the late-z drain;
+- the TEV (linked);
+- every texture format (I4, I8, IA4, IA8, RGB565, RGB5A3, RGBA8, CI4, CI8, CI14X2, CMPR) and every TLUT format;
+- RAM and preloaded maps, every wrap / filter / mip mode, levels outside RAM;
+- every PE mode and EFB format, including Z16 compare;
+- every copy, including clears with pending tiles, ZDEAD and the aperture.
+
+Also implemented, but not reached by any vector: the error paths 0x01-0x06 and JUMP (treated as a no-op,
+because the vectors carry no ring).
+
+### 3.2 Verified by the golden vectors (0 mismatches)
+
+All 16 captured programs (2 frames each), plus the unit vectors:
+
+- programs: the 14 3D demos (grrlib 3D_Light1-4, 3D_sample1-5, 3D_CubedTileDemo, unlimited3d; opengx
+  cube_tex, fbo, gl2gears), the 240p menu and Swiss;
+- unit vectors: `gold_unit`.
+
+Features those vectors actually exercise (from `--cov`, summed over all of them):
+
+| Area | Exercised |
+|---|---|
+| Texture formats | I4, I8, IA8, RGB565, RGBA8, CI4, CI8 (TLUT IA8) |
+| Texture sampling | RAM and preloaded maps; nearest and bilinear; clamp and repeat |
+| Indirect | indirect stages and dependent requests (Swiss) |
+| PE | blend, dither, late z (PEZ, see below), EFB RGB8 and RGBA6, z texture, alpha tests that can kill |
+| ISP | batches (gl2gears, cube_tex, fbo, unit), ordered prims, early z, z moved into the ISP by a trivial alpha test; all 8 z functions, with and without update (unit only); a batch split by a WMASK change (unit, RGBA6) |
+| Late z | the pass and the fail path (the fail path only in the unit vectors: a PEZ prim behind part of a band) |
+| Copies | XFB with a non-identity filter and clamps; texture copies of format 4 and 6; clears of whole tiles (pending) and of partial tiles; ZDEAD, with a full-EFB rect and with a rect off the tile edges (unit), so tiles only partly inside keep their z store |
+| Other commands | peek, poke, PRELOAD, TLUT_LOAD, TEX_INVAL, EFB_RESET |
+
+### 3.3 Verified only by the differential fuzz
+
+`gx_model --fuzz n` runs random state through the model's unit and through the sw function, and compares:
+
+| Model unit | Compared against |
+|---|---|
+| texture unit | `tex_sample` |
+| PE | `sw_pe_quad` with a shade hook |
+| copy unit | `sw_copy`, plus guest RAM and the whole EFB, with random pending clears on the model side |
+
+The fuzz draws random:
+
+- for the texture unit: formats (including unknown ones), sizes (including non-power-of-2), wrap / filter /
+  mip / LOD bias / min and max LOD, RAM addresses up to the end of RAM, TMEM addresses and TLUTs; random RAM
+  and TMEM contents; random coordinates over a wide range of LODs; a small 2-way cache, so lines are evicted
+  inside a quad;
+- for the PE: BP_BLEND, PE_CTRL format, constant alpha, scissor offset and all fog registers;
+- for the copy unit: the copy registers.
+
+It covers what the homebrew vectors do not:
+
+- texture formats IA4, RGB5A3, CI14X2 and CMPR, TLUT formats RGB565 and RGB5A3;
+- mirror wrap, non-power-of-2 repeat / mirror, linear and nearest mip;
+- min LOD > max LOD, and levels outside RAM;
+- subtract, logic ops, destination alpha, fog, EFB RGB565;
+- every copy format (0-12 and the invalid ones), box filter, gamma, y scale, z source, intensity.
+
+It found one bug that the vectors could not: the clamp order when min LOD > max LOD. With 5 seeds x 2000
+rounds it now reports 0 failures.
+
+### 3.4 Not verified, or simplified
+
+- SPLIT segments (no vector has one; they are compared softly anyway).
+- NOSHADE (z-only) prims, field masks, Z16 depth in the ISP, and more than 4 TEV stages: implemented, but in no
+  vector. The ISP and PE z paths are a few lines each.
+- The ISP is not in the fuzz: its z functions, the batch key and ZDEAD are checked only by the unit vectors.
+  Mutations of each z function (for example `<` to `<=`), of the WMASK batch-key term and of the ZDEAD x-extent
+  check are each caught by `model_unit` (1-9 tile mismatches); the 16 program vectors catch none of them.
+- Guest byte order: the model keeps guest RAM in guest order (GUEST_FWD = 1). The RTL must also do the
+  GUEST_FWD = 0 reversal (COMMANDS.md 3.3). The model does not show it.
+- Palette RAM is modelled as reads of the TMEM image. That is exact, because TMEM cannot change inside a
+  segment, but it has no fill timing.
+- The aperture's AUTOINC, the FENCE write-back and the IRQ are not modelled (no visible bits).
+
+## 4. Timing model
+
+All clocks are core clocks (default 100 MHz). These parameters are first guesses, not measurements.
+
+| Option | Default | Meaning |
+|---|---|---|
+| `--mhz` | 100 | core clock, for the ms figures only |
+| (fixed) `isp_prim_clk` | 4 | ISP clocks per prim reference (fetch, edge setup) |
+| (fixed) `isp_row_clk` | 1 | ISP clocks per pixel row of the prim's bbox inside the tile (32 lanes) |
+| (fixed) `cut_clk` | 1 | cutter clocks per span of a closed batch |
+| `--spanq` | 512 | span queue pixel credits |
+| `--tev-par` | 4 | TEV stages per clock; a quad takes ceil(stages / tev_par) clocks in the TEV |
+| (fixed) `tsp_pipe` | 8 | front end (attributes, addresses) to TEV latency |
+| (fixed) `pe_lat` | 6 | PE latency (the late-z drain waits for it) |
+| `--tex-kb`, `--tex-ways` | 32, 1 | texture cache, 32-byte lines (polly2 `main`: 32 KB direct-mapped) |
+| `--tex-q` | 32 | texture queue depth in requests (one request per quad and TEV texture stage) |
+| `--tex-out` | 4 | line fills in flight |
+| (fixed) `tex_hit` | 2 | hit latency |
+| `--ddr-lat` | 40 | DDR3 line read latency; then 4 clocks per 32-byte line on the 64-bit port |
+| `--sdram-bpc` | 1.5 | SDRAM bytes per core clock for EFB tiles (16-bit at 100 MHz, 75% efficiency) |
+| `--batch-max`, `--state-slots` | 32, 4 | COMMANDS.md 6.3, 6.1 |
+
+How the clocks are counted:
+
+- **SDRAM:** a single SDRAM timeline carries the tile loads and stores. The tile buffers ping-pong: tile k + 1
+  loads into the buffer tile k - 1 stored from, while tile k renders. The ISP starts a tile when its load is
+  done.
+- **Span queue:** spans enter the queue when the ISP (ordered prims) or the cutter (batches) emits them. They
+  wait for pixel credits.
+- **TSP:** the front end takes 1 quad per clock. Each texture request takes a queue slot, which frees when the
+  request D places earlier was consumed. Missing lines are issued as soon as their request is queued (the polly2
+  walker sees the whole queue), limited by the fill slots and the port. Dependent (indirect) requests wait for
+  the quad's indirect texels. Hits behind a miss are served, and results are delivered in order. The TEV
+  consumes a quad when its texels are in.
+- **PE:** takes 1 quad per clock. PEZ quads set the time the next ISP z access must wait for (the late-z drain).
+- **Copies:** they stream the source rows out of SDRAM once and write the lines to DDR3. A copy takes the longer
+  of the two.
+- **Not modelled:**
+  - DDR3 contention with the ARM and the scaler;
+  - SDRAM bank, row and refresh effects (the texture study models those);
+  - prim and state fetch latency (only their bytes are counted);
+  - cache evictions caused by prefetching ahead.
+
+## 5. Results (default parameters, 2 frames each, per frame)
+
+"Engine only" is the same run with SDRAM made free (`--sdram-bpc 1000`). It shows the time the ISP, TSP,
+textures and PE need on their own.
+
+| Program | Clocks / frame (ms) | SDRAM MB / frame | DDR3 MB / frame | Texture line hit % | Engine only, ms | Engine only, DDR3 latency 120, ms | Engine only, queue 4 / 1 fill, ms |
+|---|---|---|---|---|---|---|---|
+| cube_tex | 4,099,429 (41.0) | 6.15 | 0.75 | 99.62 | 2.03 | 2.74 | 4.02 |
+| fbo | 10,832,603 (108.3) | 16.25 | 3.96 | 97.26 | 10.40 | 21.53 | 31.06 |
+| gl2gears | 7,761,520 (77.6) | 11.64 | 0.78 | 100.00 | 1.82 | 1.82 | 2.69 |
+| 3D_Light1 | 1,477,486 (14.8) | 2.21 | 0.71 | 99.87 | 1.89 | 2.06 | 2.22 |
+| 3D_sample2 | 1,325,079 (13.3) | 1.73 | 1.49 | 85.04 | 3.67 | 8.92 | 12.35 |
+| 3D_sample3 | 1,876,881 (18.8) | 2.81 | 3.50 | 97.92 | 4.84 | 10.32 | 14.39 |
+| 3D_CubedTileDemo | 2,758,978 (27.6) | 4.13 | 2.73 | 92.39 | 6.65 | 15.76 | 22.21 |
+| unlimited3d | 3,643,271 (36.4) | 5.44 | 1.97 | 95.26 | 4.15 | 8.55 | 12.23 |
+| Swiss | 2,870,757 (28.7) | 4.31 | 0.76 | 99.95 | 2.89 | 3.61 | 11.76 |
+| 240p menu | 1,861,769 (18.6) | 2.83 | 0.35 | 99.98 | 0.80 | 0.81 | 1.20 |
+
+The other demos (3D_Light2-4, 3D_sample1, 4 and 5) take 11.5-19.8 ms per frame by default, with 1.7-3.0 MB of
+SDRAM traffic per frame.
+
+### Findings
+
+1. **SDRAM traffic for EFB tiles sets the frame time in every program**, with these parameters. The default
+   clocks per frame are within 1.5% of SDRAM bytes / 1.5 for every program except 3D_sample2 (15% above;
+   its textures miss the most). The engine alone needs 0.8-10 ms per frame. This
+   supports the owner's expectation that the 16-bit SDRAM's bandwidth is the problem, here for frame buffer
+   traffic even before any textures are put in SDRAM.
+2. **The traffic comes from three places:**
+   - each tile's colour and z, loaded and stored as 4 KB of 32-bit words each;
+   - the XFB copy reading the whole EFB back once per frame;
+   - programs that split a frame into many segments, which load and store the same tiles many times. In
+     gl2gears, about 130 one-draw segments per frame make 11.6 MB per frame, 78 ms. In fbo, 3 segments per
+     frame make 16 MB.
+3. **Remedies, most effective first:**
+   - keep tiles resident, or at least skip tiles a segment does not change;
+   - an asynchronous fence, so syncs do not split segments (COMMANDS.md 15.5);
+   - fuse the XFB copy into the last tile store (15.6);
+   - packed 24-bit tile storage (15.7).
+
+   cube_tex's XFB copies do not clear, so the lazy-clear load skip never triggers there.
+4. **Texture latency matters once SDRAM is not the limit.**
+   - In the texture-heavy demos (3D_sample2 and 3, CubedTileDemo, unlimited3d, fbo), a 120-clock DDR3 latency
+     doubles the engine-only time.
+   - A shallow queue (4 entries, 1 fill in flight) triples it.
+   - Even with polly2's 32-deep queue and 4 fills in flight at 40 clocks of latency, the TSP waits for texels
+     for a large part of the engine-only time in those programs: 3D_sample2 77%, CubedTileDemo 65%,
+     3D_sample3 52%, fbo 49%, unlimited3d 39%, cube_tex 15%, Swiss 11%, under 5% elsewhere.
+   - Hit rates of 32-byte lines in a 32 KB direct-mapped cache are 85-100%.
+5. **Hidden surface removal inside batches is rare in these programs.**
+   - Only opengx (cube_tex, fbo, gl2gears) and the unit vectors have batchable prims.
+   - The grrlib demos all use alpha tests that can kill, or blending, so every prim is ordered.
+   - cube_tex shades 10% fewer pixels than it rasterizes (344,990 of 382,780 per frame).
+6. **State fetches are not small.** 3D_sample3 reads 1.35 MB of state per frame with 4 state slots, because the
+   tiles alternate between many states. That is about as much as its prim records (1.6 MB) and more than its
+   texture fills (0.86 MB). More slots, or a smaller TEX group, would help.
+
+These numbers come from homebrew programs, which are lighter than commercial games. Treat them as a lower bound.
+
+## 6. Deviations and limits
+
+- The TEV combiner is the linked reference (`tev_shade`), not a model of the RTL's stage pipeline.
+  COMMANDS.md 13 asks for this. Its texture samples are the model's own.
+- The model runs each span through the TSP and PE as soon as it is emitted. The retirement order is the
+  hardware's (the queue is in order), so the late-z drain and the batch rules are exact. The clocks are
+  computed separately.
+- Timing is per unit with simple rates. There is no cycle-by-cycle pipeline, and the parameters in section 4
+  marked "(fixed)" are constants in `mdl_cfg_default`.
+- The prefetch can issue a line fill a whole queue ahead. Lines evicted before use are not modelled; the
+  functional cache fills in request order.

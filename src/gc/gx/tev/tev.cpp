@@ -194,6 +194,55 @@ void tev_setup(tev_ctx* t, const gx_snap* st)
 	t->zop = (bp[BP_ZTEX1] >> 2) & 3;
 }
 
+u32 tev_fetch_plan(const tev_ctx* t, tev_fetch* out)
+{
+	u32 n = 0;
+	for (u32 k = 0; k < t->nind; k++)
+	{
+		tev_fetch* f = &out[n++];
+		f->ind = 1;
+		f->idx = (u8)k;
+		f->map = t->imap[k];
+		f->coord = t->icoord[k];
+		f->dep = f->bt = 0;
+	}
+	bool chain = false;
+	for (u32 si = 0; si < t->n; si++)
+	{
+		const tev_stage* s = &t->s[si];
+		bool own = (s->mid & 3) && (s->mid >> 2) < 3 && s->bt < t->nind;
+		bool dep = own || (s->addprev && chain);
+		chain = dep;
+		if (!s->tex)
+			continue;
+		tev_fetch* f = &out[n++];
+		f->ind = 0;
+		f->idx = (u8)si;
+		f->map = s->map;
+		f->coord = s->coord;
+		f->dep = dep;
+		f->bt = s->bt;
+	}
+	return n;
+}
+
+bool tev_atest_kills(const tev_ctx* t)
+{
+	//compare 0 never , 7 always
+	bool a0 = t->acmp[0] == 7, a1 = t->acmp[1] == 7, n0 = t->acmp[0] == 0, n1 = t->acmp[1] == 0;
+	switch (t->alogic)
+	{
+	case 0:
+		return !(a0 && a1);
+	case 1:
+		return !(a0 || a1);
+	case 2:
+		return !((a0 && n1) || (n0 && a1));
+	default:
+		return !((a0 && a1) || (n0 && n1));
+	}
+}
+
 #define TC_LIM (1 << 24)
 
 //texcoord c of the quad as s17.7 , converted when first used
