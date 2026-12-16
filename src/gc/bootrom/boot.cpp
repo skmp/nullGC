@@ -3,11 +3,32 @@
 #include "gc/gc_config.h"
 #include "gc/mem/mem.h"
 #include "gc/di/di.h"
+#include "gc/gekko/exceptions.h"
 
 //low memory is ram , no mmio dispatch needed
 #define osg_w32(ofs, v) g_w32((ofs), (v))
 #define osg_r32(ofs) g_r32(ofs)
 #define PA(ea) ((ea) & 0x01FFFFFF)
+
+//exception vectors the ipl leaves , until the title's os puts its own there
+//sc : the os uses it as a full sync point (sync , isync , back) , apploaders and early os code call it
+//dec : rfi , a decrementer exception is taken once per 0->1 of bit 0 , so a stray one just returns
+//the rest stay 0 : an exception there is a real fault (invalid opcode at the vector)
+static const u32 boot_vec_sc[] = { 0x7C0004AC, 0x4C00012C, 0x4C000064 };//sync , isync , rfi
+static const u32 boot_vec_dec[] = { 0x4C000064 };//rfi
+static void boot_vec(u32 vec, const u32* code, u32 n)
+{
+	for (u32 i = 0; i < n; i++)
+		osg_w32(vec + i * 4, code[i]);
+	gmem_dirty(vec, n * 4);
+}
+
+static void boot_vectors()
+{
+	g_fill(BOOT_VEC_START, 0, BOOT_VEC_END - BOOT_VEC_START);
+	boot_vec(EXC_DEC, boot_vec_dec, 1);
+	boot_vec(EXC_SC, boot_vec_sc, 3);
+}
 
 void bootrom_fakeboot()
 {
@@ -25,6 +46,7 @@ void bootrom_fakeboot()
 	osg_w32(OSG_BI2, 0);
 	osg_w32(OSG_BUS_CLOCK, BOOT_BUS_CLOCK);
 	osg_w32(OSG_CPU_CLOCK, BOOT_CPU_CLOCK);
+	boot_vectors();
 }
 
 //ppc encodings for the runner

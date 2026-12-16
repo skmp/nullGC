@@ -13,6 +13,11 @@
 //         main asks for through the real di registers , and jumps to the entry close returns
 
 //os globals in low memory (offsets from 0x80000000)
+//left 0 on purpose : debugger flag/exception mask/hook (0x40-0x60 , no debugger) , the os context and
+//interrupt masks (0xC0-0xC8) , logical context and thread queue / current thread (0xD4-0xE4) (the title's
+//os init sets them) , debug monitor (0xE8/0xEC) ; tv mode and aram size (0xCC/0xD0) are set (below)
+//the exception vectors (0x100-0x1800) : cleared , then sc and dec (boot.cpp , a retail boot was seen
+//taking a system call in its apploader before any handler of its own was in)
 #define OSG_DISC_ID 0x00//0x20 bytes , the start of the disc header
 #define OSG_DISC_MAGIC 0x1C//in the disc id , gamecube disc magic
 #define OSG_BOOT_MAGIC 0x20
@@ -40,6 +45,8 @@
 #define BOOT_MEM_TOP 0x81800000
 #define BOOT_TV_NTSC 0
 #define BOOT_TV_PAL 1
+#define BOOT_VEC_START 0x100//exception vectors , cleared by the boot , then the ones it fills (boot.cpp)
+#define BOOT_VEC_END 0x1800
 
 //disc layout (gcm)
 #define GCM_MAGIC 0xC2339F3D//at 0x1C

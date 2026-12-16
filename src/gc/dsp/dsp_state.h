@@ -17,6 +17,8 @@ struct dsp_hle_state
 	u32 outq_irq;//bit i : outq[i] comes w/ DSPINT
 	u64 ev;//pending core event
 	u32 ev_what;
+	u32 polled;//generic ucode : the cpu polled the dsp mailbox since the ucode started
+	u32 taken;//generic ucode : mails taken since its last answer
 };
 
 struct dsp_state
