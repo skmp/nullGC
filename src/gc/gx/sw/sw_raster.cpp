@@ -11,6 +11,7 @@
 //triangles in order (the pixel order per pixel is the submission order , same result as no binning)
 #include "sw_int.h"
 #include "gc/gx/setup/setup.h"
+#include "sw_trace.h"
 
 s32 sw_ofs_x, sw_ofs_y;
 
@@ -19,6 +20,8 @@ static gx_rs r_rs;
 #define SW_BATCH 256
 static gx_prim r_prim[SW_BATCH];
 static gx_bins r_bins;
+//trace : prims set up in the draw so far , bin batches
+static u32 r_nprim, r_batch;
 
 void sw_raster_setup(const gx_snap* st)
 {
@@ -81,8 +84,17 @@ static void tri_tile(const gx_prim* p, s32 tx0, s32 ty0, s32 tx1, s32 ty1)
 			q.y = qy;
 			q.mask = mask;
 			quad_attr(p, &q, e);
-			sw_pe_quad(&q);
+			if (sw_trc)
+				sw_trc_quad(&q);
+			else
+				sw_pe_quad(&q);
 		}
+}
+
+void sw_raster_tile(const gx_prim* p, u32 tile)
+{
+	s32 tx0 = (s32)(tile % GX_TILES_X) * GX_TILE, ty0 = (s32)(tile / GX_TILES_X) * GX_TILE;
+	tri_tile(p, tx0, ty0, tx0 + GX_TILE - 1, ty0 + GX_TILE - 1);
 }
 
 static void raster_batch(const gx_tri* t, u32 n)
@@ -96,15 +108,24 @@ static void raster_batch(const gx_tri* t, u32 n)
 	{
 		s32 tx0 = (s32)(b % GX_TILES_X) * GX_TILE, ty0 = (s32)(b / GX_TILES_X) * GX_TILE;
 		const u32* l = r_bins.idx + r_bins.start[b];
+		if (sw_trc && r_bins.count[b])
+			sw_trc_tile(b, r_bins.count[b], r_batch);
 		for (u32 j = 0; j < r_bins.count[b]; j++)
+		{
+			if (sw_trc)
+				sw_trc_prim(r_nprim + l[j], &r_prim[l[j]], tx0, ty0, tx0 + GX_TILE - 1, ty0 + GX_TILE - 1);
 			tri_tile(&r_prim[l[j]], tx0, ty0, tx0 + GX_TILE - 1, ty0 + GX_TILE - 1);
+		}
 	}
+	r_nprim += m;
+	r_batch++;
 }
 
 void sw_raster(const gx_tri* t, u32 n)
 {
 	if (gx_rs_empty(&r_rs))
 		return;
+	r_nprim = r_batch = 0;
 	while (n)
 	{
 		u32 k = n < SW_BATCH ? n : SW_BATCH;

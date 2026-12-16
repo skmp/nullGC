@@ -1,0 +1,98 @@
+#pragma once
+#include <stdint.h>
+#include <stdio.h>
+#include <vector>
+#include <unordered_map>
+#include "gc/gx/sw/sw_gold_fmt.h"
+#include "gc/gx/setup/setup.h"
+
+//golden vector reader (--gx-golden , docs/fpga/GOLDEN.md) : records in file order , a sparse ddr3 image for the
+//arenas , decoders for segments , tile lists , prim and state records . no emulator code is linked (types and
+//constants from src/ only) : the c model , the verilator bench and gold_replay use it (include path : src/)
+
+struct gold_file
+{
+	FILE* f;
+	uint32_t hdr[8];//GV_MAGIC , version , guest ram bytes , efb w , efb h , tile , skip , count
+	std::vector<uint8_t> raw;//the current record's payload bytes
+	std::vector<uint32_t> w;//the same as words
+	bool err;//bad header , truncated record
+};
+
+struct gold_rec
+{
+	uint32_t type, flags, n;//GV_* , header bits 0-23 , payload words
+	const uint32_t* w;//payload words , valid until the next gold_next
+	const uint8_t* b;//payload bytes (byte data : b + 8 for MEM / CHECK_RAM / CHECK_TMEM / DDR)
+};
+
+bool gold_open(gold_file* g, const char* path);
+//false at the end of the file (g->err : it ended inside a record)
+bool gold_next(gold_file* g, gold_rec* r);
+void gold_close(gold_file* g);
+
+//ddr3 as the fpga sees it : arena bytes from GV_DDR records (4kb pages)
+struct gold_ddr
+{
+	std::unordered_map<uint32_t, std::vector<uint8_t>> pg;
+};
+void gold_ddr_write(gold_ddr* d, uint32_t phys, const uint8_t* b, uint32_t n);
+//0 for bytes never written
+uint32_t gold_ddr_r32(const gold_ddr* d, uint32_t phys);
+
+//a SEGMENT command (its payload words)
+struct gold_seg
+{
+	uint32_t prim_base, prim_size, state_base, state_size, tt, ntiles, id;
+	bool zdead;
+	uint32_t zx0, zy0, zx1, zy1;
+};
+bool gold_seg_parse(const uint32_t* cmd, uint32_t n, gold_seg* s);
+//tile table entry i : tile , first chunk , references
+struct gold_tile
+{
+	uint32_t t, chunk, n;
+};
+gold_tile gold_seg_tile(const gold_ddr* d, const gold_seg* s, uint32_t i);
+//the tile's prim references (word offsets from PRIM_BASE) , false : bad chain (alignment , ends early)
+bool gold_tile_refs(const gold_ddr* d, const gold_tile* t, std::vector<uint32_t>* out);
+
+//prim record at word offset ref -> gx_prim (st = its state header offset , 32 byte units) , false : out of
+//the arena
+bool gold_prim(const gold_ddr* d, const gold_seg* s, uint32_t ref, gx_prim* p);
+
+//state header at offset hdr (32 byte units) : the ISP word , WMASK , groups -> the bp register file they
+//carry (registers outside the groups are 0) . returns 0 or what is wrong (bad bp address byte , ISP word or
+//WMASK not what the groups give , outside the arena)
+struct gold_state
+{
+	uint32_t isp, wmask, grp[4];
+	gx_snap snap;
+};
+const char* gold_state_get(const gold_ddr* d, const gold_seg* s, uint32_t hdr, gold_state* out);
+
+//raw bp payload words (COPY , PRELOAD , ...) -> st->bp , false : an address byte isn't the expected one
+bool gold_bp(const uint32_t* w, const uint8_t* regs, uint32_t n, gx_snap* st);
+
+//GV_CHECK_TILES : tile i of the record (n tiles) : t , GV_CT_* , color [1024] , z [1024] (row major , 32 wide)
+struct gold_ctile
+{
+	uint32_t t, flags;
+	const uint32_t* c;
+	const uint32_t* z;
+};
+uint32_t gold_ctiles(const gold_rec* r);
+gold_ctile gold_ctile_get(const gold_rec* r, uint32_t i);
+
+//GV_INIT : tile t (color then z , 2048 words) , the tmem image (1mb , guest order)
+const uint32_t* gold_init_tile(const gold_rec* r, uint32_t t);
+const uint8_t* gold_init_tmem(const gold_rec* r);
+
+//guest ram phys address as COMMANDS.md 3.3 (GUEST_FWD 0 : byte reversed below GUEST_TOP)
+static inline uint32_t gold_guest_phys(uint32_t pa, uint32_t top, bool fwd)
+{
+	return fwd ? top + pa : top - 1 - pa;
+}
+
+//record type name
+const char* gold_name(uint32_t type);

@@ -1,0 +1,46 @@
+#c model of the tile engine (docs/fpga/MODEL.md) : gx_model runs golden vectors (fpga/common , GOLDEN.md) through it
+#and compares every expected output . it links the reference tev combiner and the setup per pixel functions from
+#ngc_core (COMMANDS.md 13) , nothing else of the emulator
+add_library(fpga_model STATIC mdl.h mdl_cmd.cpp mdl_isp.cpp mdl_tsp.cpp mdl_tex.cpp mdl_copy.cpp mdl_fuzz.cpp)
+target_link_libraries(fpga_model PUBLIC gold_read ngc_core)
+add_executable(gx_model gx_model.cpp)
+target_link_libraries(gx_model fpga_model)
+
+#vectors made at test time (never committed) : record 2 frames of a program , then run them through the model .
+#name : dol , fields , golden frames (skip:count , in xfb copies)
+set(NGC_HB ${CMAKE_SOURCE_DIR}/hw-tests/homebrew/bins)
+string(REPLACE ";" " " mdl_emu "${CMAKE_CROSSCOMPILING_EMULATOR}")
+set(mdl_progs
+	"cube_tex|opengx/cube_tex/cube_tex.dol|31|20:2"
+	"fbo|opengx/fbo/fbo.dol|31|20:2"
+	"gl2gears|opengx/gl2gears/gl2gears.dol|31|20:2"
+	"3D_Light1|grrlib/3D_Light1/3D_Light1.dol|31|20:2"
+	"3D_sample3|grrlib/3D_sample3/3D_sample3.dol|31|20:2"
+	"240p_menu|240p/240pSuite-1.10b.dol|141|60:2"
+)
+foreach(e ${mdl_progs})
+	string(REPLACE "|" ";" e "${e}")
+	list(GET e 0 t)
+	list(GET e 1 dol)
+	list(GET e 2 nf)
+	list(GET e 3 fr)
+	if(EXISTS ${NGC_HB}/${dol})
+		set(out ${CMAKE_CURRENT_BINARY_DIR}/model_${t}.ngv)
+		add_test(NAME model_${t} COMMAND sh -c "$2 \"$1\" --gx-inline --rtc 0 --halt-on-invalid --frames $3 --gx-golden \"$4\" --gx-golden-frames $5 \"$6\" > /dev/null && $2 \"$7\" \"$4\"" sh
+			$<TARGET_FILE:nullGC_headless> "${mdl_emu}" ${nf} ${out} ${fr} ${NGC_HB}/${dol} $<TARGET_FILE:gx_model>)
+		set_tests_properties(model_${t} PROPERTIES LABELS "full;fpga" TIMEOUT 600
+			PASS_REGULAR_EXPRESSION "gx_model: .* : 0 mismatches" FAIL_REGULAR_EXPRESSION "gx_model: [^\n]* : [1-9][0-9]* mismatches")
+	endif()
+endforeach()
+
+#the golden unit test's vectors (tmem loads , ci / preloaded maps , blending , late z , copy feedback , ZDEAD ,
+#peek/poke , reset) through the model
+add_test(NAME model_unit COMMAND sh -c "NGC_GOLD_OUT=\"$3\" $2 \"$1\" gx_golden > /dev/null && $2 \"$4\" \"$3\"" sh
+	$<TARGET_FILE:ngc_unit> "${mdl_emu}" ${CMAKE_CURRENT_BINARY_DIR}/model_unit.ngv $<TARGET_FILE:gx_model>)
+set_tests_properties(model_unit PROPERTIES LABELS "unit;fpga" TIMEOUT 300
+	PASS_REGULAR_EXPRESSION "gx_model: .* : 0 mismatches" FAIL_REGULAR_EXPRESSION "gx_model: [^\n]* : [1-9][0-9]* mismatches")
+
+#differential fuzz of the texture unit , pe and copy unit vs the sw renderer (every format and mode , the parts the
+#homebrew vectors don't reach)
+add_test(NAME model_fuzz COMMAND ${CMAKE_CROSSCOMPILING_EMULATOR} $<TARGET_FILE:gx_model> --fuzz 400)
+set_tests_properties(model_fuzz PROPERTIES LABELS "unit;fpga" TIMEOUT 600 PASS_REGULAR_EXPRESSION "gx_model fuzz: .* : 0 failures")

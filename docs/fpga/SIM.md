@@ -1,0 +1,207 @@
+# Verilator bench (fpga/sim)
+
+The bench runs SystemVerilog of the tile engine under Verilator against the golden vectors
+([GOLDEN.md](GOLDEN.md)) and the C model ([MODEL.md](MODEL.md)). Its first DUT, `crl_tpe`, is the back end of
+the tile engine:
+
+- the command FIFO;
+- the tile buffer (colour and z, 1024 x 24 bits each) with its clear, fill and store;
+- the pixel engine: depth test, fog blend, blend / subtract / logic op, destination alpha, dither, format encode
+  and write mask.
+
+The bench proves the whole flow:
+
+- vectors in;
+- C model for the stages that have no RTL yet;
+- the DUT for the stages that have it;
+- the golden checks on what the DUT wrote.
+
+The flow works on every vector we record. Nothing here has been synthesized or run on a board.
+
+## 1. Building and running
+
+The bench is built only when CMake finds Verilator (`find_package(verilator)`; tested with 5.014 at
+`/usr/local/bin/verilator`) and only in host builds (not cross builds). Without Verilator, configure prints
+`fpga/sim : verilator not found , the bench is not built` and nothing else changes.
+
+    cmake -S . -B build -DNGC_WERROR=ON && cmake --build build -j8 --target crl_sim
+    build/fpga/sim/crl_sim file.ngv [-q] [-v]      # golden vectors through the model + DUT
+    build/fpga/sim/crl_sim --fuzz n [--seed n]     # random ops through the DUT vs the model's PE
+    ctest --test-dir build -L sim
+
+Make vectors as in GOLDEN.md 1 (`nullGC_headless --gx-inline --gx-golden out.ngv --gx-golden-frames 20:2 ...`).
+
+The verilated C++ and Verilator's runtime are compiled with `-w`, because their warnings are not ours to fix. The
+bench's own files keep `-Wall` and `-Werror`. `sim_lint` runs `verilator --lint-only -Wall` on the RTL. Like
+polly2-rtl's flags, it turns off only UNUSEDSIGNAL and UNUSEDPARAM, because BP words carry bits the DUT doesn't
+use.
+
+ctests (Verilator found only):
+
+| Test | Labels | What it runs |
+|---|---|---|
+| `sim_lint` | unit;fpga;sim | Verilator lint of `rtl/`, which fails on any warning |
+| `sim_fuzz` | unit;fpga;sim | `crl_sim --fuzz 3000`: random tiles, states and ops against the model's PE; 0 failures required |
+| `sim_unit` | unit;fpga;sim | the `gx_golden` unit vectors (tests/gx_golden_test.cpp) through model + DUT |
+| `sim_cube_tex`, `sim_fbo`, `sim_3D_Light1`, `sim_240p_menu` | full;fpga;sim | records 2 frames of the program, then `crl_sim`; 0 mismatches required |
+
+CI: no job was added. The existing jobs don't install Verilator, so they skip the bench. A job could be added later
+as follows, on ubuntu-24.04:
+
+1. `apt install verilator` (5.020 there; only 5.014 has been tested).
+2. Configure with `-DNGC_WERROR=ON`.
+3. Build `crl_sim ngc_unit nullGC_headless`.
+4. Run `ctest -L sim`; the program tests need the homebrew bins submodule.
+
+That costs about one more gcc build. It has not been tried on GitHub, so it isn't in `ci.yml`.
+
+## 2. How the bench splits the work
+
+    golden file -> C model (fpga/model): commands, tile sequencer, ISP, TSP/TEV, texture unit, copies, aperture
+                       |  hooks (m->hk): every tile buffer access, in model order
+                       v
+                   crl_sim: ops -> Verilator DUT crl_tpe (FIFO, tile buffer, PE) -> store -> the model's tile buffer
+                       |
+                       v
+                   golden checks (tiles after each segment, copies, peeks, final tiles), on what the DUT stored
+
+The C model has four hooks (`mdl_hooks` in `fpga/model/mdl.h`, `m->hk`, zero when unused, which is how `gx_model`
+runs). Each one is called at a point where the model touches its tile buffer:
+
+| Hook | Where | The bench sends |
+|---|---|---|
+| `tile_begin` | `run_segment`, after the tile is loaded or synthesised | BEGIN. A plane with a whole-tile pending clear (COMMANDS.md 9.2) is cleared by the DUT; otherwise FILL ops carry the words |
+| `isp_z` | `mdl_isp_prim`, every covered pixel of an ISPZ prim | ZISP: the DUT does the ISP's depth test and update itself |
+| `pe_px` | `mdl_tsp_span`, every pixel that survived the alpha test | the PE group (raw BP words) and WMASK when the prim's state changed, then PX: TEV colour, z, fog factor, PEZ |
+| `tile_end` | `run_segment`, before the store | END. The DUT's 2048 words and dirty bits are compared with the model's, then **replace** them |
+
+The model computes its own tile buffer as before. At `tile_end` the bench compares it with the DUT's tile (this
+shows where a difference started), then overwrites it with the DUT's tile and dirty bits. From then on, every
+store, copy, peek and golden check uses the DUT's bits. So the golden checks test the DUT end to end, and the
+model-vs-DUT compare narrows a failure down to a tile.
+
+The model replays the order in which it touches the tile buffer, so the DUT sees the same interleaving of ISP depth
+writes and PE pixels as the model:
+
+- batch spans shade after later prims' ISP tests;
+- late-z prims shade before the late-z drain lets the ISP move on.
+
+Within a quad, the model runs the depth tests of all 4 pixels before their colour writes. The DUT handles one
+pixel at a time. The pixels of a quad are different words, so the result is the same.
+
+What stays in C for now: the fog factor (`gx_fog_factor`, which the TSP computes; the DUT does only the blend with
+the fog colour), the alpha test, the tile sequencer's store decision and ZDEAD, the copy unit, and the aperture.
+
+## 3. The DUT (rtl/)
+
+| File | Module | What |
+|---|---|---|
+| `crl_fifo.sv` | `crl_fifo` | show-ahead FIFO, 16 x 96 bits (MLAB) |
+| `crl_pe.sv` | `crl_pe` | the PE colour path for one pixel, combinational (`mdl_pe_px` of the model) |
+| `crl_tpe.sv` | `crl_tpe` | top: FIFO, the op decoder, PE state registers, tile buffer RAMs, stage B, clear and store sequencers |
+
+Interface: `cmd_v`, `cmd_rdy` and `cmd[95:0]`; the store port `st_v`, `st_last` and `st_d[31:0]`; `busy`. An op is a
+96-bit word with its opcode in bits 92-95:
+
+| Op | Code | Payload |
+|---|---|---|
+| NOP | 0 | |
+| BEGIN | 1 | cval [23:0], zval [47:24], cclr [48], zclr [49]: the dirty bits are cleared; each plane with its bit set is filled with its value (1024 clocks) |
+| FILL | 2 | idx [9:0], wc [10], wz [11], colour [35:12], z [59:36] |
+| BP | 3 | a raw BP word [31:0] (address << 24 \| value). The DUT keeps 0x40 ZMODE, 0x41 BLEND, 0x42 CONST_ALPHA, 0x43 PE_CTRL and 0xF2 FOG_COLOR and ignores the rest of the PE group (COMMANDS.md 5.5) |
+| WMASK | 4 | the state header's WMASK [23:0] |
+| ZISP | 5 | idx [9:0], z [33:10], func [36:34], update [37], z16 [38] |
+| PX | 6 | idx [9:0], rgba [41:10] (r in the low byte), z [65:42], fog factor [74:66] (0..256, 0 when fog is off), pez [75] |
+| END | 7 | the store: 1024 colour words, then 1024 z words, then a status word with `st_last` set (bit 0 colour written, bit 1 z written) |
+
+idx is `y * 32 + x` in the tile; the dither position is `idx[0]` and `idx[5]`, because tiles start on even pixels.
+
+Pipeline: the FIFO pops one op a clock while the sequencer is idle.
+
+- FILL, ZISP and PX read both RAMs at idx as they pop (registered read, simple dual-port: one read port and one
+  write port per RAM, the shape of polly2-rtl's `p2_tbuf`). They compute in stage B in the next clock and write at
+  its end.
+- A read in the same clock as stage B's write to the same word takes the written value: a registered forward, the
+  idea of polly2-rtl's "P10 forward" in `p2_pp_blend`. Back-to-back ops on one word never stall.
+- BP and WMASK change the state registers as they pop, so the op before them in stage B still uses the old state.
+- BEGIN with a clear and END run sequencers (1024 and 2049 clocks), and the FIFO does not pop meanwhile.
+
+The PE in stage B is all combinational (decode, two 8 x 9 multipliers per channel, saturate, dither, encode). Its
+timing has not been checked. A 100 MHz core will need to split it, probably after the decode and after the
+multipliers. That would need a second forwarding stage.
+
+Not in the DUT: the dirty bits only report what was written, and END always streams the whole tile. The real
+store skips unwritten planes, and ZDEAD tiles (the model makes that decision). The store port has no back-pressure.
+An SDRAM controller in front of it would need one.
+
+### What was reused from polly2-rtl
+
+polly2-rtl (the owner's MIT code; clone at refs/polly2-rtl, r8/develop) targets the PowerVR2 and its blend
+semantics differ, so no RTL was copied. The DUT reuses three of its patterns:
+
+- the tile buffer RAM shape (`rtl/v1/tbuf/p2_tbuf.sv`): registered read, one read port and one write port;
+- the same-word forward of `rtl/v1/tsp/p2_pp_blend.sv`;
+- its Verilator flags: `-Wno-UNUSEDSIGNAL -Wno-UNUSEDPARAM --x-assign fast --x-initial fast`.
+
+## 4. Results
+
+gcc build, `-DNGC_WERROR=ON`, Verilator 5.014 (the clang and i686 builds give the same results). Vectors are 2 frames each (GOLDEN.md 6), with default model
+parameters.
+
+| Vectors | Tiles | PX ops | ZISP ops | FILL ops | Plane clears | DUT clocks | Clocks per tile | Golden checks | Mismatches |
+|---|---|---|---|---|---|---|---|---|---|
+| unit (gx_golden) | 448 | 329,329 | 261,350 | 148,480 | 606 | 1,968,942 | 4,395 | 1,450 | 0 (2 tiles in the INEXACT segment, reported) |
+| cube_tex | 600 | 689,980 | 151,160 | 614,400 | 0 | 2,687,394 | 4,479 | 942 | 0 |
+| fbo | 1,800 | 2,091,530 | 0 | 1,843,200 | 0 | 7,629,555 | 4,239 | 2,146 | 0 |
+| 3D_Light1 | 175 | 151,051 | 196,644 | 89,088 | 176 | 886,016 | 5,063 | 1,117 | 0 |
+| 240p menu | 400 | 312,320 | 0 | 409,600 | 140 | 1,686,098 | 4,215 | 1,062 | 0 |
+| fuzz, 3000 rounds | 3000 | | | | | 11,442,791 | | | 0 failures |
+
+In every program, the DUT's tile equals the model's on every tile.
+
+Clocks per tile come from the bench, not the hardware. A FILL-loaded tile takes 1024 clocks (one colour + z word
+a clock) and the store 2049. Pixels flow at one a clock. So about 3,000 of the 4,200-5,000 clocks per tile are
+tile traffic over a 48-bit bus. Over the real 16-bit SDRAM that traffic is 8 KB a tile each way, which matches
+MODEL.md's finding that EFB tile traffic, not the pixel path, sets the frame time.
+
+The ctests take 12.5 s (`ctest -L sim -j4`), most of it recording the vectors. Verilator itself is fast: fbo's 7.6 M DUT clocks
+take 1.27 s with the model, against 0.36 s for `gx_model` alone, so about 8 M DUT clocks a second.
+
+### The bench catches planted bugs
+
+Each bug below was planted in the RTL, then crl_sim was rebuilt and run (`--fuzz 500` plus the five vector files):
+
+| Bug planted | Fuzz failures | Vectors |
+|---|---|---|
+| no colour forward | 155 / 500 | 0 (the programs never send two ops on one word back to back) |
+| no z forward | 22 | 0 |
+| blend rounding 127, not 128 | 81 | unit: 233 mismatches |
+| dither matrix entry | 241 | 0 (no dithered program) |
+| ZISP without the z16 mask | 477 | 0 |
+| PE z compare without the z16 mask | 98 | 0 |
+| clear value off by one bit | 117 | unit 241, 3D_Light1 120, 240p 46 |
+| clear stops one word short | 205 | unit 329, 3D_Light1 156 |
+| write mask ignored | 487 | 0 |
+| destination alpha bit 7 | 182 | 0 |
+| logic op 6 (xor) as or | 27 | 0 |
+| fog weight 255 - f | 479 | cube_tex 267, fbo 1414, 3D_Light1 70, 240p 74 (unit 0) |
+| colour dirty bit only when WMASK is not 0 | 5 | 0 |
+| late z ignored in the PE (`zp = 1`) | 487 | unit 24 (the PEZ prim behind part of a band); the programs 0, since their late-z pixels all pass |
+
+The vectors alone miss most PE features. Homebrew uses few of them (MODEL.md 3). The fuzz is what covers them,
+against the model's `mdl_pe_px`, which the model's own fuzz checks against `sw_pe.cpp`. When a golden check
+fails, the model-vs-DUT compare shows which tile went wrong (for example "clear value": 241 mismatches, 142 of
+them DUT tiles).
+
+A first try at the dst-alpha bug flipped bit 0 and was not caught. Bit 0 is dropped by every EFB
+format (RGBA6 keeps bits 7-2), so that "bug" does not change any output.
+
+## 5. Next steps for the bench
+
+- Add a VCD/FST trace option (`verilate(... TRACE)`, off by default).
+- Add RTL for the next stages: the ISP, which would take the ZISP traffic and the coverage from the model, and
+  the tile sequencer, which would take FILL, BEGIN and END and talk to an SDRAM model with real timing. Each one
+  replaces one more hook.
+- Feed ring commands (COMMANDS.md 4) to a command processor in RTL. The golden CMD records are already the ring's
+  words.
+- Pipeline the PE for timing, and add back-pressure on the store port.

@@ -8,6 +8,9 @@
 #include "sw_int.h"
 #include "gc/gx/gx_cp.h"
 #include "gc/gc_context.h"
+#include "gc/gc_config.h"
+#include "sw_trace.h"
+#include "sw_gold.h"
 
 u32* sw_efb;
 tex_ctx* sw_tex;
@@ -24,7 +27,13 @@ static bool sw_init()
 		return false;
 	sw_tex = tex_create();
 	sw_tev = tev_create();
-	return sw_tex && sw_tev;
+	if (!sw_tex || !sw_tev)
+		return false;
+	if (gc_cfg.gx_trace)
+		sw_trc_open(gc_cfg.gx_trace, gc_cfg.gx_trace_skip, gc_cfg.gx_trace_count);
+	if (gc_cfg.gx_golden)
+		sw_gold_open(gc_cfg.gx_golden, gc_cfg.gx_golden_skip, gc_cfg.gx_golden_count);
+	return true;
 }
 
 static void sw_reset()
@@ -32,10 +41,15 @@ static void sw_reset()
 	memset(sw_efb, 0, SW_EFB_WORDS * 4);
 	tex_reset();
 	sw_seq_ok = false;
+	sw_trc_reset();
+	if (sw_gold)
+		sw_gold_reset();
 }
 
 static void sw_term()
 {
+	sw_trc_close();
+	sw_gold_close();
 	if (sw_tev)
 		tev_destroy(sw_tev);
 	if (sw_tex)
@@ -63,11 +77,19 @@ static void sw_state(const gx_snap* st)
 static void sw_draw(const gx_snap* st, const gx_tri* t, u32 n)
 {
 	sw_state(st);
+	if (sw_trc)
+		sw_trc_draw(st, n);
+	if (sw_gold)
+		sw_gold_draw(st, t, n);
 	sw_raster(t, n);
 }
 
 static void sw_op(const gx_snap* st, u32 reg)
 {
+	if (sw_trc || reg == BP_COPY)
+		sw_trc_op(st, reg);
+	if (sw_gold)
+		sw_gold_op(st, reg, false);
 	switch (reg)
 	{
 	case BP_COPY:
@@ -83,10 +105,16 @@ static void sw_op(const gx_snap* st, u32 reg)
 		tex_invalidate(st);
 		break;
 	}
+	if (sw_gold)
+		sw_gold_op(st, reg, true);
 }
 
 static void sw_sync()
 {
+	if (sw_trc)
+		sw_trc_sync();
+	if (sw_gold)
+		sw_gold_sync();
 }
 
 static u32 sw_peek(u32 x, u32 y, bool z)
@@ -95,13 +123,24 @@ static u32 sw_peek(u32 x, u32 y, bool z)
 		return 0;
 	u32 i = y * SW_EFB_W + x;
 	if (z)
+	{
+		if (sw_trc)
+			sw_trc_efb(x, y, true, false, SW_EFB_Z[i]);
+		if (sw_gold)
+			sw_gold_efb(x, y, true, false, SW_EFB_Z[i], SW_EFB_Z[i]);
 		return SW_EFB_Z[i];
+	}
 	u8 c[4];
 	sw_efb_dec(sw_fmt(&gx_bp), sw_efb[i], c);
 	u32 ar = gc_ctx()->pe.cfg[4] & 3;
 	u32 a = ar == 0 ? 0 : ar == 1 ? 255
 	                              : c[3];
-	return a << 24 | (u32)c[0] << 16 | (u32)c[1] << 8 | c[2];
+	u32 v = a << 24 | (u32)c[0] << 16 | (u32)c[1] << 8 | c[2];
+	if (sw_trc)
+		sw_trc_efb(x, y, false, false, v);
+	if (sw_gold)
+		sw_gold_efb(x, y, false, false, sw_efb[i], v);
+	return v;
 }
 
 static void sw_poke(u32 x, u32 y, bool z, u32 v)
@@ -109,13 +148,20 @@ static void sw_poke(u32 x, u32 y, bool z, u32 v)
 	if (x >= SW_EFB_W || y >= SW_EFB_H)
 		return;
 	u32 i = y * SW_EFB_W + x;
+	if (sw_trc)
+		sw_trc_efb(x, y, z, true, v);
 	if (z)
 	{
+		if (sw_gold)
+			sw_gold_efb(x, y, true, true, v & 0xFFFFFF, v);
 		SW_EFB_Z[i] = v & 0xFFFFFF;
 		return;
 	}
 	u8 c[4] = { (u8)(v >> 16), (u8)(v >> 8), (u8)v, (u8)(v >> 24) };
-	sw_efb[i] = sw_efb_enc(sw_fmt(&gx_bp), c);
+	u32 e = sw_efb_enc(sw_fmt(&gx_bp), c);
+	if (sw_gold)
+		sw_gold_efb(x, y, false, true, e, v);
+	sw_efb[i] = e;
 }
 
 gx_backend gx_be_sw = {

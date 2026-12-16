@@ -1,0 +1,1030 @@
+# clipper-rtl-lite: ARM <-> FPGA command spec (v0.1)
+
+This is the interface between the ARM side of nullGC on MiSTer (the second Cortex-A9: GX FIFO, CP, vertex
+loading, XF, setup and binning) and the FPGA GX renderer, clipper-rtl-lite (raster, texturing, TEV, PE, EFB
+copies). It is written so that the C model (`fpga/model/`), the golden-vector dumper and the RTL can be built
+from it alone. Where it says "exactly as `foo()`", the nullGC function is the reference and the output must
+be bit-identical to it.
+
+Status: draft for the MVP. Nothing here has run on hardware. Numbers marked [D] are derived here, [U] are
+unverified, [M] are to be measured (see BOARD.md section 8).
+
+Contents
+
+1. Model and terms
+2. Register map (lightweight bridge)
+3. Memory: address spaces, memory map, guest RAM byte order
+4. The command ring and its commands
+5. Segments: tile table, tile lists, primitive records, state records
+6. Inside a segment: ISP, batches, spans, TSP, PE (flush rules)
+7. Barriers and ordering, command by command
+8. Feedback loops: how each one is handled
+9. EFB tiles, lazy clears, load skip and store elision
+10. Texture fetch: sources, cache, queue, invalidation
+11. Completion, interrupts, peek/poke, reset, errors
+12. What the ARM does for each backend call
+13. Bit-exact reference table
+14. What came from polly2-rtl and what changed
+15. Open questions and uncertain points
+
+---------------------------------------------------------------------------------------------------------------
+
+## 1. Model and terms
+
+The reference renderer (`src/gc/gx/sw/`) draws each primitive in submission order, pixel by pixel: early z,
+TEV (with texture sampling), alpha test, late z, fog, blend, write. The FPGA must give the same EFB and the
+same guest RAM bytes, but it works on 32x32 tiles and reorders work between tiles. Per pixel the order of
+primitives is kept, which is why the result is the same (the sw renderer bins the same way: `sw_raster.cpp`).
+
+Terms used below:
+
+- **EFB**: 640x528 pixels, one 24-bit colour word and one 24-bit z word per pixel (`sw/sw.h`). Tiles are 32x32,
+  20 across and 17 down (340 tiles, `GX_TILES`). The bottom tile row has 16 valid rows (y 512-527).
+- **Prim**: one triangle after setup (`gx_prim`, `setup/setup.h`). Lines and points arrive as triangles.
+- **Segment**: all primitives between two global barriers. The ARM bins a segment's prims into per-tile lists.
+  The FPGA runs one segment tile by tile: load tile, run its list, store tile. A segment is the unit of work
+  the ARM submits with one SEGMENT command.
+- **Barrier**: a command that needs all earlier drawing finished on some or all tiles: EFB copy, conflicting
+  TMEM load, fence (draw done / token), peek/poke. Section 7 lists them.
+- **ISP**: the coverage and depth unit. It owns the tile's z buffer, except during "late z" (section 6.4).
+- **TSP**: the shading unit: attribute evaluation, texture fetch, TEV, alpha test.
+- **PE**: pixel engine: late z, fog, blend/logic, destination alpha, dither, format encode, write masks.
+- **Batch**: a run of consecutive prims in one tile's list that only overwrite colour. The ISP resolves which
+  prim is visible at each pixel for the whole batch before anything is shaded, so only visible pixels are
+  shaded and textured (hidden surface removal without sorting). Any prim that is not batchable closes the
+  batch (section 6.3).
+- **Span**: the ISP -> TSP work item: one prim, one quad row (2 pixel rows) of a tile, a 64-bit pixel mask.
+- **phys**: an HPS physical byte address, as the ARM and the f2sdram ports both see it.
+
+All words in memory are 32-bit little-endian (ARM native) unless the text says "guest order". Reserved bits
+are written as 0 by the ARM and ignored by the FPGA. Sizes in "units" are 32-byte units.
+
+---------------------------------------------------------------------------------------------------------------
+
+## 2. Register map (lightweight bridge)
+
+The register block sits on the lightweight HPS-to-FPGA bridge (0xFF200000 + core offset; polly2 used offset 0,
+BOARD.md section 3). The core offset under the MiSTer framework is [U]. All registers are 32 bits; the ARM uses
+32-bit accesses only.
+
+| Offset | Name | Access | Meaning |
+|---|---|---|---|
+| 0x000 | ID | RO | 0x4E475831 ("NGX1") |
+| 0x004 | VERSION | RO | spec version, major << 16 \| minor; this document is 0x00000001 |
+| 0x008 | CTRL | RW | bit 0 RUN (fetch commands); bit 1 SOFT_RESET (self-clearing, aborts everything, see 11.4); bit 2 GUEST_FWD (guest RAM stored forward, see 3.3); bit 3 TEXINV_STRICT (see 7.5, informational for the ARM, the FPGA ignores it); bit 4 IRQ_EN; bits 8-9 GUEST_PORT (0 f2sdram, 1 ACP through the FPGA-to-HPS bridge, see 10.1) |
+| 0x00C | STATUS | RO | bit 0 BUSY (a command is executing); bit 1 IDLE (RING_RPTR == RING_WPTR, nothing executing, all writes acknowledged); bit 2 ERROR (halted); bits 8-15 error code (11.5) |
+| 0x010 | RING_BASE | RW | phys, 4 KB aligned; write only while RUN = 0 |
+| 0x014 | RING_SIZE | RW | bytes, power of 2, 4 KB to 16 MB |
+| 0x018 | RING_WPTR | RW | byte offset of the end of the last command written by the ARM (the doorbell); multiple of 4 |
+| 0x01C | RING_RPTR | RO | byte offset of the next command the FPGA will read; the ARM may reuse ring space up to it |
+| 0x020 | FENCE_DONE | RO | value of the last retired FENCE |
+| 0x024 | FENCE_ADDR | RW | phys, 4-byte aligned; 0 = no memory write-back of fences |
+| 0x028 | IRQ_STATUS | RW1C | bit 0 FENCE (a FENCE with IRQ set retired); bit 1 ERROR |
+| 0x02C | IRQ_MASK | RW | same bits; 1 = enabled |
+| 0x030 | GUEST_TOP | RW | phys of the first byte above guest RAM when GUEST_FWD = 0; guest RAM base when GUEST_FWD = 1 (section 3.3); 4 KB aligned |
+| 0x034 | GUEST_SIZE | RW | guest RAM bytes (RAM_SIZE, 24 MB for the GameCube) |
+| 0x038 | TMEM_BASE | RW | the TMEM image (1 MB): bit 0 selects the space (0 DDR3 phys, 1 SDRAM), bits 20-31 the 1 MB aligned base |
+| 0x03C | EFB_BASE | RW | SDRAM byte address of the EFB tiles, 4 MB aligned (default 0) |
+| 0x040 | ERR_INFO | RO | ring offset of the command that faulted |
+| 0x044 | ERR_DATA | RO | error detail (the offending word or address) |
+| 0x050 | APER_ADDR | RW | EFB aperture address: x bits 0-9, y bits 10-19, bit 20 Z, bit 31 AUTOINC (x + 1 after each APER_DATA access) |
+| 0x054 | APER_DATA | RW | EFB aperture data (11.3) |
+| 0x07C | PERF_CTRL | WO | writing 0x0BAD0000 clears all PERF counters |
+| 0x080-0x0FC | PERF[0..31] | RO | counters, also cleared by SOFT_RESET |
+
+PERF counters (all 32-bit, wrap): 0 core clocks while BUSY; 1 segments; 2 tiles run; 3 prim references read;
+4 prims with no covered pixel in the tile; 5 batches; 6 ordered prims; 7 spans; 8 quads shaded; 9 pixels
+written; 10 ISP stall clocks (TSP queue full); 11 TSP stall clocks (texture); 12 PE stall clocks; 13 late-z
+drains (6.4); 14 texture requests; 15 texture line misses; 16 texture lines prefetched; 17 SDRAM bytes read /
+64; 18 SDRAM bytes written / 64; 19 DDR3 bytes read / 64; 20 DDR3 bytes written / 64; 21 tile colour loads
+skipped (clear); 22 tile z loads skipped; 23 tile colour stores; 24 tile z stores; 25 z stores elided (9.4);
+26 copies; 27 TMEM loads; 28-31 reserved.
+
+---------------------------------------------------------------------------------------------------------------
+
+## 3. Memory
+
+### 3.1 Address spaces
+
+The FPGA sees three spaces:
+
+| Space | Where | What lives there | Port |
+|---|---|---|---|
+| DDR3 | HPS DDR3, phys addresses | command ring, arenas (prims, states, tile lists), fence word, guest RAM, TMEM image (default) | f2sdram `ram1` (64-bit) [BOARD.md 6.2]; guest RAM optionally through ACP (10.1) |
+| SDRAM | the 32 MB SDRAM module, byte addresses 0 to 0x1FFFFFF | EFB colour and z tiles; free space for the "texture data in SDRAM" variants | the core's own SDRAM controller (16-bit) |
+| BRAM | on chip | tile buffers, setup store, state store, texture cache, palette RAM, queues | - |
+
+The FPGA never computes a DDR3 address except from a pointer the ARM gave it (command payloads, registers)
+plus an offset, and from guest physical addresses through the guest translation (3.3).
+
+### 3.2 Memory map (default; all bases are programmable)
+
+DDR3: the MiSTer wiki recommends 0x30000000-0x3FFFFFFF for core use (BOARD.md 6.4). That 256 MB range and
+the kernel reserving it are [U]. Default layout inside it [D]:
+
+| Offset from 0x30000000 | Size | Use | Written by |
+|---|---|---|---|
+| 0x0000000 | 256 KB | command ring | ARM |
+| 0x0040000 | 4 KB | fence word (FENCE_ADDR) and spare status words | FPGA |
+| 0x0100000 | 1 MB | TMEM image (when TMEM_BASE selects DDR3) | FPGA (TMEM loads) |
+| 0x0200000 | 2 x 1 MB | state arenas (double-buffered per segment) | ARM |
+| 0x0400000 | 2 x 4 MB | tile tables + tile-list chunk pools (table at +0, chunks from +8 KB) | ARM |
+| 0x0C00000 | 2 x 16 MB | prim arenas | ARM |
+| 0x2C00000 | 20 MB | free | - |
+| 0x4000000 | 32 MB + 32 KB | gmem allocation: guest RAM (24 MB) and the emulator context above it (`gc/mem/gmem.h`) | ARM (CPU emulation), FPGA (EFB copies) |
+
+With this layout GUEST_TOP = 0x35800000 (guest RAM occupies 0x34000000-0x357FFFFF, reversed, see 3.3) and
+the context starts at GUEST_TOP.
+
+Arena double-buffering: the ARM fills arena set A for segment N while the FPGA runs segment N-1 from set B.
+The ARM may reuse set B once FENCE_DONE (or RING_RPTR, see 11.1) shows segment N-1 retired. 16 MB of prims
+holds about 98,000 prims of 168 bytes (one colour, one texture coordinate) [D].
+
+SDRAM (32 MB):
+
+| Address | Size | Use |
+|---|---|---|
+| EFB_BASE + 0x000000 | 340 x 4 KB = 0x154000 | EFB colour tiles |
+| EFB_BASE + 0x200000 | 340 x 4 KB | EFB z tiles |
+| EFB_BASE + 0x400000 .. 0x1FFFFFF | 28 MB | free (TMEM image or texture copies in the SDRAM variants) |
+
+Tile t = ty * 20 + tx holds pixels x = 32 tx .. 32 tx + 31, y = 32 ty .. 32 ty + 31. The word of pixel
+(x, y) is at tile base + t * 4096 + (y & 31) * 128 + (x & 31) * 4, bits 0-23 the EFB word (sw/sw.h encoding),
+bits 24-31 written as 0 and ignored on read. Rows y >= 528 of the bottom tiles are never read or written.
+Whether the controller maps SDRAM banks so that a 4 KB tile spans all four banks is [M]; the tile layout
+does not depend on it.
+
+### 3.3 Guest RAM byte order (important)
+
+On a little-endian host nullGC stores guest RAM byte-reversed below `mem_base` (`gc/mem/gmem.h`): guest byte
+pa is at host address mem_base + 3 - pa, and mem_base = ram_top - 4. So with GUEST_FWD = 0:
+
+    phys(pa) = GUEST_TOP - 1 - pa,   0 <= pa < GUEST_SIZE
+
+A 32-byte aligned guest line L = pa & ~31 occupies phys [GUEST_TOP - 32 - L, GUEST_TOP - 1 - L], and guest
+byte L + k is at offset 31 - k inside it. On the 64-bit f2sdram port (byte lane i = phys address 8n + i) the
+FPGA reads the four beats and reverses all 32 bytes to get the line in guest order; writes do the reverse.
+Every guest RAM access by the FPGA is a whole aligned 32-byte line, or a byte-masked part of one (copies).
+
+With GUEST_FWD = 1 (big-endian hosts, simulation): phys(pa) = GUEST_TOP + pa, no reversal. The C model and
+the golden vectors may use either; the RTL must support GUEST_FWD = 0.
+
+Guest physical addresses are first masked with GX_PA_MASK (0x03FFFFFF, `gx_cp.h`). A range [pa, pa + n) is
+"in RAM" when pa <= GUEST_SIZE and n <= GUEST_SIZE - pa (`gx_ram_ok`). What happens to out-of-RAM ranges is
+defined per user (TMEM loads 7.4, textures 10.2, copies 7.3) and must match the sw renderer.
+
+"Guest order" means the order of bytes in guest memory (big-endian values). The TMEM image is stored in guest
+order (byte i of TMEM at TMEM image offset i), the same as the webgpu backend's tc buffer.
+
+---------------------------------------------------------------------------------------------------------------
+
+## 4. The command ring
+
+### 4.1 Ring protocol
+
+- The ring is RING_SIZE bytes at RING_BASE in DDR3. The ARM writes commands at RING_WPTR, then a DSB, then
+  writes the new RING_WPTR register (doorbell). The FPGA reads commands from RING_RPTR up to RING_WPTR.
+- A command never wraps: if it does not fit before the end of the ring, the ARM writes a JUMP to offset 0 (or
+  NOPs to the end) and puts the command at offset 0.
+- RING_RPTR advances past a command when the FPGA has read the command (its words, not the memory it points
+  to). Ring space before RING_RPTR may be reused. Arena memory may only be reused after the command that uses
+  it has retired (FENCE_DONE).
+- Commands execute strictly in ring order, and in the MVP each command starts only after the previous one has
+  retired. "Retired" means every effect is visible in its memory: tiles written to SDRAM, guest RAM writes
+  acknowledged by the port, TMEM image written. Overlap of consecutive commands is a later optimisation and
+  must not be visible (it may only be done where this spec says the result cannot change).
+- The ring, arenas and fence word should be mapped non-cacheable (bufferable) on the ARM; if they are mapped
+  cacheable the ARM must clean them to DDR3 before the doorbell. [M: cost, BOARD.md 8.3]
+
+### 4.2 Command header
+
+Every command is a header word followed by NW payload words:
+
+| Bits | Field |
+|---|---|
+| 31-24 | OP |
+| 23-16 | FLAGS (per command) |
+| 15-0 | NW, payload words that follow |
+
+The FPGA checks NW against the command's fixed size where it has one; a mismatch is error 0x02.
+
+### 4.3 Commands
+
+| OP | Name | NW | Payload | Section |
+|---|---|---|---|---|
+| 0x00 | NOP | any | ignored | - |
+| 0x01 | JUMP | 1 | w0: new ring byte offset (multiple of 4, < RING_SIZE) | 4.1 |
+| 0x02 | FENCE | 1 | w0: value. FLAGS bit 0: raise IRQ | 7.6, 11.1 |
+| 0x03 | MARK | 1 | w0: any value. No effect; counted, and recorded by the C model / sim traces (frame boundaries, golden vector anchors). FLAGS bit 0: end of frame (statistics only; the golden vectors put one after each XFB copy, w0 = the XFB copy number) | - |
+| 0x10 | SEGMENT | 8 | section 5.1 | 5, 6 |
+| 0x20 | PRELOAD | 4 | raw BP words, in this order: BP_PRELOAD_ADDR (0x60), BP_PRELOAD_EVEN (0x61), BP_PRELOAD_ODD (0x62), BP_PRELOAD (0x63) | 7.4 |
+| 0x21 | TLUT_LOAD | 2 | raw BP words: BP_TLUT_ADDR (0x64), BP_TLUT_LOAD (0x65) | 7.4 |
+| 0x22 | TEX_INVAL | 1 | raw BP word BP_TEX_INVAL (0x66) (value unused) | 7.5 |
+| 0x30 | COPY | 14 | raw BP words, section 7.3 | 7.3 |
+| 0x40 | EFB_RESET | 0 | every tile becomes pending-clear with colour 0, z 0 (full masks); TMEM image zeroed; texture cache and palette RAM invalidated. Used by the backend's reset(). | 11.4 |
+
+"Raw BP word" means (BP address << 24) | 24-bit value, exactly a GX LOAD_BP word after the CP applied BP_MASK
+(the value is `gx_snap.bp[addr]` when the op was issued). The FPGA checks every address byte and stops with
+error 0x03 on a mismatch. The value is used as the sw renderer uses that register.
+
+Unknown OP: error 0x01.
+
+---------------------------------------------------------------------------------------------------------------
+
+## 5. Segments
+
+### 5.1 SEGMENT payload
+
+| Word | Field |
+|---|---|
+| w0 | PRIM_BASE: phys of the prim arena used by this segment, 32-byte aligned |
+| w1 | PRIM_SIZE: bytes of the arena in use (bounds check) |
+| w2 | STATE_BASE: phys of the state arena, 32-byte aligned |
+| w3 | STATE_SIZE: bytes in use (bounds check) |
+| w4 | TILE_TAB: phys of the tile table, 32-byte aligned |
+| w5 | bits 0-8 NTILES (1-340); bits 16-31 segment id (debug, echoed in traces) |
+| w6 | ZDEAD rect top-left: x bits 0-9, y bits 10-19; bit 31 ZDEAD_VALID |
+| w7 | ZDEAD rect bottom-right (inclusive): x bits 0-9, y bits 10-19 |
+
+ZDEAD: see 9.4. When ZDEAD_VALID is 0, w6/w7 are ignored.
+
+A SEGMENT runs the tiles of the table in table order. For each tile: load it (or synthesise it from a pending
+clear, 9.2), run its list (section 6), store what changed (9.3). The SEGMENT retires when the last tile has
+been stored.
+
+### 5.2 Tile table
+
+NTILES entries of 16 bytes:
+
+| Word | Field |
+|---|---|
+| w0 | bits 0-8: tile index t (0-339); bits 9-31 reserved |
+| w1 | phys of the tile's first list chunk, 64-byte aligned |
+| w2 | number of prim references in the tile's list (>= 1) |
+| w3 | reserved |
+
+The table may be anywhere in DDR3 (32-byte aligned); with the default layout it is at the start of the
+segment's tile-list pool and the chunks follow from +8 KB (340 x 16 bytes fit in 8 KB).
+
+Only tiles with at least one prim reference are listed, each at most once per segment. The order is the ARM's
+choice; the default is increasing t (row-major, what `sw_raster.cpp` does). The order does not change the
+result.
+
+### 5.3 Tile list chunks
+
+A tile list is a chain of 64-byte chunks (one 8-beat burst on the 64-bit port):
+
+| Word | Field |
+|---|---|
+| w0-w14 | prim references, in prim order |
+| w15 | phys of the next chunk (64-byte aligned), 0 = none |
+
+The count in the tile table says how many references are valid; the last chunk may be partly filled. A prim
+reference is: bits 0-27 the prim record's word offset from PRIM_BASE; bits 28-31 reserved (0).
+
+The ARM appends to chunk chains while it bins (incrementally, per draw), so the lists are ready when the
+segment closes. A prim is referenced by every tile its scissored bounding box touches
+(`gx_bin` rule: tiles x0/32 .. x1/32 by y0/32 .. y1/32). The order of references within a tile is prim order.
+
+### 5.4 Primitive record
+
+A packed `gx_prim` (setup/setup.h): only the colours and texture coordinates the prim has are stored. Word
+offsets are from the record start; the record starts on a word boundary.
+
+| Word | Field (gx_prim name) |
+|---|---|
+| 0 | bits 0-15 x0, bits 16-31 y0 (bbox, efb pixels, scissored, inclusive; reference pixel) |
+| 1 | bits 0-15 x1, bits 16-31 y1 |
+| 2-4 | e[0], e[1], e[2] (s32, edge values at the reference pixel centre) |
+| 5-7 | dx[0..2] (s32, edge step per pixel in x) |
+| 8-10 | dy[0..2] (s32) |
+| 11 | bits 0-15 flags (GX_PF_NTEX bits 0-3, ncol bits 4-5, GX_PF_LINEAR bit 6, GX_PF_TC0 bits 8-15); bits 16-18 bias (bit k: edge k needs e_k >= 1); bits 19-31 reserved |
+| 12 | area (u32, > 0) |
+| 13 | st: offset of the prim's state header from STATE_BASE, in 32-byte units |
+| 14-16 | n[0..2] (u32 perspective weights) |
+| 17-19 | z[0..2] (s32) |
+| 20 | tsh (texcoord q exponent shifts, 4 bits per coordinate) |
+| 21 + 12c + 3j + k | c[c][j][k] for colour channel c < ncol, component j (r g b a), vertex k (s32) |
+| 21 + 12 ncol + 9t + 3i + k | t[t][i][k] for texcoord t < ntex, i (s t q), vertex k (s32) |
+
+Record size: 21 + 12 ncol + 9 ntex words, at most 117 (468 bytes). A typical prim with one colour and one
+texture coordinate is 42 words (168 bytes) [D]. Texture coordinates t >= ntex and colour channels c >= ncol
+read as 0 in the TSP, which is what the sw renderer gives them (`tri_tile` zeroes the quad, `quad_attr` fills
+only what the prim has).
+
+All values are exactly the fields `gx_prim_setup()` produced. The ARM packs; it does not change any value.
+
+### 5.5 State records
+
+A prim's state is a 32-byte **state header** that points to four **state groups**. All are in the state arena
+and are immutable once a SEGMENT that uses them has been submitted. Group pointers are in 32-byte units from
+STATE_BASE.
+
+State header (8 words):
+
+| Word | Field |
+|---|---|
+| 0 | ISP word (table below) |
+| 1 | bits 0-23 WMASK: EFB colour word bits a pixel write may change (sw_pe_t.wmask); bits 24-31 reserved |
+| 2 | PE group pointer |
+| 3 | TEVC group pointer |
+| 4 | TEVK group pointer |
+| 5 | TEX group pointer |
+| 6-7 | reserved |
+
+ISP word (all derived by the ARM from the BP state, exactly as defined here):
+
+| Bit(s) | Name | Definition |
+|---|---|---|
+| 0 | ZEN | BP_ZMODE bit 0 |
+| 1-3 | ZFUNC | BP_ZMODE bits 1-3 |
+| 4 | ZUPD | BP_ZMODE bit 4 |
+| 5 | ISPZ | ZEN and (EARLY or (ATRIV and ZOP == 0)) |
+| 6 | Z16 | FMT == 2 (RGB565_Z16): z compared and stored as z & 0xFFFF00 |
+| 7-8 | LINES | BP_FIELD_MASK bits 0-1 (bit 0 odd rows written, bit 1 even rows) |
+| 9-11 | FMT | BP_PE_CTRL bits 0-2 |
+| 12 | BATCH | not READS_DST and ATRIV and not PEZ and not NOSHADE |
+| 13 | NOSHADE | WMASK == 0 and not PEZ |
+| 14 | PEZ | ZEN and not ISPZ (z test and update happen in the PE, after the TEV) |
+| 15 | READS_DST | the PE output depends on the old EFB colour (below) |
+| 16 | ATRIV | the alpha test passes for every alpha 0-255 (below) |
+| 17-31 | reserved | 0 |
+
+where EARLY = BP_PE_CTRL bit 6, ZOP = BP_ZTEX1 bits 2-3, and, with the BP_BLEND fields of `sw_pe_setup()`
+(blend bit 0, logic bit 1, df bits 5-7, sf bits 8-10, sub bit 11, lop bits 12-15):
+
+    READS_DST = blend ? (sub or df != 0 or sf in {2, 3, 6, 7})
+                      : (logic and lop not in {0, 3, 12, 15})
+
+    ATRIV = for every a in 0..255: alogic(atest(c0, a, r0), atest(c1, a, r1)) is true
+            (BP_ALPHA_TEST: r0 bits 0-7, r1 bits 8-15, c0 bits 16-18, c1 bits 19-21, logic bits 22-23;
+             atest and the logic exactly as tev.cpp)
+
+The FPGA uses these bits as given. The C model and the sim check them against the groups (a mismatch is a
+bug on the ARM side, not a mode the FPGA must handle).
+
+State groups: each word is a raw BP word ((address << 24) | value), in a fixed order; pad words are
+0xFF000000. The FPGA checks the address bytes (error 0x03). The values are used exactly as the sw modules'
+setup functions use the same registers.
+
+PE group (24 words = 3 units): `sw_pe_setup()`, `gx_fog_setup()`.
+
+| Word | BP |
+|---|---|
+| 0 | 0x43 BP_PE_CTRL |
+| 1 | 0x40 BP_ZMODE |
+| 2 | 0x41 BP_BLEND |
+| 3 | 0x42 BP_CONST_ALPHA |
+| 4 | 0x44 BP_FIELD_MASK |
+| 5 | 0x59 BP_SCISSOR_OFS (ofs_x = (v & 0x3FF) * 2, the fog range x offset) |
+| 6 | 0xE8 BP_FOG_RANGE |
+| 7-11 | 0xE9-0xED BP_FOG_RANGE_K |
+| 12-15 | 0xEE-0xF1 BP_FOG0-3 |
+| 16 | 0xF2 BP_FOG_COLOR |
+| 17-23 | pad |
+
+TEVC group (80 words = 10 units): `tev_setup()` except the colour/konst registers.
+
+| Word | BP |
+|---|---|
+| 0 | 0x00 BP_GENMODE |
+| 1-9 | 0x06-0x0E BP_IND_MTX |
+| 10-25 | 0x10-0x1F BP_IND_CMD |
+| 26-27 | 0x25-0x26 BP_IND_SCALE0/1 |
+| 28 | 0x27 BP_IND_REF |
+| 29-36 | 0x28-0x2F BP_TEV_ORDER |
+| 37-68 | 0xC0-0xDF BP_TEV_COLOR / BP_TEV_ALPHA (stage s colour at 37 + 2s, alpha at 38 + 2s) |
+| 69-76 | 0xF6-0xFD BP_TEV_KSEL |
+| 77-79 | pad |
+
+TEVK group (24 words = 3 units): TEV colour and konst registers, alpha test, z texture.
+
+| Word | BP |
+|---|---|
+| 0-7 | 0xE0-0xE7: `gx_snap.tevreg[0][0..7]` (colour registers, bit 23 of the value clear) |
+| 8-15 | 0xE0-0xE7: `gx_snap.tevreg[1][0..7]` (konst registers, bit 23 set) |
+| 16 | 0xF3 BP_ALPHA_TEST |
+| 17 | 0xF4 BP_ZTEX0 |
+| 18 | 0xF5 BP_ZTEX1 |
+| 19-23 | pad |
+
+TEX group (64 words = 8 units): `map_setup()` for maps 0-7. Map m uses words 8m .. 8m + 7:
+
+| Word | BP |
+|---|---|
+| 8m + 0 | BP_TX(0x80, m) BP_TX_MODE0 |
+| 8m + 1 | BP_TX(0x84, m) BP_TX_MODE1 |
+| 8m + 2 | BP_TX(0x88, m) BP_TX_IMAGE0 |
+| 8m + 3 | BP_TX(0x8C, m) BP_TX_IMAGE1 |
+| 8m + 4 | BP_TX(0x90, m) BP_TX_IMAGE2 |
+| 8m + 5 | BP_TX(0x94, m) BP_TX_IMAGE3 |
+| 8m + 6 | BP_TX(0x98, m) BP_TX_TLUT |
+| 8m + 7 | pad |
+
+(BP_TX(r, m) = r + (m & 3) + (m >> 2) * 0x20, `gx_regs.h`.)
+
+Not sent, because the ARM already applied them in setup: scissor TL/BR, BP_TC_SCALE, BP_GENMODE texgen and
+colour counts (they are in the prim flags). Not modelled by the sw renderer and therefore not sent: BP_LINE_PT
+texture offsets, BP_BBOX, BP_PERF, BP_FIELD_MODE, the multisample pattern.
+
+The ARM emits a new group only when one of its words changed since the last group of that kind it emitted, and
+a new header only when the header changed. Groups are 32-byte aligned so a group fetch is whole bursts.
+
+---------------------------------------------------------------------------------------------------------------
+
+## 6. Inside a segment: ISP, batches, spans, TSP, PE
+
+This section defines the behaviour the result depends on, plus the interfaces between units. Pipelining,
+widths and rates are the RTL's choice as long as the results are the same.
+
+### 6.1 Tile pipeline
+
+    tile table -> list fetch -> prim fetch (header, words 0-20) -> ISP -> span queue -> TSP -> PE -> tile buffer
+                                     state fetch (header, groups)      (attributes fetched on demand)
+
+- Two tile buffers (colour 32x32x24, z 32x32x24 each) ping-pong: tile k is rendered in one while tile k - 1
+  is stored and tile k + 1 loaded in the other [D: 12 M10K, BOARD.md 7].
+- The ISP finishes tile k and may start tile k + 1 (other buffer) while the TSP and PE still work on tile k.
+- The state store holds STATE_SLOTS decoded states (default 4). A prim in flight holds a reference to its state
+  slot; a slot is reused only when no prim in flight uses it. On a new header pointer the ISP takes a free slot
+  (it waits if none), fetches the header and only the groups whose pointers differ from those of the most
+  recent slot (unchanged groups are copied).
+- The setup store holds prim records for prims in flight (SETUP_SLOTS, default 64). The ISP fetches words
+  0-20; words 21 and up (colours, texture coordinates) are fetched only for prims that produce at least one span
+  (a prim fully hidden or outside the tile never costs its attribute bytes).
+
+### 6.2 ISP: per prim
+
+For prim p of tile T (tile origin X0 = 32 tx, Y0 = 32 ty) with state S:
+
+1. Covered pixels: (x, y) with max(p.x0, X0) <= x <= min(p.x1, X0 + 31), same for y, and every
+   e_k >= bias_k (`gx_px_in()`), where e_k comes from `gx_px_edges(p, x, y)` (32-bit wrap arithmetic).
+2. Field mask: drop even rows (y & 1 == 0) unless LINES bit 1, odd rows unless LINES bit 0.
+3. Depth, if S.ISPZ: z = `gx_px_z(p, e)`; zz = Z16 ? z & 0xFFFF00 : z; pass = ztest(ZFUNC, zz, zbuf[x, y])
+   (`zquad()`); if pass and ZUPD: zbuf[x, y] = zz. Pixels that fail are dropped. If not S.ISPZ, no z access
+   here (ZEN = 0: nothing to test; PEZ: the PE tests later).
+4. Then by class:
+   - S.NOSHADE: nothing more (the prim's only effect was step 3). It does not close or join a batch.
+   - S.BATCH: the pixel joins the open batch: tag[x, y] = setup slot of p, valid[x, y] = 1 (replacing an
+     earlier winner of the same batch).
+   - otherwise (ordered): close the open batch (6.3), then emit the remaining pixels of p as spans, in quad-row
+     order.
+
+Before step 3 for any prim with ISPZ, all spans of earlier PEZ prims of this tile must have retired from the
+PE (the late-z drain, 6.4).
+
+### 6.3 Batches and flush rules
+
+The open batch of a tile closes, and its winners are emitted, when:
+
+1. the next prim is not BATCH and not NOSHADE (an ordered prim), or
+2. the next BATCH prim has a different batch key (FMT, WMASK), or
+3. the batch reached BATCH_MAX prims (default 32; must be < SETUP_SLOTS so the next batch can start), or
+4. the tile's list ended, or
+5. optional, performance only: the TSP is starving (span queue below its low-water mark) and the batch has at
+   least one winner.
+
+Closing a batch emits, for every pixel with valid = 1, a span bit for prim tag[x, y]. The tag buffer is
+double-buffered so the ISP continues with the next batch while the cutter reads the closed one (or uses
+polly2 r8's per-row barrier instead, 14).
+
+Why this is exact (and why any split of a run of BATCH prims into batches gives the same EFB):
+
+- A BATCH prim's PE output does not depend on the old colour (not READS_DST), its alpha test cannot kill
+  (ATRIV), and its z is decided in the ISP (not PEZ, so ISPZ or no z at all). So at each pixel, the final
+  colour after a run of such prims is the output of the last prim that passed the ISP there, merged under
+  WMASK. With one WMASK per batch, (old & ~m) | (a & m) followed by b gives (old & ~m) | (b & m): only the
+  last writer matters.
+- Z is updated in prim order inside the ISP, exactly as the sequential renderer does, whatever the z function
+  and whether ZUPD is set. So the batch does not need "z update on", "less-equal" or "z before texture"; with
+  ATRIV and ZOP == 0, late z gives the same result as early z (the TEV does not change z or the mask).
+- The shaded value of a pixel does not depend on which other pixels of its quad are shaded: the texture LOD
+  uses all four pixels' coordinates whether covered or not (`quad_attr`, `tex_sample`), so shading only the
+  winners gives the same per-pixel values.
+- Within a batch each pixel has one winner, so the order in which the batch's spans are shaded is free (the
+  cutter may group them by prim to reuse setup).
+- NOSHADE prims only change z, in order, in the ISP, so they cannot change which earlier batch prim is the
+  winner at a pixel where they pass (the earlier prim already wrote its colour in the sequential model) and
+  they may sit inside a batch.
+
+What closes a batch is therefore only what makes a prim read the EFB colour, kill pixels after shading, move
+its z test after shading, or change FMT/WMASK. Blending, logic ops that read the destination, subtractive
+blend, alpha tests that can fail, z texturing with late z, and pixel format changes all close the batch.
+
+### 6.4 Ordered prims and the late-z drain
+
+An ordered prim's spans go to the TSP in emission order; the PE applies them in that order. For a PEZ prim the
+PE does the z test and update with the TEV's z (after z texturing) on the pixels that passed the alpha test,
+exactly `zquad(q, o.z, m)` in `sw_pe_quad()`, reading and writing the same z buffer the ISP uses.
+
+The ISP and the PE share the z buffer under one rule: **before the ISP does a z access (ISPZ prim, batch or
+not), the PE must have retired every span of every earlier PEZ prim of the tile** (counter of outstanding PEZ
+spans == 0). Consecutive PEZ prims need no drain (the PE is in order); ISP z accesses before a PEZ prim need
+none either (the ISP is ahead in prim order). This is the only ISP/PE feedback; there is no punch-through loop
+back into the ISP.
+
+### 6.5 Span item (ISP -> TSP, internal)
+
+| Bits | Field |
+|---|---|
+| 5-0 | setup slot of the prim (SETUP_SLOTS <= 64) |
+| 9-6 | quad row r (pixel rows 2r and 2r + 1 of the tile) |
+| 73-10 | pixel mask: bit (i * 32 + x) is pixel (x, 2r + i), i = 0, 1 |
+| 74 | PEZ prim |
+| 75 | last span of a batch |
+| 76 | end of tile (may be on an empty span: mask 0, slot unused) |
+| 77 | last span of the prim (ordered prims; lets the setup store unpin early) |
+
+Flags ride on items (polly2 r8 2.3); the only item with an empty mask is an end-of-tile marker for a tile
+whose last prim produced no span. The span queue counts pixels, not items, for its credit (polly2 r8 pixel
+credits).
+
+### 6.6 TSP and PE: per quad
+
+The TSP walks the quads of a span (quad (qx, r) covers x = 2qx, 2qx + 1, rows 2r, 2r + 1; pixel i of the quad
+is (2qx + (i & 1), 2r + (i >> 1)), `GX_QUAD_PX/PY`) that have any mask bit. For each such quad, with the prim's
+state slot:
+
+1. attributes of all 4 pixels (covered or not): z = `gx_px_z`, weights = `gx_px_weights`, colours =
+   `gx_px_color`, texture coordinates = `gx_px_tc` (0 when GX_PF_TC0), exactly `quad_attr()`. The TSP
+   recomputes z instead of taking it from the ISP (same function, same bits).
+2. `tev_shade()` with mask = the span's 4 bits: indirect stages, texture samples (`tex_sample()`, section 10),
+   16 stages, z texture, alpha test -> colour, z, mask & alpha pass.
+3. PE, per pixel in that order, exactly `sw_pe_quad()` after its early-z part, and `pixel()`: PEZ z test and
+   update on the surviving pixels; then fog (`gx_fog_factor` with x = EFB x and ofs_x from BP_SCISSOR_OFS of the
+   PE group, z = the TEV's z), blend / subtract / logic, destination alpha, dither, `sw_efb_enc`, WMASK merge into
+   the tile buffer word.
+
+The PE reads the old colour word of the tile buffer for every write (format decode for blending, and the WMASK
+merge). Consecutive writes to the same pixel must see each other (forwarding, polly2 r8 P10).
+
+### 6.7 What the FPGA may reorder
+
+| May reorder | Must not reorder |
+|---|---|
+| tiles of a segment (any order) | prims within one tile's list, at a pixel |
+| spans within one batch | a batch's spans with spans of prims after it (or before it) |
+| texture memory reads within a segment, freely, including prefetch for later quads, prims and tiles (10.3) | texture results delivered to the TEV (in request order per quad) |
+| the next tile's ISP vs the current tile's TSP/PE (different buffers) | ISP z access vs earlier PEZ spans (6.4) |
+| tile loads and stores vs rendering other tiles | anything across a command boundary (MVP) |
+
+---------------------------------------------------------------------------------------------------------------
+
+## 7. Barriers and ordering, command by command
+
+The ARM turns every backend call into commands. A **global barrier** ends the open segment (the ARM submits its
+SEGMENT before the barrier's own command). A **hoisted** command is written to the ring before the open
+segment's SEGMENT command, which is legal only when nothing in the open segment depends on its old effect.
+
+| Backend event | Command(s) | Kind | Rule |
+|---|---|---|---|
+| draw | (binning only) | - | prims go to the open segment |
+| state change | (state records only) | none | state is per prim; it never flushes a segment. Inside a tile it may close a batch (6.3) |
+| BP_COPY (EFB copy, with or without clear) | SEGMENT, COPY | global barrier | 7.3 |
+| BP_PRELOAD, BP_TLUT_LOAD | PRELOAD / TLUT_LOAD | hoisted, or global barrier on a conflict | 7.4 |
+| BP_TEX_INVAL | TEX_INVAL | hoisted (default) or global barrier (strict) | 7.5 |
+| BP_DRAW_DONE, BP_TOKEN, BP_TOKEN_INT (backend sync()) | SEGMENT, FENCE | global barrier | 7.6 |
+| peek / poke | SEGMENT, FENCE, then the aperture (no FENCE needed when no command was written since the last one) | global barrier + idle | 11.3 |
+| reset | SOFT_RESET or EFB_RESET | global | 11.4 |
+| segment resources full (arena, chunk pool, state arena) | SEGMENT | global barrier | always legal, costs a tile store/load round trip per touched tile |
+
+A barrier with an empty open segment emits no SEGMENT.
+
+### 7.1 Why per-prim state never flushes
+
+Every prim carries its own state header pointer, and the state store keeps several decoded states, so any
+number of state changes may be in flight inside a tile. The only state-related flushes are inside a tile: a
+batch closes (6.3) and the late-z drain (6.4). This replaces the "blend mode change flushes" rule: blending
+does not flush the segment, it closes the tile's batch and runs in order.
+
+### 7.2 Segment close
+
+The ARM closes the open segment by writing the tile table (non-empty tiles), finishing the chunk chains, and
+writing SEGMENT with the arena bases. It then switches to the other arena set.
+
+### 7.3 COPY
+
+Payload (14 raw BP words, in this order): 0x49 BP_COPY_SRC, 0x4A BP_COPY_SIZE, 0x4B BP_COPY_DST,
+0x4D BP_COPY_STRIDE, 0x4E BP_COPY_YSCALE, 0x4F BP_CLEAR_AR, 0x50 BP_CLEAR_GB, 0x51 BP_CLEAR_Z,
+0x53 BP_COPY_FILTER0, 0x54 BP_COPY_FILTER1, 0x43 BP_PE_CTRL, 0x41 BP_BLEND, 0x40 BP_ZMODE, 0x52 BP_COPY.
+
+Semantics: exactly `sw_copy()` on the EFB as left by all earlier commands:
+
+- source pixels are read from the EFB tiles in SDRAM, with pending clears applied (9.2); coordinates outside
+  the EFB are clamped to it (`src_c`, `src_z`); the vertical filter reads the row above and below (clamped to
+  the rect when BP_COPY bits 0/1 are set, else to the EFB), so a copy reads up to one row outside its rect;
+  the 2x box filter reads 2x2 source pixels per output pixel;
+- XFB copies (BP_COPY bit 14) write YUYV lines to guest RAM (y scale, gamma, `sw_rgb_yuv`); a line whose bytes
+  are not all in RAM stops the copy at that line (`copy_xfb`);
+- texture copies write blocks in the format's tiling; a block row not in RAM stops the copy (`copy_tex`);
+  after each written block row the texture cache drops RAM-space lines overlapping it (`tex_ram_written`;
+  the MVP may drop all RAM-space lines once at the end of the copy, which gives the same texels, 10.4);
+- unknown texture copy formats write nothing (`copy_tex` default case);
+- clear (BP_COPY bit 11), after the copy: the rect [src, src + size] clamped to the EFB gets the clear colour
+  (`sw_efb_enc` of BP_CLEAR_AR/GB in the PE_CTRL format, under the BP_BLEND colour/alpha update mask) and, if
+  BP_ZMODE bit 4, the clear z (& 0xFFFF00 for RGB565). Done lazily per tile (9.2).
+
+Guest RAM writes are byte-reversed as in 3.3. The COPY retires when all its guest RAM writes are acknowledged.
+Because COPY is a global barrier and commands run in order, the next SEGMENT sees the copied texels and the
+cleared EFB.
+
+### 7.4 PRELOAD, TLUT_LOAD (TMEM writes)
+
+Semantics: exactly `tex_preload()` / `tex_tlut_load()` into the TMEM image:
+
+- `tmem_load(dst, pa, n)`: pa &= GX_PA_MASK; if [pa, pa + 32n) is in RAM, TMEM bytes (dst + i) & 0xFFFFF =
+  guest bytes pa + i for i < 32n, else those TMEM bytes become 0; dst wraps at 1 MB;
+- PRELOAD: pa = (PRELOAD_ADDR & 0xFFFFFF) << 5, even = (PRELOAD_EVEN & 0x7FFF) << 5, odd likewise, n = BP_PRELOAD
+  & 0x7FFF; type (bits 15-16) 3: for each i < n one 32-byte tmem_load to even + 32i from pa + 64i and one to
+  odd + 32i from pa + 64i + 32 (each checked on its own); other types: one tmem_load(even, pa, n);
+- TLUT_LOAD: pa = (TLUT_ADDR & 0xFFFFFF) << 5, dst = 0x80000 + ((v & 0x3FF) << 9), n = (v >> 10) & 0x7FF.
+
+Afterwards the texture cache drops every TMEM-space line and the palette RAM is invalidated (any TMEM write
+drops TMEM-sourced and CI images in sw, `cache_drop(1)`).
+
+Ordering rule for the ARM: a TMEM write **conflicts** with the open segment if any prim already in the open
+segment can read TMEM bytes it writes. A conflicting load is a global barrier (close the segment, then the
+load). A non-conflicting load is hoisted: written to the ring now, it executes before the open segment, which
+is correct because no prim of the open segment reads the old bytes and all later prims must read the new ones.
+
+TMEM footprint of a state, for the conflict test: for each map sampled by the TEV (stages with a texture
+enabled, indirect stages < the GENMODE count): if the map is preloaded (IMAGE1 bit 21), the TMEM ranges of its
+levels as `img_make()` walks them (even/odd, RGBA8 split, mip alternation), and if the format is CI, the
+palette range [tlut, tlut + 2 * entries) with entries 16 (CI4), 256 (CI8), 16384 (CI14X2). The MVP may use the
+conservative rule "conflict if the open segment sampled any preloaded or CI map"; the texture study measures
+how many extra segments that costs.
+
+### 7.5 TEX_INVAL
+
+Semantics: the texture cache drops every RAM-space line (`tex_invalidate()` drops RAM images only).
+
+Ordering: hoisted (default, "lazy"): the TEX_INVAL is written to the ring at once and runs before the open
+segment, so every texel read of the open segment comes from memory after the invalidate. Strict (optional, the
+ARM's choice, CTRL bit 3 records it for traces): if the open segment has sampled any RAM texture, close it first.
+
+Why lazy is acceptable: inside a segment all texture reads see the memory contents at render time (10.4). A
+game that changes texture memory and then invalidates does so for draws after the change; correct GX programs
+do not change memory that pending draws still read without a sync point (the owner's rule: texture changes in
+RAM are ordered behind GX sync points), and a sync point is a FENCE barrier. The only difference from the sw
+renderer is for programs that depend on stale texels (section 10.4); strict mode does not remove that
+difference either, it only narrows it.
+
+### 7.6 FENCE (draw done, token)
+
+Semantics: retires when every earlier command has retired, then: FENCE_DONE = value; if FENCE_ADDR != 0 the
+value is written there (after all earlier writes are acknowledged); if FLAGS bit 0 and IRQ_EN, IRQ_STATUS bit 0
+is set and the interrupt line is raised.
+
+The backend's sync() (called for BP_DRAW_DONE, BP_TOKEN, BP_TOKEN_INT, `gx_cp.cpp`) closes the open segment,
+writes FENCE and, in the MVP, waits for it before returning (the backend contract in `backend.h`: everything
+submitted before is done when sync returns; the CP raises the PE interrupt right after). The fence value is a
+counter kept by the ARM, not the guest's token value (the CP handles the token itself).
+
+### 7.7 End of frame
+
+GX has no end-of-frame command: a frame ends with an XFB copy (a COPY barrier) followed by draw done. The ARM
+may write MARK with FLAGS bit 0 for statistics and for the golden vectors' frame boundaries.
+
+---------------------------------------------------------------------------------------------------------------
+
+## 8. Feedback loops: how each one is handled
+
+| Loop | What could go wrong | How it is handled |
+|---|---|---|
+| EFB copy to a texture, then sampled | a later draw samples the copied texture before the copy is written, or from stale cache lines | COPY is a global barrier: all earlier drawing is stored before the copy reads the EFB; the next SEGMENT starts after the copy's writes are acknowledged; the copy drops overlapping RAM-space cache lines (7.3) |
+| EFB copy reads tiles not yet stored, or ones with a pending clear | wrong source pixels | the copy runs after the previous SEGMENT retired (all tiles in SDRAM); pending clears are applied while reading (9.2) |
+| Copy with clear, then draws on the cleared area | draws see uncleared data | the clear becomes per-tile pending state before the next SEGMENT; tile loads apply it (9.2) |
+| Blending reads the EFB | a blended pixel reads an old colour | the PE reads the tile buffer in prim order with write forwarding; blending prims are ordered prims and close the batch (6.3); the tile was loaded from SDRAM (or synthesised from a clear) before the first prim |
+| Late z (alpha test with z after texturing, z texture) | the ISP tests z before an earlier late-z write | the late-z drain (6.4) |
+| Alpha test with z before texturing | z written although the pixel is killed | that is the hardware behaviour and the sw model's: the ISP writes z, the PE drops the colour |
+| CPU EFB peek | reads a tile not yet stored, or a pending clear | peek is preceded by segment close + FENCE + wait; the aperture applies pending clears (11.3) |
+| CPU EFB poke | a later draw loads a tile that does not have the poke | the aperture writes SDRAM directly; no tile is kept in BRAM across commands, so the next SEGMENT loads it; a poke into a pending-clear tile first writes the cleared tile out (11.3) |
+| TMEM load (preload, TLUT) used by draws before and after it | earlier draws see the new TMEM, or later draws the old | conflict test: conflicting loads are global barriers, others are hoisted (7.4); the load drops TMEM-space cache lines and the palette RAM |
+| CPU writes texture memory, then BP_TEX_INVAL | stale texels from the FPGA cache, or from the ARM's caches | TEX_INVAL drops RAM-space lines (hoisted, 7.5); the ARM makes the bytes visible in DDR3 (12.2) |
+| GX writes guest RAM (copies), the CPU reads it | the CPU reads stale cache lines, or dirty ARM lines later overwrite the FPGA's data | the ARM cleans and invalidates the destination range before submitting the COPY, and invalidates it again after the fence before the CPU may observe it (12.2); `gmem_dirty()` for the dynarec |
+| Copy writes over a texture that is cached on chip | stale texels | the copy drops the overlapping RAM-space lines (7.3) |
+| Format change (BP_PE_CTRL) between draws | reinterpretation of EFB bits | the EFB holds raw 24-bit words; PE decode/encode uses the prim's FMT; a format change closes a batch (batch key) |
+
+---------------------------------------------------------------------------------------------------------------
+
+## 9. EFB tiles, lazy clears, load skip and store elision
+
+### 9.1 Per-tile state (FPGA, in BRAM)
+
+For each of the 340 tiles the FPGA keeps:
+
+| Field | Bits | Meaning |
+|---|---|---|
+| CPEND | 1 | colour clear pending |
+| CMASK | 24 | colour bits the pending clear sets (bits outside it come from SDRAM) |
+| CVAL | 24 | colour value for those bits |
+| ZPEND | 1 | z clear pending (z fully known) |
+| ZVAL | 24 | z value |
+
+About 74 bits x 340 = 25 Kbit [D]. EFB_RESET sets every tile to CPEND, CMASK = 0xFFFFFF, CVAL = 0, ZPEND,
+ZVAL = 0 (the sw reset clears the EFB to 0).
+
+### 9.2 Clears and pending state
+
+A COPY with clear, for each tile the clear rect touches:
+
+- if the rect covers the whole tile (all 32x32, or all 32x16 for the bottom row): merge into the pending state:
+  CVAL = (CVAL & ~m) | (cv & m), CMASK |= m, CPEND = 1, where m is the clear's write mask (colour update ? format
+  colour bits : 0) | (alpha update ? format alpha bits : 0), as `copy_clear()`; if z is written, ZPEND = 1,
+  ZVAL = zv. No memory traffic.
+- else (partial tile): write the cleared pixels into the SDRAM tile (read-modify-write when m is not 0xFFFFFF),
+  after first materialising any pending state of that tile (load or synthesise, apply, store).
+
+A pending tile is read as: colour word = (SDRAM word & ~CMASK) | (CVAL & CMASK) if CPEND, else the SDRAM word;
+z = ZVAL if ZPEND, else the SDRAM word. Tile loads, the copy unit and the aperture all read this way. Loads
+skip SDRAM entirely when CPEND and CMASK == 0xFFFFFF (colour) and when ZPEND (z). When a tile is stored, the
+stored parts lose their pending state (a colour store clears CPEND, a z store clears ZPEND); parts not stored
+keep it.
+
+Note: an RGB565 clear has CMASK 0x00FFFF, so it skips the colour load only if the tile's bits 16-23 are already
+known from an earlier full clear (the merge above keeps them). This keeps the reinterpretation of EFB bits
+exact if the program later switches format.
+
+### 9.3 Tile load and store
+
+- Load before the first prim of the tile in a segment: colour and z, each from SDRAM or synthesised (9.2).
+- Store after the last span retired: colour if any colour word of the tile changed in this segment; z if any z
+  word changed (ISP or PE). An unchanged part is not stored and keeps its pending state.
+- A tile that is not in a segment's table is not touched.
+- No tile stays resident in BRAM across commands (MVP). (Keeping tiles resident across segments, with the copy
+  unit and the aperture reading BRAM, is a later optimisation.)
+
+### 9.4 Z store elision (ZDEAD)
+
+Set by the ARM when the SEGMENT is immediately followed in the ring by a COPY that (a) clears (BP_COPY bit 11),
+(b) writes z (BP_ZMODE bit 4), and (c) does not read z (its BP_PE_CTRL format is not Z24, 3). The rect is that
+COPY's source rect clamped to the EFB (x 0-639, y 0-527; the unclamped bottom-right can reach 2046, which does
+not fit the 10-bit fields). A tile is fully inside when all its valid pixels are (the bottom row's tiles end at
+y 527). For each tile fully inside the rect the z store is skipped: the copy does not read z and its
+clear then sets ZPEND for the tile. The FPGA checks (a)-(c) on the next command and stops with error 0x05 if
+they do not hold. This is the usual end-of-frame copy-and-clear, where it saves the z store of every tile.
+
+---------------------------------------------------------------------------------------------------------------
+
+## 10. Texture fetch
+
+### 10.1 Sources
+
+A map's texels come from one of two spaces (`map_setup()`):
+
+- RAM: IMAGE1 bit 21 clear; level 0 at ((IMAGE3 & 0xFFFFFF) << 5) & GX_PA_MASK in guest RAM, read through the
+  guest translation (3.3). Port: f2sdram (default) or, with CTRL.GUEST_PORT = 1, the FPGA-to-HPS bridge into
+  the ACP, which is cache-coherent with the ARM (removes the cache cleaning of 12.2, at a bandwidth and latency
+  cost that is [M]).
+- TMEM: IMAGE1 bit 21 set; even = (IMAGE1 & 0x7FFF) << 5, odd = (IMAGE2 & 0x7FFF) << 5, TMEM byte addresses,
+  wrapping at 1 MB, in the TMEM image (TMEM_BASE). Level walk exactly `img_make()`: RGBA8 keeps the AR blocks in
+  even and the GB blocks at the same index in odd; other formats alternate levels between the two.
+
+Palettes (CI4, CI8, CI14X2) always come from TMEM: entry idx is the 16-bit big-endian value at TMEM byte
+(tlut + 2 idx) & 0xFFFFF, tlut = 0x80000 + ((TLUT & 0x3FF) << 9), format (TLUT >> 10) & 3 (`ctlut()`). The
+FPGA reads palettes into a palette RAM (4 read ports per map in use) when a state slot is filled; CI14X2
+palettes (32 KB) may be read through the texture cache instead.
+
+Level validity (exactly the sw decoder): a RAM level whose whole block range is not in RAM reads as 0 texels
+(`tex_dec_level` memset); unknown formats read 0; levels the map can reach are computed as in `map_setup()`
+(mip on: min(ceil(maxlod / 16), log2(max(w, h))) + 1 levels).
+
+Line: 32 bytes of guest-order data, tagged with (space, address >> 5). A GX texture block is one line (RGBA8:
+two lines, AR and GB; CMPR: four 8-byte sub-blocks in one line). The texel to (line, byte) mapping is the
+block tiling of `tex_dec.cpp` (block w x h = 2^tex_blk_wl x 2^tex_blk_hl, blocks row-major, levels padded to
+whole blocks, level n + 1 after level n).
+
+### 10.2 Sampling
+
+Exactly `tex_sample()`: quad LOD (`quad_lod`, log2 with 4 fraction bits by integer squaring), bias, clamp,
+filter choice from the biased LOD, levels from the clamped LOD, wrap (clamp / repeat / mirror, modulo for
+non-power-of-2), nearest or bilinear with 7-bit weights, linear mip blend with 4-bit fraction. Texels decode
+as `dec_blk` / `dec_s3` / `ctlut`. Indirect stages and the TEV's use of samples are `tev_shade()`.
+
+### 10.3 The texture queue (from polly2 `tex_fetch4_ob` / `tex_cache_4p_1c`, extended)
+
+Interface contract (what the C model and RTL must keep):
+
+- The TSP issues one request per (quad, texture stage): map, levels, the texel addresses of up to 4 pixels x 4
+  taps x 2 levels, the filter weights, and a payload tag. Results go back to the TEV in request order.
+- Requests whose addresses depend on other texels (TEV stages using an indirect offset, 'dependent' requests)
+  enter the queue only after the indirect results they need have returned. Indirect requests themselves are
+  ordinary requests.
+- Memory reads may be issued in any order, early, and speculatively: within a SEGMENT all texture sources are
+  immutable (copies and TMEM loads are separate commands, CPU changes are behind sync points, 7.5), so a line
+  read early has the same bytes as one read on time. Prefetch may cross quads, prims and tiles of the segment.
+- Hits behind a miss may be served (hit-under-miss) and held until the earlier requests complete.
+- The cache drops lines only on TEX_INVAL (RAM space), PRELOAD/TLUT_LOAD (TMEM space), COPY (overlapping RAM
+  lines), EFB_RESET and SOFT_RESET, and by its own replacement.
+
+Parameters the texture study sweeps (TEXTURE_STUDY.md): queue depth, hits served per clock, lookahead distance,
+reorder window, cache size, line size (32 bytes is the natural size), ways, per-format line packing, memory
+model. polly2 `main` numbers for reference: 32-deep queue, 32 KB direct-mapped cache of 32-byte lines, 2-stage
+lookup, up to 4 misses per group issued back to back, a walker probing 4 queued tags per clock, 4 prefetches in
+flight (POLLY2_NOTES.md).
+
+### 10.4 Difference from the sw texture cache (known, accepted)
+
+The sw renderer caches whole decoded images, taken from RAM at first use after an invalidate, and drops all of
+them when its cache passes 96 MB (`tex.cpp`). The FPGA caches lines and reads RAM when a line misses. The two
+give the same texels whenever the bytes a texture reads do not change between its first use and the next
+TEX_INVAL or overlapping copy. A program that rewrites texture memory without invalidating (relying on stale
+texels) can differ, as it can between the sw model and the real hardware. So can a hoisted TEX_INVAL (7.5) when
+the CPU changed the texture between draws of one segment. The golden vectors mark such segments INEXACT
+(GOLDEN.md section 3): their tile mismatches are reported, not failed, and the consumer resynchronises to the
+expected tiles.
+
+---------------------------------------------------------------------------------------------------------------
+
+## 11. Completion, interrupts, peek/poke, reset, errors
+
+### 11.1 Completion
+
+- FENCE_DONE register: the ARM polls it (MVP).
+- FENCE_ADDR memory write: the ARM polls a non-cacheable word instead of the bridge.
+- RING_RPTR: tells only that commands were read, not retired; use it only to reuse ring space.
+- Arena reuse: after the FENCE that follows the SEGMENT using the arena.
+
+### 11.2 Interrupt
+
+IRQ_STATUS bit 0 (fence with FLAGS bit 0) and bit 1 (error), masked by IRQ_MASK and CTRL.IRQ_EN, drive one
+FPGA-to-HPS interrupt. polly2 used f2h interrupt 1 (GIC 73) with a small kernel driver (BOARD.md 3); whether
+the MiSTer framework leaves a line free is [U]. The MVP polls; the IRQ needs the kernel driver of 12.2 anyway.
+
+### 11.3 EFB aperture (peek/poke)
+
+Used only while STATUS.IDLE = 1 (the ARM closed the open segment, wrote a FENCE and waited for it; the backend
+contract already makes the GX side idle during peek/poke).
+
+- APER_ADDR: x (0-1023), y (0-1023), Z. x >= 640 or y >= 528: reads return 0, writes are ignored (`sw_peek`,
+  `sw_poke`).
+- Read APER_DATA: the 24-bit EFB colour or z word of (x, y), pending clear applied (9.2), bits 24-31 zero.
+- Write APER_DATA: colour words are stored as given (bits 0-23); z words as data & 0xFFFFFF. No z test, blend
+  or masks. If the tile has pending state, the FPGA first writes the whole tile out with it applied (load or
+  synthesise, store) and clears it, then writes the word.
+- Format conversion (`sw_efb_dec` / `sw_efb_enc` with the current BP_PE_CTRL format, the PE_CFG alpha read mode)
+  is done by the ARM, exactly as `sw_peek` / `sw_poke`.
+- AUTOINC adds 1 to x after each data access (bulk readback for debugging).
+
+### 11.4 Reset
+
+- CTRL.SOFT_RESET: aborts all work, clears the ring pointers (RPTR = WPTR = 0), PERF counters, STATUS.ERROR,
+  IRQ_STATUS, the caches, palette RAM and the tile states (as EFB_RESET). It does not touch DDR3 or SDRAM.
+- The backend's reset() (gc_reset): SOFT_RESET, then EFB_RESET (TMEM image zeroed, every tile pending-clear to
+  0), matching `sw_reset()` (EFB and TMEM cleared, cache dropped).
+
+### 11.5 Errors
+
+On an error the FPGA stops fetching, sets STATUS.ERROR, the error code, ERR_INFO (ring offset of the command),
+ERR_DATA, and IRQ_STATUS bit 1. Only SOFT_RESET clears it. Codes:
+
+| Code | Meaning |
+|---|---|
+| 0x01 | unknown OP |
+| 0x02 | NW wrong for the OP |
+| 0x03 | raw BP word with an unexpected address byte (command payload or state group) |
+| 0x04 | pointer or offset outside its arena / not aligned (prim reference >= PRIM_SIZE, state pointer >= STATE_SIZE, chunk or table misaligned) |
+| 0x05 | ZDEAD set but the next command is not a matching COPY (9.4) |
+| 0x06 | tile index >= 340, or a tile listed twice in one segment |
+| 0x07 | memory port error response |
+| 0x08 | JUMP target out of range |
+
+Errors are for catching ARM-side bugs in development; a correct ARM never triggers them.
+
+---------------------------------------------------------------------------------------------------------------
+
+## 12. What the ARM does
+
+### 12.1 Per backend call (`backend.h`)
+
+| Call | ARM work | Commands |
+|---|---|---|
+| init | map the register block and the DDR3 region; allocate the gmem allocation inside the region; set RING_*, FENCE_ADDR, GUEST_TOP/SIZE, TMEM_BASE, EFB_BASE; SOFT_RESET; RUN | EFB_RESET |
+| reset | close nothing (discard the open segment) | SOFT_RESET, EFB_RESET |
+| draw(st, t, n) | if st->seq changed: rebuild the 4 groups, emit changed ones, emit a header if it changed; clean newly referenced RAM textures (12.2); per triangle `gx_prim_setup()` (skip false), pack (5.4), append a reference to each touched tile's chunk chain; close the segment early if an arena is full | (none, or SEGMENT when full) |
+| op BP_COPY | close the segment (set ZDEAD if 9.4 holds); clean+invalidate the destination range | SEGMENT, COPY |
+| op BP_PRELOAD / BP_TLUT_LOAD | conflict test (7.4): close the segment on conflict; clean the source range | (SEGMENT,) PRELOAD / TLUT_LOAD |
+| op BP_TEX_INVAL | lazy: start a new clean epoch; strict: close the segment if it sampled a RAM texture | (SEGMENT,) TEX_INVAL |
+| sync | close the segment; FENCE; wait for FENCE_DONE (MVP); invalidate ARM caches over the guest ranges written by copies since the last sync; `gmem_dirty()` them | SEGMENT, FENCE |
+| peek / poke | close the segment, FENCE, wait; aperture accesses; format conversion as `sw_peek` / `sw_poke` | SEGMENT, FENCE |
+| term | wait idle, RUN = 0 | - |
+
+The ARM keeps the setup code shared with the other backends (`gx_rs_setup`, `gx_prim_setup`); only the
+packing, the binning into chunk chains, and the state records are new.
+
+### 12.2 Cache coherency obligations (f2sdram port)
+
+The f2sdram ports are not coherent with the ARM's L1/L2 (BOARD.md 6.4). With CTRL.GUEST_PORT = 0:
+
+- Before a SEGMENT is submitted: every guest RAM range the segment's RAM textures can read (all reachable
+  levels of every sampled map) has been cleaned to DDR3 since the CPU last wrote it. The ARM tracks a clean
+  epoch: it cleans a texture range the first time a state references it after the epoch started; the epoch
+  restarts at each TEX_INVAL and each sync. CPU writes to a texture without a following invalidate/sync are not
+  guaranteed to be seen (same class as 10.4).
+- Before PRELOAD / TLUT_LOAD: clean the source range.
+- Before COPY: clean and invalidate the destination range (no dirty line may later overwrite the FPGA's data).
+  After the fence that covers it, invalidate the range again before the emulated CPU may read it.
+- The ring, arenas and fence word: non-cacheable mappings, or clean before the doorbell.
+
+Cleaning by address on the A9 is a privileged operation and has to reach the other core's L1 and the PL310 L2,
+so it needs a small kernel driver (ioctl: clean / invalidate range, wait for IRQ); polly2 shipped one. Whether
+range cleaning or whole-cache cleaning is cheaper per frame, and the cost of each, is [M] (BOARD.md 8.3). The ACP
+port (GUEST_PORT = 1) removes all of this for textures and copies at a bandwidth cost that is [M].
+
+### 12.3 Guest RAM allocation
+
+gmem keeps guest RAM and the emulator context in one allocation and, where it can, maps it inside a 512 MB
+fastmem window. On MiSTer the guest RAM pages must be the physical pages at [GUEST_TOP - GUEST_SIZE, GUEST_TOP)
+of the shared region (mapped from the driver or `/dev/mem` into the window). That is an ARM porting item, outside
+this spec, but the FPGA depends on it.
+
+---------------------------------------------------------------------------------------------------------------
+
+## 13. Bit-exact reference table
+
+| Unit | Must equal | Source |
+|---|---|---|
+| prim setup (ARM) | `gx_rs_setup`, `gx_prim_setup` | setup/setup.cpp |
+| binning (ARM) | tiles of `gx_bin`, prim order per tile | setup/setup.cpp |
+| ISP coverage | `tri_tile` pixel set, `gx_px_edges`, `gx_px_in`, field mask of `sw_pe_quad` | sw/sw_raster.cpp, sw/sw_pe.cpp |
+| ISP / PE z | `gx_px_z`, `ztest`, `zquad` (Z16 mask) | setup/setup.cpp, sw/sw_pe.cpp |
+| TSP attributes | `quad_attr`: `gx_px_weights`, `gx_px_color`, `gx_px_tc` | sw/sw_raster.cpp, setup/setup.cpp |
+| TEV, indirect, z texture, alpha test | `tev_setup`, `tev_shade` | tev/tev.cpp |
+| texture state, sampling, decode | `map_setup`, `tex_sample`, `quad_lod`, `texel`, `tex_dec_level`, `dec_blk`, `ctlut` | tex/tex.cpp, tex/tex_dec.cpp |
+| fog | `gx_fog_setup`, `gx_fog_factor` | setup/setup.cpp |
+| PE | `sw_pe_setup`, `pixel`, `sw_efb_enc`, `sw_efb_dec` | sw/sw_pe.cpp |
+| copies and clear | `sw_copy`, `copy_xfb`, `copy_tex`, `copy_clear`, `sw_rgb_yuv`, gamma tables | sw/sw_copy.cpp |
+| TMEM loads | `tex_preload`, `tex_tlut_load`, `tmem_load` | tex/tex.cpp |
+| peek / poke | `sw_peek`, `sw_poke` (the ARM's half) | sw/sw.cpp |
+
+The C model should link these functions directly (polly2 r8's approach) rather than copy them.
+
+Expected outputs for the golden compare (GOLDEN.md has the file format): after each SEGMENT, the EFB tiles in
+its table (colour and z, pending state applied; z not compared for ZDEAD tiles); after each COPY, the guest RAM
+bytes of its destination range; after a COPY with clear, the tiles the clear touched; after each TMEM load, the
+TMEM image range it wrote; each CPU EFB read; every tile when the capture ends. The sw renderer gives these at
+the same points because it runs the same commands in the same order (the tile reordering inside a segment does
+not change per-pixel order). `gold_replay` (fpga/common/) runs the vectors through the functions of this table
+the way the FPGA runs them and matches every check on the homebrew programs.
+
+---------------------------------------------------------------------------------------------------------------
+
+## 14. What came from polly2-rtl and what changed
+
+Kept (polly2-rtl is the owner's MIT code; ideas reused, no RTL copied into this document):
+
+- 32x32 tiles, ISP/TSP split, a span stream between them that the TSP consumes while the ISP is still filling
+  it (main `spanner_v2`), flags on stream items instead of marker items, pixel credits in the queue (r8).
+- Ping-pong tile buffers for render vs load/store (main's colour ping-pong, extended to z).
+- A setup store keyed by slot with pins (r8 `p2_tsp_store`), sized to a batch because a gx prim is much larger
+  than a polly2 setup entry (POLLY2_NOTES.md uncertain point 1); attributes fetched only for prims with spans.
+- The texture queue: whole-request entries, a lookahead walker that issues the next misses early, several
+  misses of one group issued back to back, prefetch on the lowest-priority memory client, in-order results
+  (main `tex_fetch4_ob`, `tex_cache_4p_1c`); extended with hit-under-miss and free reordering inside a segment.
+- Blend read-modify-write forwarding (r8 P10).
+- The per-row barrier (r8 3.4.7) as an alternative to the double-buffered tag buffer of 6.3.
+- Testbench approach: link the reference functions (13), per-unit lockstep, latency variation must not change
+  any value (r8).
+
+Changed for GX (owner decisions 2026-12-15):
+
+- No sorting, no layer peeling, no punch-through resolve passes, no sort cache, no front cull. Per-pixel ISP
+  state is z (24) + tag (6) + valid (1).
+- Punch-through replaced by ordered prims and the late-z drain (6.4); no ISP feedback loop.
+- Hidden surface removal only inside batches of overwrite-only prims (6.3), closed by any prim that reads the
+  destination, can be killed after shading, tests z after shading, or changes FMT/WMASK. The batch rule is
+  wider than "z test and update on, z before texture" (POLLY2_NOTES.md section 4): any z mode is fine.
+- Explicit barriers (section 7) instead of polly2's one render per frame: copies, TMEM loads, invalidates,
+  fences. State changes never flush.
+- EFB in SDRAM as tiles with lazy clears (9), textures from guest RAM in DDR3 through the cache (10).
+
+---------------------------------------------------------------------------------------------------------------
+
+## 15. Open questions and uncertain points
+
+1. [U] The core offset on the lightweight bridge, a free FPGA-to-HPS interrupt under the MiSTer framework, and
+   the 0x30000000-0x3FFFFFFF reservation. polly2 ran without the framework.
+2. [M] Cost of ARM cache maintenance per frame (range vs whole cache, other core's L1, PL310) and of the ACP
+   alternative. This decides between GUEST_PORT 0 and 1.
+3. [M] Whether hoisted (lazy) TEX_INVAL is enough for commercial games, or strict mode is needed for some; the
+   texture trace can count segments both ways.
+4. The conservative TMEM conflict rule may split many segments in games that load TLUTs per draw; the exact
+   footprint rule (7.4) is specified but not yet measured.
+5. Blocking sync (MVP) stalls the GX thread for the whole segment. Programs sync far more often than once a
+   frame: opengx's gl2gears issues about 560 draw-done/token syncs per frame, which split its frame into about
+   130 segments of one draw each (each one a tile load/store round trip for the tiles it touches); cube_tex
+   syncs 7 times per frame, mostly with nothing drawn in between (GOLDEN.md section 6). An asynchronous fence with the PE interrupt
+   raised on completion needs a change to the backend contract (`backend.h`) and to `gx_cp.cpp`; not in v0.1.
+   In the homebrew traces the CPU reads PE_ISR or PE_TOKEN after every sync (TEXTURE_STUDY.md Table 9), so ending
+   segments only at observed syncs gains nothing; only an early acknowledgement (with texture-write ordering,
+   since 7.5 relies on the FENCE) would.
+6. Fusing the XFB copy into the tile store (copy straight from the tile buffer when the copy filter is the
+   identity, no box filter) would save reading the EFB back from SDRAM at the end of every frame; not in v0.1.
+7. Packed 24-bit tile storage (3 KB per tile instead of 4 KB) saves 25% of SDRAM traffic; v0.1 stores words.
+8. Prim records are re-read once per tile they touch. Large prims spanning many tiles cost
+   tiles x record bytes of DDR3 traffic. TEXTURE_STUDY.md Table 3b reports prim/state bytes next to texture bytes:
+   summed over the homebrew programs they are larger than the texture fills (13.8 MB against 5.7 MB a frame).
+9. AA mode (RGB565_Z16 with 3 samples) is not modelled by the sw renderer and not here.
+10. Guest RAM beyond 24 MB (Wii MEM2) is out of scope; GUEST_SIZE allows it later.
+11. BATCH_MAX, SETUP_SLOTS, STATE_SLOTS and the span queue size are first guesses for BRAM; a setup store of 64
+    slots x 468 bytes is about 240 Kbit [D].

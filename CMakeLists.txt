@@ -168,6 +168,18 @@ if(NOT CMAKE_CROSSCOMPILING OR CMAKE_CROSSCOMPILING_EMULATOR)
 	add_subdirectory(tests)
 endif()
 
+#fpga prep (fpga/ , docs/fpga/) : trace reader , texture study , golden vectors , c model
+if(NOT CMAKE_CROSSCOMPILING OR CMAKE_CROSSCOMPILING_EMULATOR)
+	add_subdirectory(fpga/trace)
+	add_subdirectory(fpga/study)
+	add_subdirectory(fpga/common)
+	add_subdirectory(fpga/model)
+endif()
+#the verilator bench (fpga/sim) : host builds only , skipped w/o verilator
+if(NOT CMAKE_CROSSCOMPILING)
+	add_subdirectory(fpga/sim)
+endif()
+
 #decoder fuzz vs linear scan, built w/ the target compiler
 if(NOT CMAKE_CROSSCOMPILING OR CMAKE_CROSSCOMPILING_EMULATOR)
 	add_executable(ovh_test_decode ovh/test_decode.c)

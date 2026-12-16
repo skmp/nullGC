@@ -34,6 +34,34 @@ void tex_setup(tex_ctx* t, const gx_snap* st);
 //out[i] = r g b a for the pixels in mask
 void tex_sample(const tex_ctx* t, u32 map, const s32 st[4][2], u32 mask, u8 out[4][4]);
 
+//sw trace (sw/sw_trace.cpp , off the normal path) : the texels tex_sample reads for the same arguments , as
+//source byte addresses (the texel's byte in its block : the 32 byte block is a >> 5 ; rgba8 : the a r byte ,
+//its g b byte is 32 on in ram , the same offset from the odd address in tmem ; cmpr : the texel's index byte)
+#define TEX_TAP_LIN 1//4 taps a level (s0 t0 , s1 t0 , s0 t1 , s1 t1) , else 1
+#define TEX_TAP_TRI 2//levels l0 and l0 + 1
+#define TEX_TAP_TMEM 4//tmem byte addresses (preloaded map) , else guest ram
+#define TEX_TAP_NONE 8//no texture (bad map) , no taps
+struct tex_taps
+{
+	u32 flags, fmt, l0;
+	u32 n;//addresses in a
+	u32 a[32];//per pixel in mask : the l0 taps , then the l0 + 1 ones
+};
+void tex_taps_get(const tex_ctx* t, u32 map, const s32 st[4][2], u32 mask, tex_taps* out);
+//a map's source as the cache keys it (the trace's state records) , false : not a usable map
+struct tex_map_src
+{
+	u32 fmt, w, h, nlev;
+	bool tmem;
+	u32 a, b;//ram address , or tmem even / odd
+	u32 tlut;//ci : tlut tmem byte address | tlut format << 20
+};
+bool tex_map_get(const tex_ctx* t, u32 map, tex_map_src* out);
+
+//golden vectors (sw/sw_gold.cpp , off the normal path) : called when the cache decodes a ram texture , w/ the
+//ram bytes it read [lo , hi)
+extern void (*tex_ram_read_hook)(u32 lo, u32 hi);
+
 //whole texture decode , for tests / other backends : w x h of fmt at ram pa -> out (w*h*4 , r g b a , row major)
 //ci formats take the palette (tlut_fmt) from tmem byte address tlut_tmem
 void tex_decode_rgba(u32 fmt, u32 pa, u32 w, u32 h, u32 tlut_fmt, u32 tlut_tmem, u8* out);

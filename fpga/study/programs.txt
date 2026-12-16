@@ -1,0 +1,21 @@
+# homebrew frame-crc programs (the hb_* ctests in CMakeLists.txt) for the texture study :
+# name dol fields trace-skip trace-count extra-args (| separated , ~ for a space , - for none)
+# trace-skip / count are xfb copies (--gx-trace-frames) : a window ending near the checked fields
+240p_menu 240p/240pSuite-1.10b.dol 141 115 6 -
+swiss swiss/swiss_r2174.dol 128 72 6 --rtc|0
+3D_CubedTileDemo grrlib/3D_CubedTileDemo/3D_CubedTileDemo.dol 31 21 6 --rtc|0
+3D_Light1 grrlib/3D_Light1/3D_Light1.dol 31 21 6 --rtc|0
+3D_Light2 grrlib/3D_Light2/3D_Light2.dol 31 21 6 --rtc|0
+3D_Light3 grrlib/3D_Light3/3D_Light3.dol 31 21 6 --rtc|0
+3D_Light4 grrlib/3D_Light4/3D_Light4.dol 31 21 6 --rtc|0
+3D_sample1 grrlib/3D_sample1/3D_sample1.dol 31 21 6 --rtc|0
+3D_sample2 grrlib/3D_sample2/3D_sample2.dol 31 19 6 --rtc|0
+3D_sample3 grrlib/3D_sample3/3D_sample3.dol 31 21 6 --rtc|0
+3D_sample4 grrlib/3D_sample4/3D_sample4.dol 31 21 6 --rtc|0
+3D_sample5 grrlib/3D_sample5/3D_sample5.dol 31 21 6 --rtc|0
+unlimited3d grrlib/unlimited3d/unlimited3d.dol 401 380 6 --rtc|0
+cube_tex opengx/cube_tex/cube_tex.dol 31 21 6 --rtc|0
+fbo opengx/fbo/fbo.dol 31 21 6 --rtc|0
+gl2gears opengx/gl2gears/gl2gears.dol 31 21 6 --rtc|0
+3D_Light1_ab grrlib/3D_Light1/3D_Light1.dol 102 90 6 --rtc|0|--input|inline:20~a+b
+3D_Light3_a grrlib/3D_Light3/3D_Light3.dol 102 90 6 --rtc|0|--input|inline:20~a
