@@ -18,6 +18,7 @@ Core design:
 - **GX FIFO**: the write-gather pipe stores into a FIFO in guest RAM. A second thread consumes it, does T&L and submits screen-space primitives to the backend.
 - **Gekko CPU**: an interpreter first. Paired singles are stored as two doubles. The dynarec comes later, with an IL that also supports a wasm backend and AOT use.
 - **Dynarec status**: P2 of `docs/dynarec/DESIGN.md` (sec. 23.5). `--cpu jit` (x86-64 hosts) runs native code for every region: the nir IR is lowered to x86-64 rows, allocated by NRA v2 (checked by its validator) and emitted into a 24 MB translation cache with linked exits and per-block timing. Memory goes through helper calls and FP/PS through interpreter calls (both P3). Every hw test and every homebrew frame CRC matches the interpreter, and `--jit-lockstep` (each block checked against the interpreter) is clean on all of them. `--cpu irint` (the IR interpreter) remains the oracle.
+- **Retail discs**: the first retail image tried (Animal Crossing, NTSC-U, an NKit image) boots through the HLE IPL and its own apploader to the Nintendo logo and the title screen ("Press START!"), with rendering, on both `--cpu interp` and `--cpu jit`. There is no sound: its audio ucode runs on the generic DSP HLE, which only keeps the mailbox handshakes going. Memory cards are not emulated.
 
 Roadmap:
 0. Portable build: CMake, platform layer, the Python opcode generator in `ovh/`
@@ -61,7 +62,7 @@ nullGC has no descendants. None of its code is known to have gone back into the 
   - `src/gc/host/`: the interfaces to the frontend: video out (VI field descriptors, frame CRC/dump, pacing), audio sink, pad state.
   - `src/gc/mem/`: guest memory (`gmem.h`), the effective address decode, the MMIO dispatch and the write-gather pipe.
   - `src/gc/gc_context.h`: the emulator context (CPU registers, hardware block state), kept in the same allocation as guest RAM.
-  - `src/gc/bootrom/`: an HLE IPL ("no BIOS"): Dolphin OS low memory and CPU state for DOLs, and a disc boot that runs the disc's apploader.
+  - `src/gc/bootrom/`: an HLE IPL ("no BIOS"): Dolphin OS low memory, the exception vectors a title can hit before its OS installs its own (a system call handler, a decrementer return) and CPU state for DOLs, and a disc boot that runs the disc's apploader.
   - `src/platform/`: threads, locks, time and page allocation. POSIX, with a PSL1GHT stub.
   - `src/frontend/sdl/`: the SDL2 window. The core does not include SDL.
 - `tools/iplfont/` generates the IPL ROM fonts (Python + Pillow), with its own Yay0 encoder.
@@ -91,7 +92,7 @@ nullGC has no descendants. None of its code is known to have gone back into the 
 - VI: timing from the registers (NTSC/PAL, interlaced/progressive, the doubled clock for 480p), VCT/HCT from the scheduler clock, DI0-DI3 display interrupts, framebuffer address/stride/size decode. Each field goes to the presenter as a descriptor (XFB address in RAM, stride, size); the SDL frontend converts YUYV to RGB on its own thread and paces to the field rate.
 - SI: 4 channels, polling synced to VI lines, COMCSR transfers; standard controllers from the SDL keyboard/game controllers or a script.
 - EXI: 3 channels with immediate and DMA transfers, the registers repeated every 0x40 bytes (libogc2 polls a transfer through that mirror); IPL device with RTC, SRAM and UART, AD16, an optional USB Gecko in slot B; memory card slots are empty. The IPL ROM reads 0 except for the two font regions, which hold our own Windows-1252 and Shift-JIS fonts (Yay0, in the layout the SDK's font loader expects), rendered by `tools/iplfont` from DejaVu Sans and Noto Sans JP.
-- DSP interface: mailboxes, CSR, 16 MB ARAM with its DMA, AI DMA into the audio sink. The DSP itself is HLE: the boot handshake, ucodes identified by a hash of their IRAM image, a generic fallback.
+- DSP interface: mailboxes, CSR, 16 MB ARAM with its DMA, AI DMA into the audio sink. The DSP itself is HLE: the boot handshake, ucodes identified by a hash of their IRAM image, a generic fallback. The generic ucode serves interrupt-driven drivers (libogc/SDK task model: DSPINT with its mails) and polled ones (the driver spins on the DSP mailbox with no DSP handler yet: the ready mail comes without DSPINT, and each batch of commands gets one answer mail when the driver polls for it).
 - AI: sample counter and AIIT interrupt computed from the scheduler clock. No DVD streaming audio.
 - DI: drive commands (inquiry, read, seek, request error, stop motor, audio status) with timing, no disc by default, a GCM image read on demand with `--disc`, which also boots it (HLE apploader run).
 

@@ -166,6 +166,93 @@ static void t_init_boot()
 	CHECK(!mail_from(&m));
 }
 
+//rom boot of a (generic hle) ucode up to D001
+static void boot_ucode()
+{
+	WriteMem16(DSPR(DSP_CSR), DSP_CSR_BOOTROM | DSP_CSR_HALT | DSP_CSR_RES);
+	run(DSP_RES_CYC);
+	WriteMem16(DSPR(DSP_CSR), DSP_CSR_BOOTROM | DSP_CSR_DSPMSK);
+	run(20000);
+	u32 m = 0;
+	CHECK(mail_from(&m) && m == 0x8071FEED);
+	g_fill(0x1000, 0x5A, 256);
+	static const u32 boot[] = {
+		0x80F3A001, 0x80001000,
+		0x80F3A002, 256,
+		0x80F3C002, 0,
+		0x80F3B002, 0,
+		0x80F3D001, 0
+	};
+	for (u32 i = 0; i < 10; i++)
+	{
+		mail_to(boot[i]);
+		u32 n = 0;
+		while ((ReadMem16(DSPR(DSP_CMB_HI)) & 0x8000) && n++ < 100)
+			run(100);
+	}
+}
+
+//a driver that polls : boots the ucode and spins on the dsp mailbox w/ no dsp handler yet ,
+//then sends a command and spins for the answer
+//the up mail comes w/o DSPINT (else an interrupt nobody acks) , the answer too
+static void t_poll_boot()
+{
+	gc_reset(0x80003100);
+	u32 m = 0;
+	boot_ucode();
+	WriteMem32(0xCC003004, PI_INT_DSP);
+	u32 n = 0;
+	while (!mail_from(&m) && n++ < 1000)
+		run(50);
+	CHECK(n < 1000 && m == 0xDCD10000);
+	CHECK(!(csr() & DSP_CSR_DSPINT));
+	CHECK(pi_irq_active() == 0);
+	//nothing sent , polling gets nothing
+	for (n = 0; n < 50; n++)
+	{
+		CHECK(!mail_from(&m));
+		run(100);
+	}
+	//a 3 word command (each taken before the next , like the drivers do) , then the poll
+	mail_to(0x81000002);
+	run(2000);
+	CHECK(!(ReadMem16(DSPR(DSP_CMB_HI)) & 0x8000));
+	mail_to(0x80001000);
+	run(2000);
+	mail_to(0x00000020);
+	run(2000);
+	CHECK(!(ReadMem16(DSPR(DSP_CMB_HI)) & 0x8000));
+	n = 0;
+	while (!mail_from(&m) && n++ < 1000)
+		run(50);
+	CHECK(n < 1000 && (m >> 31));
+	CHECK(!(csr() & DSP_CSR_DSPINT));
+	CHECK(pi_irq_active() == 0);
+	//one answer per batch
+	run(20000);
+	CHECK(!mail_from(&m));
+	run(20000);
+	CHECK(!mail_from(&m));
+	WriteMem32(0xCC003004, 0);
+
+	//not polled while it boots (an interrupt driven driver) : DSPINT w/ the up mail , no answers
+	gc_reset(0x80003100);
+	boot_ucode();
+	run(20000);
+	CHECK(csr() & DSP_CSR_DSPINT);
+	CHECK(mail_from(&m) && m == 0xDCD10000);
+	WriteMem16(DSPR(DSP_CSR), (u16)(csr() & ~DSP_CSR_RES));
+	CHECK(!(csr() & DSP_CSR_DSPINT));
+	mail_to(0x81000002);
+	run(2000);
+	CHECK(!(ReadMem16(DSPR(DSP_CMB_HI)) & 0x8000));
+	for (n = 0; n < 50; n++)
+	{
+		CHECK(!mail_from(&m));
+		run(100);
+	}
+}
+
 static void ar_dma(u32 mm, u32 ar, u32 len, bool to_mram)
 {
 	WriteMem32(DSPR(DSP_AR_MM_HI), mm);
@@ -308,6 +395,7 @@ static int dsp_tests()
 	t_csr();
 	t_rom_boot();
 	t_init_boot();
+	t_poll_boot();
 	t_aram();
 	t_aid();
 	gc_reset(0x80003100);

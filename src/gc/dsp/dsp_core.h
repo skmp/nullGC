@@ -19,6 +19,8 @@ struct dsp_core
 	void (*cpu_mail)();
 	//the cpu read the lo half of the dsp mailbox (it is free again)
 	void (*dsp_mail_read)();
+	//the cpu read the hi half of the dsp mailbox and found it empty (it polls for a mail)
+	void (*dsp_mail_poll)();
 	//csr PIINT , the cpu interrupts the dsp
 	void (*cpu_int)();
 };

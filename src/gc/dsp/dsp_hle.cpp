@@ -1,7 +1,10 @@
 //dsp core , hle : no dsp code runs
 //models what the dsp side does at boot (the rom loader handshake , the init code started from aram) ,
 //identifies an uploaded ucode by the crc32 of its iram image and hands it to a per ucode hle ,
-//unknown ucodes get a generic one that keeps the mailbox handshakes going
+//unknown ucodes get a generic one that keeps the mailbox handshakes going , for both kinds of driver :
+//interrupt driven (the libogc/sdk task model : DSPINT w/ the mails) and polled (the driver boots the
+//ucode and spins on the dsp mailbox w/ no dsp handler installed yet , then sends commands and spins
+//for an answer)
 #include "dsp.h"
 #include "dsp_core.h"
 #include "gc/gc_context.h"
@@ -48,6 +51,8 @@ enum
 #define ROM_ENTRY 6
 //ucode task protocol : the mail a ucode sends when it is up (w/ DSPINT)
 #define TASK_INIT 0xDCD10000
+//generic ucode : its answer to a polled command (any mail , the drivers that poll only wait for one)
+#define GEN_ACK 0x80000001
 
 #define IRAM_SIZE 0x2000
 //init code boot : the bytes hashed from aram 0 , the size of the bootstrap dma libogc/sdk do there
@@ -61,17 +66,19 @@ struct hle_ucode
 	void (*init)();
 	void (*mail)(u32 m);
 	void (*cpu_int)();
+	void (*poll)();//the cpu polls the dsp mailbox (empty)
 };
 
 static void gen_init();
 static void gen_mail(u32 m);
 static void gen_cpu_int();
+static void gen_poll();
 
 //no ucode has its own hle yet
 static const hle_ucode hle_ucodes[] = {
-	{ 0, 0, 0, 0, 0 },
+	{ 0, 0, 0, 0, 0, 0 },
 };
-static const hle_ucode hle_generic = { 0, "generic", gen_init, gen_mail, gen_cpu_int };
+static const hle_ucode hle_generic = { 0, "generic", gen_init, gen_mail, gen_cpu_int, gen_poll };
 
 static const hle_ucode* hle_cur()
 {
@@ -151,6 +158,8 @@ static void rom_launch()
 	else
 		printf("dsp: ucode %s\n", hle_ucodes[hle.ucode].name);
 	hle.st = HLE_UCODE_BOOT;
+	hle.polled = 0;
+	hle.taken = 0;
 }
 
 static void rom_mail(u32 m)
@@ -248,13 +257,33 @@ static void hle_event(u32 what, u32 late)
 }
 
 //generic ucode : says it is up , takes every mail , ignores cpu interrupts
+//the up mail comes w/ DSPINT unless the cpu is polling for it : a driver that polls has no dsp
+//handler yet , DSPINT would be an interrupt nobody acks (external exceptions forever)
+//a polled driver gets an answer once it polls after sending mails (gen_poll) , an interrupt driven one
+//none (as before)
+//not hw behaviour : a real dsp raises DSPINT at boot or not depending only on its ucode , never on what the
+//cpu reads , the poll check stands in for per ucode knowledge (ucodes of the polled family don't raise it)
+//an interrupt driven driver that reads DMB_HI in the boot window would lose its DSPINT , none seen so far
+//once the polled family gets its own hle (picked by protocol behaviour , no hash of game bytes) drop this
+//or narrow it (polls after the last boot mail only , several polls in a row)
 static void gen_init()
 {
-	hle_send(TASK_INIT, true);
+	hle_send(TASK_INIT, !hle.polled);
 }
 
 static void gen_mail(u32 m)
 {
+	hle.taken++;
+}
+
+static void gen_poll()
+{
+	if (hle.polled && hle.taken && !hle.outq_n)
+	{
+		hle.taken = 0;
+		hle_send(GEN_ACK, false);
+		hle_kick();
+	}
 }
 
 static void gen_cpu_int()
@@ -296,6 +325,14 @@ static void hle_dsp_mail_read()
 	hle_kick();
 }
 
+static void hle_dsp_mail_poll()
+{
+	if (hle.st == HLE_UCODE_BOOT)
+		hle.polled = 1;
+	else if (hle.st == HLE_UCODE)
+		hle_cur()->poll();
+}
+
 static void hle_cpu_int()
 {
 	if (hle.st == HLE_UCODE)
@@ -309,5 +346,6 @@ const dsp_core dsp_core_hle = {
 	hle_halt,
 	hle_cpu_mail,
 	hle_dsp_mail_read,
+	hle_dsp_mail_poll,
 	hle_cpu_int,
 };

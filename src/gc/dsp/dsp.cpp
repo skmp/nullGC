@@ -270,6 +270,8 @@ static u16 dsp_r16_x(u32 off, bool side)
 	case DSP_CMB_LO:
 		return (u16)dsp.cmb;
 	case DSP_DMB_HI:
+		if (side && !dsp.dmb_valid)
+			core->dsp_mail_poll();
 		return (u16)(((dsp.dmb >> 16) & 0x7FFF) | (dsp.dmb_valid ? 0x8000 : 0));
 	case DSP_DMB_LO:
 		if (side && dsp.dmb_valid)
