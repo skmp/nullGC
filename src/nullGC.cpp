@@ -41,6 +41,7 @@ static void usage()
 	printf("  --ipl-font-off      no ipl rom fonts (the whole rom reads 0)\n");
 	printf("  --gx-inline         run the gx fifo consumer on the cpu thread (deterministic)\n");
 	printf("  --gx-watermarks     cp fifo hi/lo watermark interrupts\n");
+	printf("  --gx-spin US        threaded gx : spin up to US us (<= 10000) before sleeping on a handoff (default : auto)\n");
 	printf("  --gx-backend name   gx backend : sw (default) , null , webgpu , sw+webgpu (compare , webgpu builds)\n");
 	printf("  --gx-compare m      sw+webgpu : compare the efbs after every draw/op/sync (every) or sync (sync , default)\n");
 	printf("  --gx-compare-dump p sw+webgpu : dump both efbs as p_sw.ppm , p_webgpu.ppm (+ _z) on the first mismatch\n");
@@ -173,6 +174,11 @@ int main(int argc, char* argv[])
 			cfg->gx_inline = true;
 		else if (strcmp(a, "--gx-watermarks") == 0)
 			cfg->gx_watermarks = true;
+		else if (strcmp(a, "--gx-spin") == 0 && more && num_arg(argv[i + 1], &n) && n <= 10000)
+		{
+			cfg->gx_spin = (s32)n;
+			i++;
+		}
 		else if (strcmp(a, "--gx-backend") == 0 && more)
 			cfg->gx_backend = argv[++i];
 		else if (strcmp(a, "--gx-compare") == 0 && more)

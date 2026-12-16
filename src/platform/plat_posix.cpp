@@ -9,6 +9,9 @@
 #include <time.h>
 #include <pthread.h>
 #include <unistd.h>
+#include <sched.h>
+#include <stdio.h>
+#include <string.h>
 #include <sys/mman.h>
 
 //threads
@@ -49,6 +52,10 @@ u32 plat_thread_join(plat_thread* t)
 	u32 rv = t->rv;
 	free(t);
 	return rv;
+}
+void plat_thread_yield()
+{
+	sched_yield();
 }
 
 //mutex
@@ -144,6 +151,67 @@ void plat_sleep_us(u32 us)
 	ts.tv_nsec = (long)(us % 1000000) * 1000;
 	while (nanosleep(&ts, &ts) != 0 && errno == EINTR)
 		;
+}
+//cgroup v2 cpu.max of the own group and its parents : the smallest quota/period , rounded up , ~0 if none
+static u32 cgroup_cpus()
+{
+	u32 r = ~0u;
+#ifdef __linux__
+	char path[512], line[256];
+	FILE* f = fopen("/proc/self/cgroup", "r");
+	if (!f)
+		return r;
+	path[0] = 0;
+	while (fgets(line, sizeof(line), f))
+	{
+		if (strncmp(line, "0::", 3) == 0)
+		{
+			snprintf(path, sizeof(path), "/sys/fs/cgroup%s", line + 3);
+			break;
+		}
+	}
+	fclose(f);
+	size_t l = strlen(path);
+	while (l && (path[l - 1] == '\n' || path[l - 1] == '/'))
+		path[--l] = 0;
+	while (l >= 14)
+	{
+		char fn[600];
+		snprintf(fn, sizeof(fn), "%s/cpu.max", path);
+		f = fopen(fn, "r");
+		if (f)
+		{
+			unsigned long q, p;
+			if (fscanf(f, "%lu %lu", &q, &p) == 2 && p)
+			{
+				unsigned long n = (q + p - 1) / p;
+				if (n < r)
+					r = n ? (u32)n : 1;
+			}
+			fclose(f);
+		}
+		char* sl = strrchr(path, '/');
+		if (!sl)
+			break;
+		*sl = 0;
+		l = (size_t)(sl - path);
+	}
+#endif
+	return r;
+}
+//the cpus this process can run on : affinity mask (taskset , cpusets) , cgroup quota , online count
+u32 plat_cpu_count()
+{
+	long n = sysconf(_SC_NPROCESSORS_ONLN);
+#ifdef __linux__
+	cpu_set_t cs;
+	if (sched_getaffinity(0, sizeof(cs), &cs) == 0)
+		n = CPU_COUNT(&cs);
+#endif
+	u32 q = cgroup_cpus();
+	if (n > 0 && (u32)n > q)
+		n = q;
+	return n > 1 ? (u32)n : 1;
 }
 u64 plat_time_us()
 {

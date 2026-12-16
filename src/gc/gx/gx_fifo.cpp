@@ -1,5 +1,9 @@
 //cp fifo consumer : the gx thread (or inline drain) , doorbell , park handshake , back pressure ,
 //cp sr/pointers for the cpu , efb aperture sync
+//threaded : the cpu waits for the consumer at every point it can observe it (pe/cp/pi reads , interrupt
+//checks , vi fields , efb access) , the gx takes no emulated time . which commands raise or write ram is only
+//known once they ran , so the waits stay (skipping one would need the cpu to parse the stream) ; they are
+//made cheap instead : both sides spin a while (spin_us) before the condvars , wake ups only for a waiter
 #include "gx.h"
 #include "gx_cp.h"
 #include "gx_fifo.h"
@@ -24,6 +28,14 @@
 #define PUBLISH_BYTES 1024
 //rings smaller than this never block the producer (a command could be bigger than the room left)
 #define RING_MIN_BLOCK 256
+//--gx-spin auto , us : a handoff (sync , doorbell) is a few hundred ns while the other side spins , a condvar
+//round trip 10-100 us (two wake ups) , gl2gears syncs ~500 times a field . covers the gaps between the
+//cpu's bursts and the gx's short drains , a core idles at most this long after its last work before it sleeps
+#define SPIN_US 50
+
+//sh.cpu_waiting
+#define CPUW_ROOM 1//gx_fifo_reserve : wake at every publish
+#define CPUW_IDLE 2//idle_wait : wake when the consumer is idle
 
 gx_backend* gx_be;
 bool gx_be_failed;
@@ -34,6 +46,7 @@ static plat_cond* cpu_cv;//cpu waits : room , idle , parked
 static plat_thread* gx_thr;
 static bool gx_inline;
 static bool gx_running;
+static u32 spin_us;//0 : no spin (one usable host cpu)
 
 //consumer side , gx thread (or the cpu thread inline)
 static u32 rd;//read pointer , published as sh.rptr
@@ -135,7 +148,8 @@ static void publish()
 	u32 d = __atomic_sub_fetch(&sh.dist, pend, __ATOMIC_SEQ_CST);
 	pend = 0;
 	wm_update(d);
-	if (!gx_inline && ld_sc(&sh.cpu_waiting))
+	//idle waits are woken by the consumer loop , once
+	if (!gx_inline && ld_sc(&sh.cpu_waiting) == CPUW_ROOM)
 		wake_cpu();
 }
 
@@ -269,7 +283,7 @@ static bool gx_drain_run()
 			bp_hit();
 			break;
 		}
-		if (pend >= PUBLISH_BYTES || (!gx_inline && ld(&sh.cpu_waiting)))
+		if (pend >= PUBLISH_BYTES || (!gx_inline && ld(&sh.cpu_waiting) == CPUW_ROOM))
 			publish();
 	}
 	publish();
@@ -288,6 +302,26 @@ static bool gx_drain()
 	return any;
 }
 
+//threaded handoffs spin (pause/yield) up to spin_us before the condvar , every 256 turns the clock is read
+//and the core offered to another thread (the other side , if it shares this core w/ the spinner)
+#define SPIN_WHILE(cond) \
+	do \
+	{ \
+		if (!spin_us || !(cond)) \
+			break; \
+		u64 t0_ = plat_time_us(); \
+		for (u32 i_ = 1; (cond); i_++) \
+		{ \
+			plat_cpu_relax(); \
+			if (!(i_ & 255)) \
+			{ \
+				if (plat_time_us() - t0_ >= spin_us) \
+					break; \
+				plat_thread_yield(); \
+			} \
+		} \
+	} while (0)
+
 //gx thread
 static u32 gx_thread(void* param)
 {
@@ -296,7 +330,19 @@ static u32 gx_thread(void* param)
 	for (;;)
 	{
 		st_sc(&sh.busy, 0);
-		plat_cond_broadcast(cpu_cv);
+		if (ld(&sh.cpu_waiting))
+			plat_cond_broadcast(cpu_cv);
+		//nothing to do : spins unlocked (the cpu can sync/park) w/o announcing sleep , so the producer
+		//doesn't ring , until dist moves or an unpark (atomics only , the config is read under the lock) .
+		//both are read before can_run looks : a burst or a park/unpark in between ends the spin at once
+		u32 d = ld_sc(&sh.dist);
+		u32 k = ld_sc(&sh.kick);
+		if (spin_us && !ld(&sh.stop) && (ld(&sh.park) || !can_run()))
+		{
+			plat_mutex_unlock(gx_mtx);
+			SPIN_WHILE(ld(&sh.dist) == d && ld(&sh.kick) == k && !ld(&sh.park) && !ld(&sh.stop));
+			plat_mutex_lock(gx_mtx);
+		}
 		//doorbell : sleeping is announced before the last look at dist , the producer looks at
 		//sleeping after moving dist (both seq_cst) , so one of them sees the other
 		for (;;)
@@ -332,6 +378,7 @@ void gx_start()
 	if (gx_running || gx_inline)
 		return;
 	st(&sh.stop, 0);
+	spin_us = gc_cfg.gx_spin >= 0 ? (u32)gc_cfg.gx_spin : (plat_cpu_count() > 1 ? SPIN_US : 0);
 	gx_thr = plat_thread_create(gx_thread, 0);
 	if (!gx_thr)
 	{
@@ -376,8 +423,9 @@ void gx_fifo_reserve()
 				break;
 			continue;
 		}
+		SPIN_WHILE(ld(&sh.dist) + GP_BURST > sh.size && can_run());
 		plat_mutex_lock(gx_mtx);
-		st_sc(&sh.cpu_waiting, 1);
+		st_sc(&sh.cpu_waiting, CPUW_ROOM);
 		d = ld_sc(&sh.dist);
 		if (d + GP_BURST > sh.size && can_run())
 			plat_cond_wait(cpu_cv, gx_mtx);
@@ -450,13 +498,22 @@ u32 gx_cp_dist()
 	return ld(&sh.dist);
 }
 
-//threaded : waits (lock held) until the consumer did all it can , the state the cpu then sees is the
-//one inline mode has after its drain at every burst
+//the consumer has work or is in a drain
+static bool gx_active()
+{
+	return ld_sc(&sh.busy) || (!ld(&sh.park) && can_run());
+}
+
+//threaded : waits until the consumer did all it can , the state the cpu then sees is the one inline mode
+//has after its drain at every burst . spins unlocked first (the consumer takes the lock to go idle) ,
+//returns w/ the lock held
 static void idle_wait()
 {
-	while (ld_sc(&sh.busy) || (!ld(&sh.park) && can_run()))
+	SPIN_WHILE(gx_active());
+	plat_mutex_lock(gx_mtx);
+	while (gx_active())
 	{
-		st_sc(&sh.cpu_waiting, 1);
+		st_sc(&sh.cpu_waiting, CPUW_IDLE);
 		plat_cond_wait(cpu_cv, gx_mtx);
 	}
 	st(&sh.cpu_waiting, 0);
@@ -468,7 +525,6 @@ void gx_park()
 {
 	if (!gx_running)
 		return;
-	plat_mutex_lock(gx_mtx);
 	idle_wait();
 	st(&sh.park, 1);
 }
@@ -482,6 +538,8 @@ void gx_unpark()
 		return;
 	}
 	st(&sh.park, 0);
+	//a consumer spinning since before the park didn't see it , nor the signal
+	__atomic_add_fetch(&sh.kick, 1, __ATOMIC_SEQ_CST);
 	plat_cond_signal(gx_cv);
 	plat_mutex_unlock(gx_mtx);
 }
@@ -551,7 +609,6 @@ void gx_poll()
 	}
 	if (!gx_running || (!can_run() && !ld_sc(&sh.busy)))
 		return;
-	plat_mutex_lock(gx_mtx);
 	idle_wait();
 	plat_mutex_unlock(gx_mtx);
 }
@@ -566,7 +623,6 @@ void gx_sync()
 		gx_tri_flush();
 		return;
 	}
-	plat_mutex_lock(gx_mtx);
 	idle_wait();
 	gx_tri_flush();
 	plat_mutex_unlock(gx_mtx);
