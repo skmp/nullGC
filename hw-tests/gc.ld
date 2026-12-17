@@ -14,7 +14,7 @@ PHDRS
 
 SECTIONS
 {
-	. = 0x80003100;
+	. = DEFINED(T_BASE) ? T_BASE : 0x80003100;
 	.text :
 	{
 		KEEP(*(.init))
