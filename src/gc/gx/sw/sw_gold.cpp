@@ -444,7 +444,7 @@ static u32 state_hdr(const gx_snap* st)
 
 static INLINE u32 prim_words(const gx_prim* p)
 {
-	return 21 + 12 * ((p->flags >> GX_PF_NCOL_SH) & 3) + 9 * (p->flags & GX_PF_NTEX);
+	return 21 + 12 * ((p->flags >> GX_PF_NCOL_SH) & 3) + 18 * (p->flags & GX_PF_NTEX);
 }
 
 static INLINE u32 prim_tiles(const gx_prim* p)
@@ -471,22 +471,18 @@ static void prim_put(const gx_prim* p, u32 hdr)
 		w[2 + k] = (u32)p->e[k];
 		w[5 + k] = (u32)p->dx[k];
 		w[8 + k] = (u32)p->dy[k];
-		w[14 + k] = p->n[k];
-		w[17 + k] = (u32)p->z[k];
 	}
-	w[11] = (p->flags & 0xFFFF) | (p->bias & 7) << 16;
-	w[12] = p->area;
+	w[11] = (p->flags & 0xFFFFFF) | (p->bias & 7) << 24;
+	w[12] = p->tk[0];
 	w[13] = hdr;
-	w[20] = p->tsh;
+	w[14] = p->tk[1];
+	//the planes , all u32 words , in struct order
+	memcpy(w + 15, &p->z, 6 * 4);
 	u32 i = 21;
-	for (u32 c = 0; c < ncol; c++)
-		for (u32 j = 0; j < 4; j++)
-			for (u32 k = 0; k < 3; k++)
-				w[i++] = (u32)p->c[c][j][k];
-	for (u32 t = 0; t < ntex; t++)
-		for (u32 j = 0; j < 3; j++)
-			for (u32 k = 0; k < 3; k++)
-				w[i++] = (u32)p->t[t][j][k];
+	memcpy(w + i, p->c, ncol * 12 * 4);
+	i += ncol * 12;
+	memcpy(w + i, p->t, ntex * 18 * 4);
+	i += ntex * 18;
 	s_prim.n += i;
 	for (s32 ty = p->y0 / GX_TILE; ty <= p->y1 / GX_TILE; ty++)
 		for (s32 tx = p->x0 / GX_TILE; tx <= p->x1 / GX_TILE; tx++)

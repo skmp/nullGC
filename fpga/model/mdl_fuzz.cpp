@@ -1,4 +1,5 @@
-//differential fuzz (gx_model --fuzz n) : the model's texture unit , pe and copy unit against the sw renderer's
+//differential fuzz (gx_model --fuzz n) : the model's setup unit and plane evaluation against setup.cpp on random
+//triangles (slivers , lines , extreme depths and coordinates) , its texture unit , pe and copy unit against the sw renderer's
 //functions (tex_sample , sw_pe_quad , sw_copy) on random state , the parts homebrew programs leave out (every
 //texture format , tlut format , wrap / filter / mip mode , level outside ram , blend / subtract / logic , dither ,
 //dst alpha , fog , efb formats , every copy format , box filter , gamma , y scale , z source , intensity , clears
@@ -9,6 +10,7 @@
 #include "gc/gx/sw/sw_int.h"
 #include "gc/gx/tex/tex_int.h"
 #include "gc/mem/gmem.h"
+#include <math.h>
 
 static u64 rs;
 
@@ -74,7 +76,7 @@ static void fuzz_tex(mdl* m, tex_ctx* tx, u32 iters)
 			s32 sc = rn(4) ? 1 << rn(12) : rn(1 << 20);
 			s32 bs = (s32)rn(1 << 17) - (1 << 16), bt = (s32)rn(1 << 17) - (1 << 16);
 			if (!rn(8))
-				bs <<= 7, bt <<= 7;
+				bs *= 128, bt *= 128;
 			for (u32 i = 0; i < 4; i++)
 			{
 				c[i][0] = bs + (s32)(i & 1) * sc + (s32)rn(1 + sc / 4);
@@ -97,6 +99,203 @@ static void fuzz_tex(mdl* m, tex_ctx* tx, u32 iters)
 					break;
 				}
 		}
+	}
+}
+
+//setup and planes : a random triangle through mdl_su_prim and gx_prim_setup , then the prim's pixels in a few tiles it
+//touches through the walker / attribute unit and gx_px_*
+static f32 rf(s32 lo, s32 hi)//2^lo .. 2^hi
+{
+	return ldexpf(1.0f + (f32)rn(1 << 23) / (1 << 23), lo + (s32)rn((u32)(hi - lo)));
+}
+static f32 rodd(f32 v)//rarely something that isn't a number a game sends
+{
+	static const u32 b[] = { 0, 0x80000000, 0x7F800000, 0xFF800000, 0x7FC00000, 1, 0x807FFFFF, 0x7F7FFFFF, 0x00800000 };
+	if (!rn(200))
+		memcpy(&v, &b[rn(9)], 4);
+	return v;
+}
+
+static void rtri(gx_tri* t, gx_rs* rs)
+{
+	memset(rs, 0, sizeof(*rs));
+	rs->ofs_x = rn(4) ? 342 : (s32)rn(1024) * 2;
+	rs->ofs_y = rn(4) ? 342 : (s32)rn(1024) * 2;
+	rs->sc_x1 = GX_EFB_W - 1;
+	rs->sc_y1 = GX_EFB_H - 1;
+	if (!rn(3))
+	{
+		rs->sc_x0 = (s32)rn(GX_EFB_W);
+		rs->sc_y0 = (s32)rn(GX_EFB_H);
+		rs->sc_x1 = rs->sc_x0 + (s32)rn((u32)(GX_EFB_W - rs->sc_x0));
+		rs->sc_y1 = rs->sc_y0 + (s32)rn((u32)(GX_EFB_H - rs->sc_y0));
+	}
+	rs->ntex = rn(4) ? rn(3) : rn(9);
+	rs->ncol = rn(3);
+	for (u32 i = 0; i < 16; i++)
+		rs->tcs[i >> 1][i & 1] = rn(3) ? 1u << rn(11) : 1 + rn(rn(8) ? 1024 : 65536);
+	//position : a size from under a pixel to the whole 14 bit space , sometimes a sliver
+	u32 sz = 8u << rn(12), sliver = rn(4) == 0;
+	s32 bx = (rs->ofs_x + (s32)rn(GX_EFB_W)) * GX_SU_ONE, by = (rs->ofs_y + (s32)rn(GX_EFB_H)) * GX_SU_ONE;
+	s32 dx = (s32)rn(sz) - (s32)(sz / 2), dy = (s32)rn(sz) - (s32)(sz / 2);
+	bool same = rn(2), qone = rn(4) != 0, qsame = rn(2);
+	s32 te = (s32)rn(24) - 14, we = (s32)rn(40) - 20, wr = 1 + (s32)rn(rn(4) ? 4 : 24);
+	f32 w = rf(we, we + wr), q = rf(-4, 4);
+	for (u32 k = 0; k < 3; k++)
+	{
+		gx_svtx* v = &t->v[k];
+		v->x = bx + (sliver ? dx * (s32)k + (s32)rn(5) - 2 : (s32)rn(sz) - (s32)(sz / 2));
+		v->y = by + (sliver ? dy * (s32)k + (s32)rn(5) - 2 : (s32)rn(sz) - (s32)(sz / 2));
+		//the xf's clamp , corners of widened lines up to 255 outside
+		v->x = mdl_clampi(v->x, -255, GX_SU_MAX + 255);
+		v->y = mdl_clampi(v->y, -255, GX_SU_MAX + 255);
+		v->z = rodd(rn(8) ? (f32)rn(1 << 24) : (f32)(rn(2) * 0xFFFFFF));
+		v->w = rodd(same ? w : rf(we, we + wr));
+		for (u32 i = 0; i < 8; i++)
+			v->clr[i >> 2][i & 3] = rodd(rn(8) ? (f32)rn(65536) / 256 : (f32)rn(2) * 255);
+		for (u32 i = 0; i < 8; i++)
+		{
+			for (u32 j = 0; j < 2; j++)
+			{
+				f32 s = rn(8) ? rf(te - 4, te) : (f32)((s32)rn(9) - 4);
+				v->tex[i][j] = rodd(rn(2) ? s : -s);
+			}
+			v->tex[i][2] = rodd(qone ? 1.0f : qsame ? q
+			                                        : (rn(8) ? 1.0f : -1.0f) * rf(-4, 4));
+		}
+	}
+}
+
+static u32 su_px, su_tri;
+static void fuzz_su(u32 iters)
+{
+	for (u32 q = 1 << 20; q < 1 << 21; q++)
+		if (mdl_rcp21(q) != ((u64)1 << 41) / q)
+		{
+			fail("rcp21 : not floor(2^41 / q)");
+			break;
+		}
+	for (u32 it = 0; it < iters; it++)
+	{
+		gx_tri t;
+		gx_rs rs;
+		rtri(&t, &rs);
+		gx_prim p, o;
+		char e[200];
+		memset(&p, 0, sizeof(p));
+		bool ok = gx_prim_setup(&rs, &t, &p);
+		if (mdl_su_prim(&rs, &t, &o) != ok)
+			fail("setup : one drops the triangle");
+		if (!ok)
+			continue;
+		su_tri++;
+		//the z plane : the unit keeps 48 bits
+		gx_prim z = p;
+		u32* zw = z.z.k;
+		for (u32 i = 1; i < 6; i += 2)
+			zw[i] = (u32)(s32)(s16)zw[i];
+		if (memcmp(&z, &o, sizeof(z)))
+		{
+			u32 i = 0;
+			while (((u32*)&z)[i] == ((u32*)&o)[i])
+				i++;
+			snprintf(e, sizeof(e), "setup iter %u : word %u : setup.cpp %08X unit %08X", it, i, ((u32*)&z)[i], ((u32*)&o)[i]);
+			fail(e);
+		}
+		for (u32 n = 0; n < 3; n++)
+		{
+			s32 X0 = (p.x0 + (s32)rn((u32)(p.x1 - p.x0 + 1))) & ~31, Y0 = (p.y0 + (s32)rn((u32)(p.y1 - p.y0 + 1))) & ~31;
+			s32 y0 = p.y0 > Y0 ? p.y0 : Y0, y1 = p.y1 < Y0 + 31 ? p.y1 : Y0 + 31;
+			mdl_walk w;
+			mdl_att a;
+			mdl_walk_start(&w, &p, X0, y0);
+			mdl_att_start(&a, &p, X0, Y0);
+			u32 cov[32] = {}, nb = 0;
+			for (s32 y = y0; y <= y1; y++, mdl_walk_next(&w))
+			{
+				u32 lz[32], in = mdl_walk_row(&w, &p, lz);
+				for (s32 x = p.x0 > X0 ? p.x0 : X0; x <= p.x1 && x < X0 + 32; x++)
+				{
+					s32 ev[3];
+					gx_px_edges(&p, x, y, ev);
+					bool c = gx_px_in(&p, ev);
+					nb += c != (in >> (x & 31) & 1) || (c && lz[x & 31] != gx_px_z(&p, x, y));
+					cov[y & 31] |= (u32)c << (x & 31);
+				}
+			}
+			for (u32 i = 0; i < 256; i++)
+			{
+				u32 qx = i & 15, qy = i >> 4, m = (cov[qy * 2] >> (qx * 2) & 3) | (cov[qy * 2 + 1] >> (qx * 2) & 3) << 2;
+				if (!m)
+					continue;
+				gx_quad q;
+				mdl_att_quad(&a, &p, qx, qy, m, &q);
+				for (u32 k = 0; k < 4; k++)
+				{
+					s32 x = X0 + (s32)(qx * 2 + GX_QUAD_PX(k)), y = Y0 + (s32)(qy * 2 + GX_QUAD_PY(k)), tc[2];
+					su_px += m >> k & 1;
+					nb += (m >> k & 1) && q.z[k] != gx_px_z(&p, x, y);
+					for (u32 c = 0; c < rs.ncol * 4; c++)
+						nb += q.clr[c >> 2][k][c & 3] != gx_px_color(&p, c >> 2, c & 3, x, y);
+					for (u32 c = 0; c < rs.ntex; c++)
+					{
+						gx_px_tc(&p, c, x, y, tc);
+						nb += memcmp(tc, q.tc[c][k], 8) != 0;
+					}
+				}
+			}
+			if (nb)
+			{
+				snprintf(e, sizeof(e), "planes iter %u : tile %d,%d : %u values differ", it, X0, Y0, nb);
+				fail(e);
+			}
+		}
+	}
+	if (mdl_ms.wide)
+		fail("an operand didn't fit its multiplier");
+}
+
+//the products of one triangle , one prim in a tile , one pixel , by what it has
+void mdl_mults()
+{
+	static const char* nm[] = { "no attributes", "1 color", "1 texcoord , w equal", "1 texcoord , divide" };
+	printf("products (18x18 + 27x27) : setup unit , isp start a tile , tsp start a tile , a textured pixel's divide\n");
+	for (u32 i = 0; i < 4; i++)
+	{
+		gx_tri t;
+		gx_rs rs;
+		memset(&t, 0, sizeof(t));
+		memset(&rs, 0, sizeof(rs));
+		rs.sc_x1 = rs.sc_y1 = 31;
+		rs.ncol = i == 1;
+		rs.ntex = i >= 2;
+		rs.tcs[0][0] = rs.tcs[0][1] = 64;
+		for (u32 k = 0; k < 3; k++)
+		{
+			t.v[k].x = k == 1 ? 384 : 0;
+			t.v[k].y = k == 2 ? 384 : 0;
+			t.v[k].w = i == 3 ? (f32)(1 + k) : 1;
+			t.v[k].tex[0][0] = (f32)(k + 1) * 0.3f;
+			t.v[k].tex[0][1] = (f32)(k + 1) * 0.7f;
+			t.v[k].tex[0][2] = 1;
+		}
+		memset(&mdl_ms, 0, sizeof(mdl_ms));
+		gx_prim p;
+		mdl_walk w;
+		mdl_att a;
+		gx_quad q;
+		mdl_su_prim(&rs, &t, &p);
+		mdl_walk_start(&w, &p, 0, 0);
+		mdl_att_start(&a, &p, 0, 0);
+		mdl_att_quad(&a, &p, 0, 0, 15, &q);
+		u64 s[2] = {};
+		for (u32 u = MU_SU; u <= MU_SU_TP; u++)
+			for (u32 k = 0; k < 2; k++)
+				s[k] += mdl_ms.n[u][k];
+		printf("  %-22s setup %3llu + %3llu , isp %llu + %llu , tsp %llu + %llu , pixel %llu + %llu\n", nm[i], (unsigned long long)s[0],
+		       (unsigned long long)s[1], (unsigned long long)mdl_ms.n[MU_ISP][0], (unsigned long long)mdl_ms.n[MU_ISP][1],
+		       (unsigned long long)mdl_ms.n[MU_ATT][0], (unsigned long long)mdl_ms.n[MU_ATT][1],
+		       (unsigned long long)mdl_ms.n[MU_DIV][0] / 4, (unsigned long long)mdl_ms.n[MU_DIV][1] / 4);
 	}
 }
 
@@ -273,6 +472,9 @@ u32 mdl_fuzz(u32 iters, u32 seed, bool verbose)
 {
 	fz_verbose = verbose;
 	rs = 0x9E3779B97F4A7C15ull ^ seed;
+	fuzz_su(iters * 50);
+	u32 fs = fails;
+	printf("gx_model fuzz: setup : %u triangles , %u pixels\n", su_tri, su_px);
 	gc_config_init(&gc_cfg);
 	gc_cfg.gx_inline = true;
 	gc_set_cpu_core(GC_CPU_INTERPRETER);
@@ -304,12 +506,12 @@ u32 mdl_fuzz(u32 iters, u32 seed, bool verbose)
 	tex_ctx* tx = tex_create();
 	fuzz_tex(m, tx, iters);
 	tex_destroy(tx);
-	u32 ft = fails;
+	u32 ft = fails - fs;
 	fuzz_pe(m, iters * 16);
-	u32 fp = fails - ft;
+	u32 fp = fails - fs - ft;
 	fuzz_copy(m, iters / 4 ? iters / 4 : 1);
-	u32 fc = fails - ft - fp;
-	printf("gx_model fuzz: %u iterations , seed %u : texture %u , pe %u , copy %u : %u failures\n", iters, seed, ft, fp, fc, fails);
+	u32 fc = fails - fs - ft - fp;
+	printf("gx_model fuzz: %u iterations , seed %u : setup %u , texture %u , pe %u , copy %u : %u failures\n", iters, seed, fs, ft, fp, fc, fails);
 	mdl_term(m);
 	delete m;
 	gc_term();

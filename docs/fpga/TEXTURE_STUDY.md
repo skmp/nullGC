@@ -29,7 +29,7 @@ A 64-bit DDR3 port at 160 ns with a 64-deep queue is better than SDRAM at any cl
 
 Homebrew texture traffic is small. The median program fetches 28 KB per frame and the heaviest 1.7 MB (fbo, 107 MB/s at 60 fps; Table 3). On a 100 MHz engine, the 64-bit DDR3 port is less than 51% busy with texture fills in every program.
 
-The texture fills are not the only DDR3 traffic. The engine also reads its command stream over the same port: tile lists, prim records (re-read for every tile a prim touches) and state records (Table 3b, section 3.3). Summed over the programs that is 13.8 MB a frame against 5.7 MB of texture fills. In the grrlib lighting demos (5,000-11,000 small triangles a frame) the prim records are 0.6-1.7 MB a frame against 12-32 KB of texture fills, and they raise the port's busy share from 13-23% to 28-69%. 3D_sample3's states (2.9 MB a frame, an upper bound: section 6) make it 35% slower. The DDR3 port has headroom for textures, but much less than the texture fills alone suggest.
+The texture fills are not the only DDR3 traffic. The engine also reads its command stream over the same port: tile lists, prim records (re-read for every tile a prim touches) and state records (Table 3b, section 3.3). Summed over the programs that is 15.4 MB a frame against 5.7 MB of texture fills. In the grrlib lighting demos (5,000-11,000 small triangles a frame) the prim records are 0.7-2.0 MB a frame against 12-32 KB of texture fills, and they raise the port's busy share from 13-23% to 31-73%. 3D_sample3's states (2.9 MB a frame, an upper bound: section 6) make it 37% slower. The DDR3 port has headroom for textures, but much less than the texture fills alone suggest.
 
 **2. Placement: read textures straight from guest RAM in DDR3**, through a block RAM cache fed by the queue's prefetcher. Do not copy textures into SDRAM. This was the working hypothesis, and the data supports it. A copy in SDRAM would also need upload traffic, and it would need coherence with EFB-to-texture copies, which this model does not even charge for (section 6).
 
@@ -150,7 +150,7 @@ The ARM bins a run of draws (a "window") and hands it to the engine.
 
 For each tile:
 
-0. **Commands** (`cmd=1`, the default; off with `fbi=1`). Before the tile starts, the engine reads from DDR3, on the port's low-priority queue with the FB transfers: its tile table entry (16 bytes) and list chunks (15 refs in 64 bytes), every prim record it references (21 words, plus 12 words a colour and 9 a texture coordinate for a prim with pixels in the trace), and the state record of every draw whose state is not in the state store (`st_slots` = 4 slots, LRU; a miss reads the whole record, 32 + 768 bytes). Sizes follow COMMANDS.md and the C model's accounting.
+0. **Commands** (`cmd=1`, the default; off with `fbi=1`). Before the tile starts, the engine reads from DDR3, on the port's low-priority queue with the FB transfers: its tile table entry (16 bytes) and list chunks (15 refs in 64 bytes), every prim record it references (21 words, plus 12 words a colour and 18 a texture coordinate for a prim with pixels in the trace), and the state record of every draw whose state is not in the state store (`st_slots` = 4 slots, LRU; a miss reads the whole record, 32 + 768 bytes). Sizes follow COMMANDS.md and the C model's accounting.
 1. **FB load.**
    - Colour is loaded unless the tile is in the cleared state (`skip`), or the window's first draw on the tile writes all 1,024 pixels without reading the destination (`cover`).
    - Z is loaded only when a draw in the window tests Z, and not in the same two cases (for `cover`, the first draw must also write Z with ALWAYS).
@@ -317,29 +317,31 @@ Columns are named after the configs in `gxs_main.cpp` (`p_tex`, `p_sys`, `p_lat`
 | fbo | 97.26 | 55624 | 1738.3 | 106.8 | 16.6 | 45.9 |
 | gl2gears | 100.00 | 0 | 0.0 | 0.0 | 0.0 | 0.0 |
 
+These numbers (and the ones of this table in the text) are from the second version of the prim record and the measured rasterizer rules (COMMANDS.md 5.4, docs/hw/GX_RASTER.md). The other tables were made before them and were not rerun; here the texture fills moved by 0.5% in total.
+
 ### Table 3b: the command stream next to the texture fills: ddr3 KB per frame (s_hyp: textures in ddr3, fb in sdram)
 
 | program | texture fills | tile lists | prim records | states (upper bound) | commands total | ddr3 busy % | ddr3 busy % w/o commands | clocks vs w/o commands % |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
-| 240p | 68 | 26 | 98 | 89 | 213 | 4.2 | 2.7 | 0.0 |
-| swiss | 75 | 26 | 342 | 152 | 520 | 8.3 | 4.7 | 0.3 |
-| CubedTile | 1459 | 18 | 108 | 96 | 222 | 27.2 | 25.3 | 0.3 |
-| 3D_Light1 | 28 | 47 | 1603 | 60 | 1710 | 52.4 | 15.1 | 7.1 |
-| 3D_Light1_ab | 28 | 49 | 1652 | 60 | 1761 | 68.8 | 22.7 | 25.7 |
-| 3D_Light2 | 20 | 35 | 1174 | 30 | 1240 | 55.4 | 22.6 | 22.7 |
-| 3D_Light3 | 12 | 27 | 825 | 74 | 926 | 34.3 | 14.1 | 3.0 |
-| 3D_Light3_a | 12 | 19 | 622 | 77 | 718 | 33.2 | 15.8 | 3.7 |
-| 3D_Light4 | 32 | 23 | 683 | 21 | 727 | 27.8 | 13.0 | 0.3 |
-| 3D_sample1 | 18 | 5 | 46 | 46 | 97 | 37.3 | 32.8 | 1.7 |
-| 3D_sample2 | 869 | 5 | 48 | 46 | 98 | 50.3 | 47.9 | 1.5 |
-| 3D_sample3 | 829 | 41 | 961 | 2932 | 3934 | 58.2 | 27.8 | 35.1 |
-| 3D_sample4 | 0 | 19 | 435 | 1 | 454 | 17.4 | 9.9 | 0.2 |
-| 3D_sample5 | 20 | 13 | 168 | 36 | 217 | 13.1 | 9.8 | 0.5 |
-| unlim3d | 367 | 14 | 70 | 52 | 136 | 15.7 | 14.1 | 0.1 |
-| cube_tex | 110 | 23 | 113 | 2 | 138 | 5.8 | 4.8 | 0.0 |
-| fbo | 1738 | 70 | 245 | 5 | 320 | 11.6 | 10.7 | 0.1 |
-| gl2gears | 0 | 50 | 184 | 102 | 336 | 2.6 | 1.7 | 0.0 |
-| **all** | **5687** | **510** | **9377** | **3882** | **13769** |  |  |  |
+| 240p | 68 | 26 | 116 | 89 | 231 | 4.4 | 2.7 | 0.0 |
+| swiss | 78 | 26 | 406 | 152 | 584 | 8.7 | 4.7 | 0.4 |
+| CubedTile | 1459 | 18 | 127 | 96 | 241 | 27.4 | 25.3 | 0.3 |
+| 3D_Light1 | 28 | 47 | 1928 | 60 | 2035 | 57.5 | 15.1 | 11.0 |
+| 3D_Light1_ab | 28 | 49 | 1971 | 60 | 2080 | 72.8 | 22.7 | 34.6 |
+| 3D_Light2 | 20 | 36 | 1411 | 30 | 1477 | 58.6 | 22.6 | 30.5 |
+| 3D_Light3 | 12 | 27 | 932 | 74 | 1033 | 36.4 | 14.1 | 3.8 |
+| 3D_Light3_a | 12 | 19 | 713 | 77 | 809 | 35.1 | 15.8 | 4.5 |
+| 3D_Light4 | 32 | 23 | 819 | 21 | 863 | 30.6 | 13.0 | 0.3 |
+| 3D_sample1 | 21 | 5 | 55 | 46 | 106 | 27.4 | 23.4 | 0.3 |
+| 3D_sample2 | 869 | 5 | 57 | 46 | 108 | 40.9 | 38.3 | 0.6 |
+| 3D_sample3 | 830 | 41 | 1104 | 2932 | 4077 | 58.8 | 27.8 | 36.9 |
+| 3D_sample4 | 0 | 19 | 514 | 1 | 534 | 18.7 | 9.9 | 0.2 |
+| 3D_sample5 | 23 | 13 | 197 | 36 | 246 | 13.3 | 9.6 | 0.4 |
+| unlim3d | 367 | 14 | 83 | 52 | 149 | 15.8 | 14.1 | 0.1 |
+| cube_tex | 110 | 23 | 131 | 2 | 156 | 5.9 | 4.8 | 0.0 |
+| fbo | 1757 | 70 | 284 | 5 | 359 | 11.8 | 10.8 | 0.1 |
+| gl2gears | 0 | 51 | 196 | 102 | 349 | 2.7 | 1.7 | 0.0 |
+| **all** | **5715** | **511** | **11044** | **3882** | **15436** |  |  |  |
 
 ### Table 4: cache size, line and ways: line hit % (all programs' accesses together) and fill KB per frame (sum over programs)
 
@@ -613,7 +615,7 @@ m_clk133 is in engine clocks at 133 MHz: its time per frame is (1 + x/100) * 100
   - Prim records use the C model's sizes and rule (geometry for every ref, attributes only for prims with pixels). The reads only gate the tile's start; their latency is not overlapped with the previous tile's ISP more cleverly than the FB loads are.
 - **ISP cost is crude:** 4 clocks plus a clock a bounding-box row per triangle per tile.
   - In the grrlib lighting demos (5,000-11,000 small triangles a frame), the TSP waits for the ISP 25-38% of the time with ideal texturing (Table 1, last column), so there the ISP model matters. Those frames are still short: under 0.15 Mclk.
-  - A setup cost of 4 clocks a triangle a tile is optimistic for nullGC's gx_prim (120 words, `src/gc/gx/setup/setup.h`). It should be revisited with the C model.
+  - A setup cost of 4 clocks a triangle a tile is optimistic for nullGC's gx_prim (up to 189 words, typically 51, COMMANDS.md 5.4). It should be revisited with the C model.
 - **Copies are simplified.**
   - A copy is a full barrier, even if it covers only part of the EFB.
   - The fused copy ignores the vertical filter, which reads one line above and below the tile. A real fused copy needs a line buffer for that.

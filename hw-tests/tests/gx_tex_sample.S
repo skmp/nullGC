@@ -14,7 +14,7 @@
 //cmpr : s3tc like blocks , but the mixes reported from console tests (not in the docs) : 5/8 3/8 when
 //color0 > color1 (>> 3) , else 1/2 and index 3 = that average w/ alpha 0
 //nullGC model choices checked here (see src/gc/gx/tex/tex.cpp) : the cmpr mixes truncate , bilinear weights
-//have 7 fraction bits , the nearest mip level is the lod rounded , the cache is not coherent w/ cpu writes
+//have 6 fraction bits and truncate , the nearest mip level is the lod rounded , the cache is not coherent w/ cpu writes
 //ngc-no-oracle
 #include "test.h"
 #include "gx.h"
@@ -377,9 +377,10 @@
 	PEEK 54, 80 + 10, 48 + 0, 0x400010
 	PEEK 55, 80 + 2, 48 + 15, 0x40C010
 	PEEK 56, 80 + 5, 48 + 5, 0x404010
-	//bilinear : pixel p at texel p/2 + 1/4 , (2 , 2) = 1/4 texel 0 + 3/4 texel 1 both ways
-	PEEK 57, 112 + 2, 48 + 2, 0x303010
-	PEEK 58, 112 + 1, 48 + 0, 0x100010
+	//bilinear : pixel p at texel p/2 + 1/4 , (2 , 2) = 1/4 texel 0 + 3/4 texel 1 both ways ; the coordinate is one
+	//1/128 step under that (a wii , docs/hw/GX_RASTER.md) : 1/64 weights 47 and 15 , truncated
+	PEEK 57, 112 + 2, 48 + 2, 0x2F2F10
+	PEEK 58, 112 + 1, 48 + 0, 0x0F0010
 	PEEK 59, 112 + 7, 48 + 7, 0xC0C010
 
 	//mips : level 0 red , 1 green , 2 blue , 3 white ; 8 texels over 8 / 4 / 2 / 1 / 16 pixels

@@ -207,7 +207,7 @@ void sw_trc_prim(u32 id, const gx_prim* p, s32 tx0, s32 ty0, s32 tx1, s32 ty1)
 {
 	s32 x0 = p->x0 > tx0 ? p->x0 : tx0, x1 = p->x1 < tx1 ? p->x1 : tx1;
 	s32 y0 = p->y0 > ty0 ? p->y0 : ty0, y1 = p->y1 < ty1 ? p->y1 : ty1;
-	u32 w[4] = { id, ((u32)x0 & 0xFFFF) | (u32)y0 << 16, ((u32)x1 & 0xFFFF) | (u32)y1 << 16, p->area };
+	u32 w[4] = { id, ((u32)x0 & 0xFFFF) | (u32)y0 << 16, ((u32)x1 & 0xFFFF) | (u32)y1 << 16, (u32)(p->e[0] + p->e[1] + p->e[2]) };
 	rec_w(GXT_PRIM, w, 4);
 }
 

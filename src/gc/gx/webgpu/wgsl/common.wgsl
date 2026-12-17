@@ -5,7 +5,7 @@
 //module interface (raster_main in main.wgsl calls them in this order , per prim of the tile list , for the
 //invocation's 2x2 quad) :
 //  state change (prim.st differs from the last prim's) : st_base set , then pe_setup() tev_setup() tex_setup()
-//  raster.wgsl : rs_cover(p) -> mask (edges in rs_e) , rs_attrs(p) fills q (z , clr , tc) for all 4 pixels
+//  raster.wgsl : rs_cover(p) -> mask , rs_attrs(p) fills q (z , clr , tc) for all 4 pixels
 //  pe.wgsl : pe_early() -> bool : field mask , early z on q.mask (false : nothing left)
 //  tev.wgsl : tev_shade() : q -> qo (color , z , mask & alpha test) , samples through tex_sample
 //  tex.wgsl : tex_sample(map , st (s17.7 texels , 4 pixels) , mask) -> 4 texels r g b a (0-255)
@@ -18,22 +18,19 @@ const EFB_W = 640u;
 const EFB_H = 528u;
 const EFB_PIX = 337920u;//640 * 528 , z words start here
 const TILES_X = 20u;
-const PRIM_W = 120u;//GX_PRIM_WORDS
+const PRIM_W = 192u;//GX_PRIM_WORDS
 const PW_E = 4u;
 const PW_DX = 7u;
 const PW_DY = 10u;
 const PW_BIAS = 13u;
-const PW_AREA = 14u;
-const PW_ST = 15u;
-const PW_FLAGS = 16u;
-const PW_N = 17u;
-const PW_Z = 20u;
-const PW_C = 23u;//[chan][r g b a][vertex]
-const PW_T = 47u;//[coord][s t q][vertex]
-const PW_TSH = 119u;
-const PF_LINEAR = 0x40u;
+const PW_ST = 14u;
+const PW_FLAGS = 15u;
+const PW_Z = 16u;//k sx sy (lo hi)
+const PW_C = 22u;//[chan][r g b a] , k sx sy
+const PW_TK = 46u;
+const PW_T = 48u;//[coord][s t q] , k sx sy (lo hi)
 const PF_TC0 = 0x100u;
-const TC_NLIM = vec2<u32>(0u, 0x8000u);//2^47
+const PF_TCA = 0x10000u;
 const TL_IDX = 1364u;//WG_TL_IDX
 const ST_W = 512u;
 const SW_TEVREG = 256u;
@@ -121,16 +118,6 @@ fn l_lt(a: vec2<u32>, b: vec2<u32>) -> bool {
 	}
 	return a.x < b.x;
 }
-//clamp(a , -l , l)
-fn l_clamp(a: vec2<u32>, l: vec2<u32>) -> vec2<u32> {
-	if (l_lt(l, a)) {
-		return l;
-	}
-	if (l_lt(a, l_neg(l))) {
-		return l_neg(l);
-	}
-	return a;
-}
 fn l_eq0(a: vec2<u32>) -> bool {
 	return (a.x | a.y) == 0u;
 }
@@ -151,10 +138,12 @@ fn l_mul(a: i32, b: i32) -> vec2<u32> {
 	let m = l_mulu(select(bitcast<u32>(a), 0u - bitcast<u32>(a), a < 0), select(bitcast<u32>(b), 0u - bitcast<u32>(b), b < 0));
 	return select(m, l_neg(m), (a < 0) != (b < 0));
 }
-//i32 x u32 -> s64
-fn l_mul_iu(a: i32, b: u32) -> vec2<u32> {
-	let m = l_mulu(select(bitcast<u32>(a), 0u - bitcast<u32>(a), a < 0), b);
-	return select(m, l_neg(m), a < 0);
+//s64 x b , |b| < 2^16 , mod 2^64
+fn l_muls(a: vec2<u32>, b: i32) -> vec2<u32> {
+	let m = u32(abs(b));
+	let p = (a.x >> 16u) * m;
+	let r = l_add(vec2<u32>((a.x & 0xFFFFu) * m, a.y * m), vec2<u32>(p << 16u, p >> 16u));
+	return select(r, l_neg(r), b < 0);
 }
 //arithmetic shift right , 0 <= s < 64
 fn l_sar(a: vec2<u32>, s: u32) -> vec2<u32> {
@@ -226,23 +215,4 @@ fn divlu(u1: u32, u0: u32, v0: u32) -> vec2<u32> {
 		break;
 	}
 	return vec2<u32>((q1 << 16u) | q0, ((un21 << 16u) + un0 - q0 * v) >> s);
-}
-//clamp(floor(n / d) , -lim , lim) , d > 0 (setup.h gx_divs)
-fn l_divs(n: vec2<u32>, d: i32, lim: i32) -> i32 {
-	let ng = l_isneg(n);
-	let m = l_abs(n);
-	let ud = bitcast<u32>(d);
-	let ul = bitcast<u32>(lim);
-	if (m.y >= ud) {
-		return select(lim, -lim, ng);
-	}
-	let qr = divlu(m.y, m.x, ud);
-	if (!ng) {
-		return bitcast<i32>(min(qr.x, ul));
-	}
-	let c = qr.x + select(0u, 1u, qr.y != 0u);
-	if (c > ul || c < qr.x) {
-		return -lim;
-	}
-	return -bitcast<i32>(c);
 }

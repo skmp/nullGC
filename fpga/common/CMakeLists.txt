@@ -12,9 +12,9 @@ set(NGC_HB ${CMAKE_SOURCE_DIR}/hw-tests/homebrew/bins)
 #the cross emulator is a list (qemu ; -L ; sysroot) , one word string for sh , word split there
 string(REPLACE ";" " " gv_emu "${CMAKE_CROSSCOMPILING_EMULATOR}")
 set(gv_progs
-	"cube_tex|opengx/cube_tex/cube_tex.dol|31|20:2|vi: field 29 crc 0xD2562725\n(.*\n)*vi: field 30 crc 0x09512197\n"
-	"fbo|opengx/fbo/fbo.dol|31|20:2|vi: field 29 crc 0xD04E1373\n(.*\n)*vi: field 30 crc 0xB170CBBF\n"
-	"3D_Light1|grrlib/3D_Light1/3D_Light1.dol|31|20:2|vi: field 29 crc 0x1D5467D9\n(.*\n)*vi: field 30 crc 0x8218D157\n"
+	"cube_tex|opengx/cube_tex/cube_tex.dol|31|20:2|vi: field 29 crc 0xCD8D2139\n(.*\n)*vi: field 30 crc 0x0B47B7A0\n"
+	"fbo|opengx/fbo/fbo.dol|31|20:2|vi: field 29 crc 0x78BF01EC\n(.*\n)*vi: field 30 crc 0x4010A70E\n"
+	"3D_Light1|grrlib/3D_Light1/3D_Light1.dol|31|20:2|vi: field 29 crc 0xA0DA5CB1\n(.*\n)*vi: field 30 crc 0x7DBD613F\n"
 	"240p_menu|240p/240pSuite-1.10b.dol|141|60:2|vi: field 139 crc 0x687136A3\n(.*\n)*vi: field 140 crc 0x687136A3\n"
 )
 foreach(e ${gv_progs})

@@ -249,17 +249,18 @@ static void t_wrap_filter()
 	CHECK_EQ(quad(T(4.5), T(0.5)), tx(3, 0));
 	CHECK_EQ(quad(T(6.5), T(0.5)), tx(1, 0));
 	CHECK_EQ(quad(T(8.5), T(0.5)), tx(0, 0));
-	//linear mag (bit 4) , between 4 texel centers : the average , rounded
+	//linear mag (bit 4) , between 4 texel centers : s then t averaged , each truncated (b : 0 1 4 5 -> 0 4 -> 2 , a :
+	//255 254 251 250 -> 254 250 -> 252)
 	mode0 = 1 << 4;
 	map0(TF_RGBA8, 4, 4);
-	CHECK_EQ(quad(T(1), T(1)), 30u << 24 | 40 << 16 | 3 << 8 | 253);
+	CHECK_EQ(quad(T(1), T(1)), 30u << 24 | 40 << 16 | 2 << 8 | 252);
 	CHECK_EQ(quad(T(1.5), T(2.5)), tx(1, 2));
 	//clamp at the edge : texel 0 only
 	CHECK_EQ(quad(T(0.25), T(0.5)), tx(0, 0));
 	//repeat : 1/4 of texel 3 , 3/4 of texel 0
 	mode0 = 1 << 4 | 1;
 	map0(TF_RGBA8, 4, 4);
-	CHECK_EQ(quad(T(0.25), T(0.5)), 40u << 24 | 20 << 16 | 1 << 8 | 254);
+	CHECK_EQ(quad(T(0.25), T(0.5)), 40u << 24 | 20 << 16 | 0 << 8 | 254);
 	//3/4 of the way in t : row 1 * 3/4 + row 2 / 4 , g 60*3/4+100/4 = 70
 	mode0 = 1 << 4;
 	map0(TF_RGBA8, 4, 4);
@@ -267,12 +268,13 @@ static void t_wrap_filter()
 	//no mips : a minified quad still reads level 0 , linear min filter (bit 7)
 	mode0 = 4 << 5;
 	map0(TF_RGBA8, 4, 4);
-	CHECK_EQ(quad(T(1), T(1), T(3)), 30u << 24 | 40 << 16 | 3 << 8 | 253);
+	CHECK_EQ(quad(T(1), T(1), T(3)), 30u << 24 | 40 << 16 | 2 << 8 | 252);
 	//min nearest , mag linear : the lod decides
 	mode0 = 1 << 4;
 	map0(TF_RGBA8, 4, 4);
 	CHECK_EQ(quad(T(1), T(1), T(2)), tx(1, 1));
-	CHECK_EQ(quad(T(1), T(1), T(1)), 30u << 24 | 40 << 16 | 3 << 8 | 253);
+	CHECK_EQ(quad(T(1), T(1), T(1)), tx(1, 1));//lod 0 : min
+	CHECK_EQ(quad(T(1), T(1), T(1) - 1), 30u << 24 | 40 << 16 | 2 << 8 | 252);
 }
 
 //8x8 rgba8 , 4 levels , level l solid
@@ -335,31 +337,32 @@ static void t_lod()
 	mode1 = LOD(0, 0);
 	map0(TF_RGBA8, 8, 8);
 	CHECK_EQ(quad(0, 0, T(8)), lev_c[0]);
-	//linear mip (2) : lod 1.5 (x derivative (2 , 2)) , half of levels 1 and 2 , rounded
+	//linear mip (2) : lod 1.5 (x derivative 3) , half of levels 1 and 2 , truncated ; (2 , 2) is lod 1
 	mode0 = MIN(2);
 	mode1 = LOD(0, 160);
 	map0(TF_RGBA8, 8, 8);
-	CHECK_EQ(quad(0, 0, T(2), T(2)), 0x008080FF);
+	CHECK_EQ(quad(0, 0, T(3)), 0x007F7FFF);
+	CHECK_EQ(quad(0, 0, T(2), T(2)), lev_c[1]);
 	CHECK_EQ(quad(0, 0, T(2)), lev_c[1]);
 	CHECK_EQ(quad(0, 0, T(16)), lev_c[3]);
 	//lin mip lin (6) , same
 	mode0 = MIN(6);
 	map0(TF_RGBA8, 8, 8);
-	CHECK_EQ(quad(T(3), T(3), T(2), T(2)), 0x008080FF);
-	//an odd bias (1/32) : x derivative 340/128 , 16 log2(rho^2) = 269.1 -> 269 , lod (269 - 224 + 1) / 2 = 23/16 ,
-	//level 1 * 9/16 + level 2 * 7/16
+	CHECK_EQ(quad(T(3), T(3), T(3)), 0x007F7FFF);
+	//an odd bias (1/32) : x derivative 340/128 , lod 1/32ths : (8 - 7) 32 + floor(340 32 / 256) - 32 + 1 = 43 , level 1 *
+	//21/32 + level 2 * 11/32
 	mode0 = MIN(2) | BIAS(1);
 	map0(TF_RGBA8, 8, 8);
-	CHECK_EQ(quad(0, 0, 340), 0x008F70FF);
-	//diagonal lod (bit 8) : p1-p0 (4 , 0) , p2-p0 (-4 , 0) , the diagonals 0 and 8 long -> rho 8/sqrt2 ,
-	//lod 2.5 -> nearest mip rounds to 3 ; edge lod : rho 4 -> 2
+	CHECK_EQ(quad(0, 0, 340), 0x00A757FF);
+	//diagonal lod (bit 8) : p1-p0 (4 , 0) , p2-p0 (-4 , 0) , the diagonals 0 and 8 long -> lod 3 ; edge
+	//lod : rho 4 -> 2
 	mode0 = MIN(1);
 	map0(TF_RGBA8, 8, 8);
 	CHECK_EQ(quad(0, 0, T(4), 0, T(-4), 0), lev_c[2]);
 	mode0 = MIN(1) | 1 << 8;
 	map0(TF_RGBA8, 8, 8);
 	CHECK_EQ(quad(0, 0, T(4), 0, T(-4), 0), lev_c[3]);
-	CHECK_EQ(quad(0, 0, T(2), 0, 0, T(2)), lev_c[1]);//square quad : same as edge
+	CHECK_EQ(quad(0, 0, T(2), 0, 0, T(2)), lev_c[1]);//square quad : same as edge (|-2| is a step under 2 , the other diagonal 2)
 }
 
 static void t_tmem()

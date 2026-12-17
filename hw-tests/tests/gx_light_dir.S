@@ -135,7 +135,8 @@
 
 	//row 2 , light 1 straight above : spot (dir (0 .6 .8) , cos 0.8) a (0 1 0) k (1 0 0) -> 204 ;
 	//distance a (0.25 0 0) k (0 0.00005 0) at 10^4 -> 0.5 -> 127.5 ; specular half angle (0 .6 .8) ,
-	//n.h 0.8 , a (0 0 1) -> 0.64 -> 163.2 ; k (0.5 0.5 0) -> 0.64 / 0.9 -> 181.3
+	//n.h 0.8 , a (0 0 1) -> 0.64 -> 163.2 ; k (0.5 0.5 0) -> 0.64 / 0.9 -> 181.3 (x 256 as vertex colors go out on
+	//a wii : 182.04 , not measured for lit ones)
 	LIGHT 1, 0xFFFFFFFF, 0.0, 1.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 10000.0, 0.0, 0.6, 0.8
 	GX_XF 0x100E, C_LIGHT | C_L(1) | C_ATTN | C_SPOT
 	LQ 0, 2, 0.0, 0.0, 1.0
@@ -150,7 +151,7 @@
 	LCHK 11, 0, 2, 204, 204
 	LCHK 12, 1, 2, 127, 128
 	LCHK 13, 2, 2, 163, 163
-	LCHK 14, 3, 2, 181, 181
+	LCHK 14, 3, 2, 181, 182
 
 	//row 3 : channel 1 (2 channels , tev rasterized color 1) w/ light 5 (0x40 grey , above) -> 64 ; lights
 	//0 + 5 summed on channel 0 (n.l 0.5 + 1) -> 127.5 + 64 ; normal matrix 0 rotating +z to +y : n.l 0.866

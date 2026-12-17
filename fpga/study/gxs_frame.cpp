@@ -64,7 +64,7 @@ bool gxs_frame_read(gxs_reader* r, gxs_frame* fr)
 			d->state = s.id;
 			{
 				uint32_t ntex = std::min(s.genmode & 15, 8u), ncol = std::min((s.genmode >> 4) & 7, 2u);
-				d->prim_b = (21 + 12 * ncol + 9 * ntex) * 4;
+				d->prim_b = (21 + 12 * ncol + 18 * ntex) * 4;
 			}
 			d->ovw = gxt_state_overwrite(&s);
 			memset(d->tlx, -1, sizeof(d->tlx));

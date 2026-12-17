@@ -219,8 +219,8 @@ static void rtri(gx_tri* t)
 	{
 		gx_svtx* v = &t->v[k];
 		memset(v, 0, sizeof(*v));
-		v->x = (cx + (s32)(rnd() % (u32)(2 * r)) - r) * 16 + (s32)(rnd() & 15);
-		v->y = (cy + (s32)(rnd() % (u32)(2 * r)) - r) * 16 + (s32)(rnd() & 15);
+		v->x = (cx + (s32)(rnd() % (u32)(2 * r)) - r) * 12 + (s32)(rnd() % 12);
+		v->y = (cy + (s32)(rnd() % (u32)(2 * r)) - r) * 12 + (s32)(rnd() % 12);
 		v->z = (f32)(rnd() & 0xFFFFFF);
 		v->w = 1.0f;
 		for (u32 c = 0; c < 2; c++)

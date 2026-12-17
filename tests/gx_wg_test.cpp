@@ -1,6 +1,7 @@
 //gx webgpu backend vs the sw golden model (NGC_GX_WEBGPU builds w/ an adapter , skipped otherwise) :
 //  probes : raster.wgsl's coverage + attributes (z , colors , texcoords) of single pixels against setup/'s
-//    gx_px_* on random triangles (sizes from slivers to the guard band , perspective w , projective q , tiny q)
+//    gx_px_* on random triangles (sizes from slivers to the guard band , perspective w , projective q , tiny q) and on
+//    random records (planes of any width , a setup never makes most of them : every branch of the 64 bit math)
 //  efb : random flat/gouraud/perspective triangles through both backends (tev : 1 stage passing color 0 ,
 //    alpha test always) w/ random efb formats , z modes , early z , field masks , update masks , scissor +
 //    offset , then the whole efb (color + z) and peeks must match , pokes must land the same
@@ -55,15 +56,15 @@ static void rtri(gx_tri* t, u32 kind, bool persp, u32 ntex)
 		f64 x = cx + frnd(-r, r), y = cy + frnd(-r, r);
 		if (kind == 3 && k == 2)
 		{
-			x = t->v[0].x / 16.0 + frnd(-0.3, 0.3) + (t->v[1].x - t->v[0].x) / 16.0 * 0.5;
-			y = t->v[0].y / 16.0 + (t->v[1].y - t->v[0].y) / 16.0 * 0.5;
+			x = t->v[0].x / 12.0 + frnd(-0.3, 0.3) + (t->v[1].x - t->v[0].x) / 12.0 * 0.5;
+			y = t->v[0].y / 12.0 + (t->v[1].y - t->v[0].y) / 12.0 * 0.5;
 		}
-		x = x < 0 ? 0 : x > 2047 ? 2047
+		x = x < 0 ? 0 : x > 1365 ? 1365
 		                         : x;
-		y = y < 0 ? 0 : y > 2047 ? 2047
+		y = y < 0 ? 0 : y > 1365 ? 1365
 		                         : y;
-		v->x = (s32)(x * 16);
-		v->y = (s32)(y * 16);
+		v->x = (s32)(x * 12);
+		v->y = (s32)(y * 12);
 		v->z = (f32)frnd(-1000, 16777216 + 1000);
 		v->w = persp ? (f32)(w0 * frnd(0.2, 5)) : 1.0f;
 		for (u32 c = 0; c < 2; c++)
@@ -82,7 +83,55 @@ static void rtri(gx_tri* t, u32 kind, bool persp, u32 ntex)
 	t->flags = 0;
 }
 
-static void t_probe()
+//a random s64 of a random width
+static void rpl(u32 o[2])
+{
+	s64 v = (s64)((u64)rnd() << 32 | rnd()) >> (rnd() & 63);
+	o[0] = (u32)v;
+	o[1] = (u32)((u64)v >> 32);
+}
+
+//a random record , bbox and edges small enough to be covered at times
+static void rprim(gx_prim* p)
+{
+	memset(p, 0, sizeof(*p));
+	p->x0 = (s32)(rnd() % GX_EFB_W);
+	p->y0 = (s32)(rnd() % GX_EFB_H);
+	p->x1 = p->x0 + (s32)(rnd() % 64);
+	p->y1 = p->y0 + (s32)(rnd() % 64);
+	for (u32 k = 0; k < 3; k++)
+	{
+		p->e[k] = (s32)(rnd() % 0x4000) - 0x1000;
+		p->dx[k] = (s32)(rnd() % 0x400) - 0x200;
+		p->dy[k] = (s32)(rnd() % 0x400) - 0x200;
+	}
+	p->bias = rnd() & 7;
+	p->flags = (rnd() % 9) | (rnd() % 3) << GX_PF_NCOL_SH | (rnd() & rnd() & rnd() & 0xFF) << 8 | (rnd() & rnd() & 0xFF) << 16;
+	p->tk[0] = rnd();
+	p->tk[1] = rnd();
+	for (u32 i = 0; i < 25; i++)
+	{
+		gx_pl* l = i ? &p->t[(i - 1) / 3][(i - 1) % 3] : &p->z;
+		bool flat = rnd() % 4 == 0;//k alone , 0 at times
+		rpl(l->k);
+		if (flat && (rnd() & 1))
+			l->k[0] = l->k[1] = 0;
+		if (!flat)
+		{
+			rpl(l->sx);
+			rpl(l->sy);
+		}
+	}
+	for (u32 i = 0; i < 8; i++)
+	{
+		gx_plc* l = &p->c[i >> 2][i & 3];
+		l->k = (s32)rnd() >> (rnd() & 31);
+		l->sx = (s32)rnd() >> (rnd() & 31);
+		l->sy = (s32)rnd() >> (rnd() & 31);
+	}
+}
+
+static void t_probe(bool rec)
 {
 	const u32 NP = 2048, NPR = 8192;
 	gx_prim* pr = (gx_prim*)malloc(NP * sizeof(gx_prim));
@@ -94,6 +143,8 @@ static void t_probe()
 	bp(BP_SCISSOR_BR, 2047 | 2047 << 12);
 	bp(BP_SCISSOR_OFS, 171 | 171 << 10);
 	u32 n = 0, bad = 0;
+	for (; rec && n < NP; n++)
+		rprim(&pr[n]);
 	for (u32 i = 0; n < NP && i < NP * 4; i++)
 	{
 		u32 ntex = rnd() % 9;
@@ -127,21 +178,19 @@ static void t_probe()
 		{
 			const gx_prim* p = &pr[pb[i * 2]];
 			s32 x = (s32)(s16)(pb[i * 2 + 1] & 0xFFFF), y = (s32)pb[i * 2 + 1] >> 16;
-			s32 e[3], bn[3];
+			s32 e[3];
 			gx_px_edges(p, x, y, e);
 			const u32* o = out + i * 32;
 			u32 want[26];
 			memset(want, 0, sizeof(want));
 			want[0] = gx_px_in(p, e);
-			want[1] = gx_px_z(p, e);
-			s32 d = gx_px_weights(p, e, bn);
+			want[1] = gx_px_z(p, x, y);
 			u32 ncol = (p->flags >> GX_PF_NCOL_SH) & 3, ntex = p->flags & GX_PF_NTEX;
 			for (u32 c = 0; c < ncol; c++)
 				for (u32 j = 0; j < 4; j++)
-					want[2 + c * 4 + j] = (u32)gx_px_color(p->c[c][j], bn, d);
+					want[2 + c * 4 + j] = (u32)gx_px_color(p, c, j, x, y);
 			for (u32 t = 0; t < ntex; t++)
-				if (!(p->flags & (GX_PF_TC0 << t)))
-					gx_px_tc(p->t[t], bn, p->tsh >> (t * 4) & 15, (s32*)&want[10 + t * 2]);
+				gx_px_tc(p, t, x, y, (s32*)&want[10 + t * 2]);
 			if (memcmp(o, want, sizeof(want)) != 0)
 			{
 				if (bad++ < 5)
@@ -261,7 +310,8 @@ static int gx_wg_tests()
 	}
 	u64 t1 = plat_time_us();
 	rs = 0x12345678;
-	t_probe();
+	t_probe(false);
+	t_probe(true);
 	u64 t2 = plat_time_us();
 	t_efb();
 	t_fail();

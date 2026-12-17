@@ -84,9 +84,9 @@
 	R_PIX 33, 150, 150, 0x00FF00
 	R_PIX 34, 135, 125, 0x0000FF
 	R_PIX 35, 145, 135, 0x00FF00
-	R_Z 36, 135, 125, 0x200000
+	R_Z 36, 135, 125, 0x200001
 	R_Z 37, 150, 150, 0x800000
-	R_Z 38, 110, 110, 0x400000
+	R_Z 38, 110, 110, 0x400001
 	//update off : the color goes in , z stays
 	GX_BP 0x40, 1 | (3 << 1)
 	R_RECT 100.0, 100.0, 104.0, 104.0, -15728640.0, 0xFFFF00FF
@@ -96,7 +96,7 @@
 	GX_BP 0x40, 0
 	R_DONE
 	R_PIX 39, 101, 101, 0xFFFF00
-	R_Z 40, 101, 101, 0x400000
+	R_Z 40, 101, 101, 0x400001
 	R_PIX 41, 105, 101, 0xFF0000
 
 	//alpha test a > 128 (and always) kills the a = 0 rect ; z less + update , z 0x100000 :
@@ -113,7 +113,7 @@
 	R_PIX 42, 205, 105, 0
 	R_Z 43, 205, 105, 0xFFFFFF
 	R_PIX 44, 215, 105, 0
-	R_Z 45, 215, 105, 0x100000
+	R_Z 45, 215, 105, 0x100001
 
 	//blend over (100 150 200) : (200 100 50 a 64) src alpha / inv src alpha -> 125 138 163 (200/4 + 300/4 ,
 	//25 + 112.5 , 12.5 + 150 rounded) , subtract -> d - s = 0 50 150 , logic xor -> 172 242 250

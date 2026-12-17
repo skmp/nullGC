@@ -4,7 +4,8 @@
 //
 //vertex positions are efb pixels : orthographic x/1024 , y/1024 , viewport scale 1024 , offset 342 (the su
 //bias) , so window x = x + 342 exactly (powers of two) ; z : clip z = z / 2^24 , viewport z scale and offset
-//2^24 , window z = z + 2^24 , a vertex z of Z - 2^24 lands on the 24 bit Z exactly (R_Z = -16777216.0 is 0)
+//2^24 , window z = z rcp(1) + 2^24 . the xf's 1 / 1.0 is 1 - 2^-24 and it truncates (a wii , docs/hw/GX_RASTER.md) :
+//a vertex z of Z - 2^24 lands on Z for -2^23 and -1 , on Z + 1 for the others used here
 
 	//tev stage s : d = rasterized color / alpha , a b c zero , add , clamp , to prev
 	.macro R_TEV_PASS s

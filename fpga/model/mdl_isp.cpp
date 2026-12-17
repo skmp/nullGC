@@ -1,5 +1,5 @@
-//isp : per prim of the tile's list (COMMANDS.md 6.2 - 6.4) : coverage (gx_px_edges / gx_px_in , the tile x bbox
-//rect) , field mask , depth in the isp (ISPZ prims , after the late z drain) , then by class : NOSHADE (z only) ,
+//isp : per prim of the tile's list (COMMANDS.md 6.2 - 6.4) : coverage (mdl_walk_* , 32 lanes a row , the tile x
+//bbox rect) , field mask , depth in the isp (ISPZ prims , after the late z drain) , then by class : NOSHADE (z only) ,
 //BATCH (winner tag per pixel , hidden surface removal inside the batch) , ordered (close the batch , spans of the
 //surviving pixels in quad row order) . the cutter turns a closed batch into spans , one prim's rows at a time
 //
@@ -38,6 +38,7 @@ void mdl_isp_tile_begin(mdl* m)
 {
 	memset(m->valid, 0, sizeof(m->valid));
 	m->batch.clear();
+	m->at_prim = ~0u;
 }
 
 //the cutter : the winners of the open batch as spans , per prim then per quad row
@@ -107,22 +108,23 @@ void mdl_isp_prim(mdl* m, u32 pi)
 	//coverage + depth , one pixel row a lane set
 	u64 rows[16] = {};
 	u32 npx = 0;
-	for (s32 y = y0; y <= y1; y++)
+	mdl_walk w;
+	mdl_walk_start(&w, p, X0, y0);
+	for (s32 y = y0; y <= y1; y++, mdl_walk_next(&w))
 	{
 		u32 ly = (u32)(y - Y0);
 		//field mask : bit 1 even rows , bit 0 odd rows
 		if (!(lines & ((y & 1) ? 1 : 2)))
 			continue;
+		u32 lz[32], in = mdl_walk_row(&w, p, lz);
 		for (s32 x = x0; x <= x1; x++)
 		{
-			s32 e[3];
-			gx_px_edges(p, x, y, e);
-			if (!gx_px_in(p, e))
+			if (!(in >> (x - X0) & 1))
 				continue;
 			u32 k = ly * 32 + (u32)(x - X0);
 			if (ispz)
 			{
-				u32 z = gx_px_z(p, e);
+				u32 z = lz[x - X0];
 				u32 zz = z16 ? z & 0xFFFF00 : z;
 				if (m->hk)
 					m->hk->isp_z(m, k, z, zfunc, zupd, z16);

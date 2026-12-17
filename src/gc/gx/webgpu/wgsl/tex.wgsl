@@ -216,82 +216,62 @@ fn tx_wrap(i: i32, n: u32, mode: u32) -> u32 {
 	return min(u32(i), n - 1u);
 }
 
-//one texel filtered at level l , s/t level 0 coords (tex/tex.cpp texel)
-fn tx_filter(d: u32, l: u32, s0: i32, t0: i32, lin: bool) -> vec4<u32> {
-	if (((aux_tex(d + 2u) >> 16u) & (1u << l)) != 0u) {
+//a level 0 coord (7 fraction bits) -> level l's first texel w/ the 6 bit weight of the second (tex/tex.cpp lin_pos)
+fn tx_lin(s: i32, l: u32) -> i32 {
+	return ((s >> l) - 64) >> 1u;
+}
+//the same at level l + 1 , blended w/ l : halved after the mirroring . n : level l's size (lin_next)
+fn tx_lin_next(s: i32, l: u32, n: u32, mode: u32) -> i32 {
+	if (mode == 2u && tx_wrap(s >> (l + 7u), n * 2u, 1u) >= n) {
+		return -((32 - tx_lin(s, l)) >> 1u);
+	}
+	return tx_lin(s, l + 1u);
+}
+
+//one texel filtered at level l0 + k , c : s , t level 0 coords (level_pos , texel)
+fn tx_filter(d: u32, l0: u32, k: u32, c: vec2<i32>, lin: bool) -> vec4<u32> {
+	let l = l0 + k;
+	let wl = aux_tex(d + 2u);
+	if (((wl >> 16u) & (1u << l)) != 0u) {
 		return vec4<u32>(0u);
 	}
 	let fl = aux_tex(d);
 	let ws = (fl >> 8u) & 3u;
 	let wt = (fl >> 10u) & 3u;
 	let lv = tx_level(d, l);
-	var s = s0 >> l;
-	var t = t0 >> l;
 	if (!lin) {
-		return tx_texel(d, lv, tx_wrap(s >> 7u, lv.w, ws), tx_wrap(t >> 7u, lv.h, wt));
+		return tx_texel(d, lv, tx_wrap(c.x >> (l + 7u), lv.w, ws), tx_wrap(c.y >> (l + 7u), lv.h, wt));
 	}
-	s = s - 64;
-	t = t - 64;
-	let fu = u32(s & 127);
-	let fv = u32(t & 127);
-	let x0 = tx_wrap(s >> 7u, lv.w, ws);
-	let x1 = tx_wrap((s >> 7u) + 1, lv.w, ws);
-	let y0 = tx_wrap(t >> 7u, lv.h, wt);
-	let y1 = tx_wrap((t >> 7u) + 1, lv.h, wt);
+	var u: i32;
+	var v: i32;
+	if (k == 0u) {
+		u = tx_lin(c.x, l);
+		v = tx_lin(c.y, l);
+	} else {
+		let wh = aux_tex(d + 1u);
+		u = tx_lin_next(c.x, l0, max((wh & 0xFFFFu) >> l0, 1u), ws);
+		v = tx_lin_next(c.y, l0, max(wh >> (16u + l0), 1u), wt);
+	}
+	let fu = u32(u & 63);
+	let fv = u32(v & 63);
+	let x0 = tx_wrap(u >> 6u, lv.w, ws);
+	let x1 = tx_wrap((u >> 6u) + 1, lv.w, ws);
+	let y0 = tx_wrap(v >> 6u, lv.h, wt);
+	let y1 = tx_wrap((v >> 6u) + 1, lv.h, wt);
 	let p00 = tx_texel(d, lv, x0, y0);
 	let p10 = tx_texel(d, lv, x1, y0);
 	let p01 = tx_texel(d, lv, x0, y1);
 	let p11 = tx_texel(d, lv, x1, y1);
-	let w00 = (128u - fu) * (128u - fv);
-	let w10 = fu * (128u - fv);
-	let w01 = (128u - fu) * fv;
-	let w11 = fu * fv;
-	return (p00 * w00 + p10 * w10 + p01 * w01 + p11 * w11 + vec4<u32>(8192u)) >> vec4<u32>(14u);
+	let r0 = (p00 * (64u - fu) + p10 * fu) >> vec4<u32>(6u);
+	let r1 = (p01 * (64u - fu) + p11 * fu) >> vec4<u32>(6u);
+	return (r0 * (64u - fv) + r1 * fv) >> vec4<u32>(6u);
 }
 
-//log2(v) w/ 4 fraction bits , v > 0 (tex/tex.cpp log2_16 : 1.31 mantissa squared 4 times)
-fn tx_log2_16(v: vec2<u32>) -> i32 {
-	let e = l_bits(v) - 1u;
-	var m: u32;
-	if (e >= 31u) {
-		m = l_sar(v, e - 31u).x;
-	} else {
-		m = l_shl(v, 31u - e).x;
-	}
-	var r = e << 4u;
-	for (var b = 3; b >= 0; b--) {
-		let p = l_mulu(m, m);
-		if ((p.y >> 31u) != 0u) {
-			m = p.y;
-			r = r | (1u << u32(b));
-		} else {
-			m = (p.y << 1u) | (p.x >> 31u);
-		}
-	}
-	return i32(r);
-}
-
-//squared length of a - b , 14 fraction bits , components clamped to +-2^30
-fn tx_dist2(a: vec2<i32>, b: vec2<i32>) -> vec2<u32> {
-	let lim = l_i(1 << 30u);
-	let nlim = l_i(-(1 << 30u));
-	var x = l_sub(l_i(a.x), l_i(b.x));
-	var y = l_sub(l_i(a.y), l_i(b.y));
-	if (l_lt(x, nlim)) {
-		x = nlim;
-	}
-	if (l_lt(lim, x)) {
-		x = lim;
-	}
-	if (l_lt(y, nlim)) {
-		y = nlim;
-	}
-	if (l_lt(lim, y)) {
-		y = lim;
-	}
-	let xi = bitcast<i32>(x.x);
-	let yi = bitcast<i32>(y.x);
-	return l_add(l_mul(xi, xi), l_mul(yi, yi));
+//max(|a - b|) , |d| = ~d below 0
+fn tx_rho(a: vec2<i32>, b: vec2<i32>) -> u32 {
+	let d = a - b;
+	let m = bitcast<vec2<u32>>(d ^ (d >> vec2<u32>(31u)));
+	return max(m.x, m.y);
 }
 
 //4 pixels from map , st : s , t in texels w/ 7 fraction bits (all 4 valid , lod) , out for the pixels in mask
@@ -303,57 +283,48 @@ fn tex_sample(map: u32, st: array<vec2<i32>, 4>, mask: u32) -> array<vec4<u32>, 
 	if ((fl & 1u) == 0u) {
 		return o;
 	}
-	//lod (1/16 , biased) , quad_lod
-	var r: vec2<u32>;
-	var r2: vec2<u32>;
-	var adj = -224;
+	//lod (1/32 , biased) , quad_lod
+	var r: u32;
 	if (((fl >> 16u) & 1u) != 0u) {
-		r = tx_dist2(c[3], c[0]);
-		r2 = tx_dist2(c[2], c[1]);
-		adj = adj - 16;
+		r = max(tx_rho(c[3], c[0]), tx_rho(c[2], c[1]));
 	} else {
-		r = tx_dist2(c[1], c[0]);
-		r2 = tx_dist2(c[2], c[0]);
-	}
-	if (l_lt(r, r2)) {
-		r = r2;
+		r = max(tx_rho(c[1], c[0]), tx_rho(c[2], c[0]));
 	}
 	var lod = -0x10000;
-	if (!l_eq0(r)) {
-		lod = tx_log2_16(r) + adj;
+	if (r != 0u) {
+		let e = firstLeadingBit(r);
+		let m = select(r >> (max(e, 5u) - 5u), r << (5u - min(e, 5u)), e < 5u);
+		lod = (i32(e) - 8) * 32 + i32(m) + bitcast<i32>(aux_tex(d + 3u));
 	}
-	lod = (lod + bitcast<i32>(aux_tex(d + 3u))) >> 1u;
 	//the filter from the biased lod , the level from the clamped one
 	let mn = (fl >> 13u) & 7u;
-	let lin = select((mn & 4u) != 0u, ((fl >> 12u) & 1u) != 0u, lod <= 0);
-	lod = max(lod, i32(aux_tex(d + 4u)));
-	lod = min(lod, i32(aux_tex(d + 5u)));
+	let lin = select((mn & 4u) != 0u, ((fl >> 12u) & 1u) != 0u, lod < 0);
+	lod = max(lod, i32(aux_tex(d + 4u)) * 2);
+	lod = min(lod, i32(aux_tex(d + 5u)) * 2);
 	var l0 = 0u;
-	var l1 = 0u;
 	var f = 0u;
 	let mip = mn & 3u;
 	if (mip != 0u && lod > 0) {
 		let top = (aux_tex(d + 2u) & 0xFFFFu) - 1u;
 		if (mip == 1u) {
-			l0 = min(u32(lod + 8) >> 4u, top);
+			l0 = u32(lod + 16) >> 5u;
 		} else {
-			l0 = u32(lod) >> 4u;
-			f = u32(lod) & 15u;
-			if (l0 >= top) {
-				l0 = top;
-				f = 0u;
-			}
-			l1 = l0 + 1u;
+			l0 = u32(lod) >> 5u;
+			f = u32(lod) & 31u;
+		}
+		if (l0 >= top) {
+			l0 = top;
+			f = 0u;
 		}
 	}
 	for (var i = 0u; i < 4u; i++) {
 		if ((mask & (1u << i)) == 0u) {
 			continue;
 		}
-		var a = tx_filter(d, l0, c[i].x, c[i].y, lin);
+		var a = tx_filter(d, l0, 0u, c[i], lin);
 		if (f != 0u) {
-			let b = tx_filter(d, l1, c[i].x, c[i].y, lin);
-			a = (a * (16u - f) + b * f + vec4<u32>(8u)) >> vec4<u32>(4u);
+			let b = tx_filter(d, l0, 1u, c[i], lin);
+			a = (a * (32u - f) + b * f) >> vec4<u32>(5u);
 		}
 		o[i] = a;
 	}

@@ -1,11 +1,12 @@
 //gx setup/ : the shared triangle setup , tile binning and the per pixel integer model (setup/setup.h)
 //  binning : every tile's list is exactly the prims whose bbox touches it , in prim order
-//  exactness : flat attributes come out exact (any w) , equal w gradients are the exact rational value
-//    (n + 0.5 rounds up) , a 1:1 texel mapping gives the texel centers , q scales cancel
-//  accuracy : random perspective triangles vs an f64 evaluation of the same formulas (z , colors within 1 ,
-//    texcoords within 2/128 texel unless saturated)
-//  projective : s/q far from 0 w/ non dyadic q (q keeps its own exponent) vs a long double model within 2/128
-//  limits : 64 bit / guard band extremes don't overflow (edges , z , weights)
+//  exactness : flat attributes come out exact (z , colors floored , texcoords one unit under the value , as on the wii) ,
+//    a 1:1 texel mapping gives the texel
+//  accuracy : random triangles vs an f64 evaluation of the exact planes , within the bound the weights' cut gives
+//    (setup.h : 2^-(ex + 10) units each) , texcoords w/ a divide alike
+//  projective : s/q w/ non dyadic q (q keeps its own exponent) vs a long double model
+//  wrap : a coordinate past +-131072 texels is the one 262144 nearer to 0 , from 65536 up the pixels get its half
+//  limits : the su extremes don't overflow (edges , z , colors , texcoords)
 //  fog : the factor at the exact points (powers of 2) and vs an f64 model within 1/256
 #include "unit.h"
 #include "gx_util.h"
@@ -43,13 +44,13 @@ static void st(u32 ntex, u32 ncol, u32 scale)
 	gx_rs_setup(&R, &S);
 }
 
-//efb pixel coords (+ the 342 bias) , 12.4 rounded
+//efb pixel coords (+ the 342 bias) , 1/12 px
 static gx_svtx V(f64 x, f64 y, f32 z, f32 w, f32 c)
 {
 	gx_svtx v;
 	memset(&v, 0, sizeof(v));
-	v.x = (s32)floor((x + 342) * 16 + 0.5);
-	v.y = (s32)floor((y + 342) * 16 + 0.5);
+	v.x = (s32)floor((x + 342) * 12 + 0.5);
+	v.y = (s32)floor((y + 342) * 12 + 0.5);
 	v.z = z;
 	v.w = w;
 	for (u32 j = 0; j < 4; j++)
@@ -68,15 +69,14 @@ struct px_out
 static px_out eval(const gx_prim* p, s32 x, s32 y, u32 t = 0)
 {
 	px_out o;
-	s32 e[3], bn[3];
+	s32 e[3];
 	gx_px_edges(p, x, y, e);
 	o.in = gx_px_in(p, e);
-	o.z = gx_px_z(p, e);
-	s32 d = gx_px_weights(p, e, bn);
-	o.c = gx_px_color(p->c[0][0], bn, d);
+	o.z = gx_px_z(p, x, y);
+	o.c = gx_px_color(p, 0, 0, x, y);
 	o.tc[0] = o.tc[1] = 0;
-	if ((p->flags & GX_PF_NTEX) > t && !(p->flags & (GX_PF_TC0 << t)))
-		gx_px_tc(p->t[t], bn, p->tsh >> (t * 4) & 15, o.tc);
+	if ((p->flags & GX_PF_NTEX) > t)
+		gx_px_tc(p, t, x, y, o.tc);
 	return o;
 }
 
@@ -124,62 +124,79 @@ static void t_bins()
 
 static void t_exact()
 {
-	//flat : any w , every covered pixel
+	//flat : any w for z and colors , every covered pixel
 	st(1, 1, 64);
-	for (u32 r = 0; r < 50; r++)
+	for (u32 r = 0; r < 100; r++)
 	{
 		gx_tri t;
-		f32 z = (f32)(rnd() & 0xFFFFFF), c = (f32)(rnd() & 255);
-		f64 s = (f64)(s32)(rnd() % 1024 - 512) / 128;
+		f32 z = (f32)(rnd() & 0xFFFFFF), c = (f32)(rnd() & 255) + 0.75f, w = (f32)frnd(0.01, 100);
+		s32 s = (s32)(rnd() % 1024) - 512;
 		for (u32 k = 0; k < 3; k++)
 		{
-			t.v[k] = V(frnd(0, 640), frnd(0, 528), z, (f32)frnd(0.01, 100), c);
-			t.v[k].tex[0][0] = (f32)s;
-			t.v[k].tex[0][1] = (f32)-s;
+			t.v[k] = V(frnd(0, 640), frnd(0, 528), z, (r & 1) ? (f32)frnd(0.01, 100) : w, c);
+			t.v[k].tex[0][0] = (f32)s / 128;
+			t.v[k].tex[0][1] = (f32)-s / 128;
 		}
 		gx_prim p;
 		if (!gx_prim_setup(&R, &t, &p))
 			continue;
 		u32 bad = 0;
+		//a coordinate is one plane unit under its value
+		s32 tc = s ? s * 64 - 1 : 0, tn = s ? -s * 64 - 1 : 0;
 		for (s32 y = p.y0; y <= p.y1; y++)
 			for (s32 x = p.x0; x <= p.x1; x++)
 			{
 				px_out o = eval(&p, x, y);
-				if (o.in && (o.z != (u32)z || o.c != (s32)c || o.tc[0] != (s32)(s * 64 * 128) || o.tc[1] != (s32)(-s * 64 * 128)))
-					bad++;
+				bad += o.z != (u32)z || o.c != (s32)c;
+				if (!(r & 1))
+					bad += o.tc[0] != tc || o.tc[1] != tn;
 			}
 		CHECK_EQ(bad, 0);
 	}
-	//equal w gradient : red 0 at x 0 , 64 at x 64 : pixel x center has x + 0.5 , rounds up to x + 1
+	//s 0 -> 1 over 64 pixels w/ 64 texels , equal w : texel x for pixel x
 	st(1, 1, 64);
 	gx_tri t;
 	t.v[0] = V(0, 0, 0, 2, 0);
 	t.v[1] = V(64, 0, 64, 2, 64);
 	t.v[2] = V(0, 64, 0, 2, 0);
-	//s 0 -> 1 over 64 pixels w/ 64 texels : texel centers , q 2 everywhere (s 0 -> 2)
-	t.v[0].tex[0][2] = t.v[1].tex[0][2] = t.v[2].tex[0][2] = 2;
-	t.v[1].tex[0][0] = 2;
+	t.v[1].tex[0][0] = 1;
 	gx_prim p;
 	CHECK(gx_prim_setup(&R, &t, &p));
+	CHECK(p.flags & GX_PF_TCA);
 	for (s32 x = 0; x < 63; x++)
 	{
 		px_out o = eval(&p, x, 0);
-		CHECK_EQ(o.c, (u32)(x + 1));
-		CHECK_EQ(o.tc[0], (u32)(x * 128 + 64));
+		CHECK_EQ(o.tc[0] >> GX_TC_FRAC, (u32)x);
+		CHECK((o.tc[0] & 127) >= 62 && (o.tc[0] & 127) <= 64);
 		CHECK_EQ(o.tc[1], 0);
-		//z 0 -> 64 alike : x + 0.5 -> x + 1
-		CHECK_EQ(o.z, (u32)(x + 1));
+		//z , colors 0 -> 64 : the center of a quad is at x | 1 (one slope cut under it) , a pixel's +-6/12 slope is cut to
+		//half units , here to -1 and 0 : both columns are the even one's
+		CHECK_EQ(o.c, (u32)x & ~1u);
+		CHECK_EQ(o.z, (u32)x & ~1u);
 	}
 }
 
-//f64 model of the same weights (exact rationals , then the same rounding)
+//the exact plane of q at pixel x , y , and what the setup's cuts can make of it : a weight is off by < 1 + 2^-24 |n| 2
+//(2^-(ex + 10) units)
+static f64 plane(const gx_tri* t, const f64 q[3], s32 x, s32 y, f64* err)
+{
+	const gx_svtx* v = t->v;
+	f64 x1 = v[1].x - v[0].x, y1 = v[1].y - v[0].y, x2 = v[2].x - v[0].x, y2 = v[2].y - v[0].y;
+	f64 a = x1 * y2 - x2 * y1, d1 = q[1] - q[0], d2 = q[2] - q[0];
+	f64 dx = (x + 342) * 12 + 6 - v[0].x, dy = (y + 342) * 12 + 6 - v[0].y;
+	f64 u = 2 * ldexp(1, 1 - (s32)ilogb(a) - 10);
+	*err = (fabs(d1) + fabs(d2)) * (fabs(dx) + fabs(dy) + 24) * u;
+	return q[0] + ((d1 * y2 - d2 * y1) * dx + (d2 * x1 - d1 * x2) * dy) / a;
+}
+
 static void t_accuracy()
 {
 	st(2, 1, 256);
 	u32 n = 0, bad = 0;
-	for (u32 r = 0; r < 400; r++)
+	for (u32 r = 0; r < 600; r++)
 	{
 		gx_tri t;
+		f64 qz[3], qc[3], s0[3], q0[3], s1[3], q1[3];
 		for (u32 k = 0; k < 3; k++)
 		{
 			t.v[k] = V(frnd(-20, 660), frnd(-20, 550), (f32)frnd(0, 16777215), (f32)frnd(0.5, 20), (f32)frnd(0, 255));
@@ -187,48 +204,43 @@ static void t_accuracy()
 			t.v[k].tex[0][1] = (f32)frnd(-4, 4);
 			t.v[k].tex[1][0] = (f32)frnd(-1, 1);
 			t.v[k].tex[1][2] = (f32)frnd(0.5, 2);
+			const gx_svtx* v = &t.v[k];
+			qz[k] = floor(v->z);
+			qc[k] = floor(v->clr[0][0]);
+			q0[k] = 1 / (f64)v->w;
+			s0[k] = v->tex[0][0] * q0[k];
+			q1[k] = v->tex[1][2] / (f64)v->w;
+			s1[k] = v->tex[1][0] / (f64)v->w;
 		}
 		gx_prim p;
 		if (!gx_prim_setup(&R, &t, &p))
 			continue;
-		//vertex order after setup : match by z
-		const gx_svtx* v[3] = { &t.v[0], &t.v[1], &t.v[2] };
-		for (u32 k = 0; k < 3; k++)
-			for (u32 j = 0; j < 3; j++)
-				if (p.z[k] == (s32)floor(t.v[j].z * 16 + 0.5))
-					v[k] = &t.v[j];
 		for (u32 i = 0; i < 20; i++)
 		{
 			s32 x = p.x0 + (s32)(rnd() % (u32)(p.x1 - p.x0 + 1)), y = p.y0 + (s32)(rnd() % (u32)(p.y1 - p.y0 + 1));
-			s32 e[3];
-			gx_px_edges(&p, x, y, e);
-			if (!gx_px_in(&p, e))
+			px_out o0 = eval(&p, x, y, 0), o1 = eval(&p, x, y, 1);
+			if (!o0.in)
 				continue;
 			n++;
-			f64 l[3], b[3], sb = 0;
-			for (u32 k = 0; k < 3; k++)
-			{
-				l[k] = (f64)e[k] / p.area;
-				b[k] = l[k] / v[k]->w;
-				sb += b[k];
-			}
-			f64 z = 0, c = 0, ts[2] = { 0, 0 }, tq[2] = { 0, 0 };
-			for (u32 k = 0; k < 3; k++)
-			{
-				z += l[k] * v[k]->z;
-				c += b[k] / sb * v[k]->clr[0][0];
-				for (u32 j = 0; j < 2; j++)
-				{
-					ts[j] += b[k] * v[k]->tex[j][0];
-					tq[j] += b[k] * v[k]->tex[j][2];
-				}
-			}
-			px_out o0 = eval(&p, x, y, 0), o1 = eval(&p, x, y, 1);
-			f64 s0 = ts[0] / tq[0] * 256 * 128, s1 = ts[1] / tq[1] * 256 * 128;
-			if (fabs((f64)o0.z - z) > 1 || fabs((f64)o0.c - c) > 1 || fabs((f64)o0.tc[0] - s0) > 2 || fabs((f64)o1.tc[0] - s1) > 2)
+			f64 ez, ec, es, eq, es1, eq1;
+			f64 z = plane(&t, qz, x, y, &ez), c = plane(&t, qc, x, y, &ec);
+			f64 s = plane(&t, s0, x, y, &es), q = plane(&t, q0, x, y, &eq);
+			f64 sb = plane(&t, s1, x, y, &es1), qb = plane(&t, q1, x, y, &eq1);
+			z = z < 0 ? 0 : z > 16777215 ? 16777215
+			                             : z;
+			c = c < 0 ? 0 : c > 255 ? 255
+			                        : c;
+			const f64 k = 256 * 128;
+			s = s / q * k;
+			sb = sb / qb * k;
+			es = (es / q + eq / q * fabs(s) / k) * k + fabs(s) / 262144 + 2;
+			es1 = (es1 / qb + eq1 / qb * fabs(sb) / k) * k + fabs(sb) / 262144 + 2;
+			//z , colors : floor 1 , a slope's cut 2^-15 8000 each , the pixel offsets' 1.25
+			if (fabs((f64)o0.z - z) > ez + 3 || fabs((f64)o0.c - c) > ec + 3 || fabs((f64)o0.tc[0] - s) > es || fabs((f64)o1.tc[0] - sb) > es1)
 			{
 				if (bad++ < 3)
-					printf("FAIL gx_setup accuracy : z %u/%f c %d/%f s %d/%f %d/%f\n", o0.z, z, o0.c, c, o0.tc[0], s0, o1.tc[0], s1);
+					printf("FAIL gx_setup accuracy : z %u/%f (%f) c %d/%f (%f) s %d/%f (%f) %d/%f (%f)\n", o0.z, z, ez, o0.c, c, ec,
+					       o0.tc[0], s, es, o1.tc[0], sb, es1);
 			}
 		}
 	}
@@ -250,8 +262,8 @@ static void t_projective()
 			t.v[k] = V(frnd(0, 640), frnd(0, 528), (f32)k, 1, 0);
 			q[k] = mode == 0 ? frnd(0.5, 2) : mode == 1 ? 0.1
 			                                            : frnd(1e-3, 3e-3);
-			s[k] = (mode == 0 ? frnd(50, 60) : mode == 1 ? frnd(0, 120)
-			                                             : frnd(-120, 120)) *
+			s[k] = (mode == 0 ? frnd(50, 60) : mode == 1 ? frnd(0, 60)
+			                                             : frnd(-60, 60)) *
 			       q[k];
 			t.v[k].tex[0][0] = (f32)s[k];
 			t.v[k].tex[0][1] = (f32)(-s[k]);
@@ -262,31 +274,23 @@ static void t_projective()
 		gx_prim p;
 		if (!gx_prim_setup(&R, &t, &p))
 			continue;
-		u32 m[3];
-		for (u32 k = 0; k < 3; k++)
-			m[k] = (u32)p.z[k] / 16;
 		for (u32 i = 0; i < 40; i++)
 		{
 			s32 x = p.x0 + (s32)(rnd() % (u32)(p.x1 - p.x0 + 1)), y = p.y0 + (s32)(rnd() % (u32)(p.y1 - p.y0 + 1));
-			s32 e[3];
-			gx_px_edges(&p, x, y, e);
-			if (!gx_px_in(&p, e))
-				continue;
-			long double bs = 0, bq = 0;
-			for (u32 k = 0; k < 3; k++)
-			{
-				bs += (long double)e[k] * s[m[k]];
-				bq += (long double)e[k] * q[m[k]];
-			}
-			long double want = bs / bq * 1024 * 128;
 			px_out o = eval(&p, x, y, 0);
-			if (fabsl(want) >= 16777215)
+			if (!o.in)
 				continue;
+			f64 es, eq, sv = plane(&t, s, x, y, &es), qv = plane(&t, q, x, y, &eq);
+			const f64 k = 1024 * 128;
+			f64 want = sv / qv * k;
+			if (fabs(want) >= 16777215)
+				continue;
+			f64 e = (es / qv + eq / qv * fabs(want) / k) * k + fabs(want) / 262144 + 2;
 			n++;
-			if (fabsl((long double)o.tc[0] - want) > 2 || fabsl((long double)o.tc[1] + want) > 3)
+			if (fabs((f64)o.tc[0] - want) > e || fabs((f64)o.tc[1] + want) > e)
 			{
 				if (bad++ < 3)
-					printf("FAIL gx_setup projective : mode %u px %d,%d s %d t %d want %.2Lf\n", mode, x, y, o.tc[0], o.tc[1], want);
+					printf("FAIL gx_setup projective : mode %u px %d,%d s %d t %d want %.2f (%.2f)\n", mode, x, y, o.tc[0], o.tc[1], want, e);
 			}
 		}
 	}
@@ -294,14 +298,66 @@ static void t_projective()
 	CHECK_EQ(bad, 0);
 }
 
+//1:1 texels from s texels on (256 a 1.0) , w 1 or (prj , not measured on a wii from 65536 up) w a bit off at one vertex
+static void wr(f64 s, bool prj, gx_prim* p)
+{
+	gx_tri t;
+	t.v[0] = V(0, 0, 0, 1, 0);
+	t.v[1] = V(64, 0, 0, 1, 0);
+	t.v[2] = V(0, 64, 0, prj ? 1.5f : 1, 0);
+	for (u32 k = 0; k < 3; k++)
+	{
+		t.v[k].tex[0][0] = (f32)((s + (k == 1 ? 64 : 0)) / 256);
+		t.v[k].tex[0][1] = (f32)(-s / 256);
+	}
+	CHECK(gx_prim_setup(&R, &t, p));
+	CHECK_EQ(!(p->flags & GX_PF_TCA), prj);
+}
+static void t_wrap()
+{
+	st(1, 0, 256);
+	for (u32 prj = 0; prj < 2; prj++)
+	{
+		gx_prim a, b;
+		static const s32 c[] = { 1024, 5000, 65400, 65600, 100000, 130944, -1024, -5000, -65400, -65700, -100000, -131000 };
+		for (u32 i = 0; i < sizeof(c) / 4; i++)
+		{
+			wr(c[i], prj, &a);
+			bool h = abs(c[i]) >= 65536;
+			for (s32 k = 0; k < 4; k++)
+			{
+				static const s32 px[4][2] = { { 0, 0 }, { 17, 3 }, { 5, 40 }, { 62, 0 } };
+				px_out o = eval(&a, px[k][0], px[k][1]);
+				//s at the pixel's center
+				f64 q = 1 - (prj ? (px[k][1] + 0.5) / 64 / 3 : 0), x = px[k][0] + 0.5;
+				f64 w = ((c[i] * q + x) / q) * 128 / (h ? 2 : 1);
+				CHECK(fabs(o.tc[0] - w) <= (prj ? fabs(w) / 262144 + 3 : 2));
+			}
+			//3 steps of 2^18 : the same planes , a negative coordinate's an ulp off (8 units at 3 2^18)
+			for (s32 j = -3; j <= 3 && !prj; j++)
+			{
+				wr(c[i] + j * 262144.0, prj, &b);
+				CHECK_EQ(b.tk[0], a.tk[0]);
+				CHECK_EQ(b.tk[1], a.tk[1]);
+				for (s32 k = 0; k < 4; k++)
+				{
+					px_out o = eval(&a, 10 * k, 9), r = eval(&b, 10 * k, 9);
+					CHECK(abs(o.tc[0] - r.tc[0]) <= 9 && abs(o.tc[1] - r.tc[1]) <= 9);
+				}
+			}
+		}
+	}
+}
+
 static void t_limits()
 {
-	//guard band corner to corner , w ratio 1e6 , z out of range , texcoords huge and tiny
+	//su corner to corner , w ratio 1e6 , z out of range , texcoords huge and tiny
+	const f64 hi = GX_SU_MAX / 12.0 - 342;
 	st(1, 1, 65536);
 	gx_tri t;
 	t.v[0] = V(-342, -342, -5e8f, 1e-3f, 0);
-	t.v[1] = V(2047 - 342, -342, 5e8f, 1e3f, 255);
-	t.v[2] = V(-342, 2047 - 342, 16777215, 1, 128);
+	t.v[1] = V(hi, -342, 5e8f, 1e3f, 255);
+	t.v[2] = V(-342, hi, 16777215, 1, 128);
 	t.v[0].tex[0][0] = 1e30f;
 	t.v[1].tex[0][0] = -1e-30f;
 	t.v[2].tex[0][2] = 0;
@@ -315,18 +371,20 @@ static void t_limits()
 			bad += o.z > 0xFFFFFF || o.c < 0 || o.c > 255 || o.tc[0] < -(1 << 24) || o.tc[0] >= (1 << 24);
 		}
 	CHECK_EQ(bad, 0);
-	//edges at the guard band extremes stay exact (wrapping 32 bit evaluation == 64 bit)
+	//edges at the extremes stay exact (wrapping 32 bit evaluation == 64 bit)
 	for (u32 r = 0; r < 2000; r++)
 	{
 		for (u32 k = 0; k < 3; k++)
-			t.v[k] = V(frnd(-342, 2047 - 342), frnd(-342, 2047 - 342), 0, 1, 0);
+			t.v[k] = V(frnd(-342, hi), frnd(-342, hi), 0, 1, 0);
 		if (!gx_prim_setup(&R, &t, &p))
 			continue;
+		const gx_svtx* v = t.v;
+		s64 a = (s64)(v[1].x - v[0].x) * (v[2].y - v[0].y) - (s64)(v[2].x - v[0].x) * (v[1].y - v[0].y);
 		s32 x = p.x0 - 1 + (s32)(rnd() % (u32)(p.x1 - p.x0 + 3)), y = p.y0 - 1 + (s32)(rnd() % (u32)(p.y1 - p.y0 + 3));
 		s32 e[3];
 		gx_px_edges(&p, x, y, e);
 		s64 sum = (s64)e[0] + e[1] + e[2];
-		CHECK_EQ(sum, (s64)p.area);
+		CHECK_EQ(sum, a < 0 ? -a : a);
 	}
 }
 
@@ -398,6 +456,7 @@ static int gx_setup_tests()
 	t_exact();
 	t_accuracy();
 	t_projective();
+	t_wrap();
 	t_limits();
 	t_fog();
 	return fails;

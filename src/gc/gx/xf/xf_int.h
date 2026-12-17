@@ -6,14 +6,18 @@
 //clipping , culling , setup)
 
 //transformed vertex : clip space position + lit colors + texcoords , one flat float array so the clipper
-//interpolates everything the same way (attributes are linear in clip space)
+//interpolates everything (attributes are linear in clip space)
 #define XV_P 0//x y z w
-#define XV_C 4//[chan][r g b a] , 0-255
+#define XV_C 4//[chan][r g b a] , 0-256 (1.0 = 256 , the 8 bit value is floor , 255 max)
 #define XV_T 12//[coord][s t q]
 #define XV_N 36
 struct xf_vert
 {
 	f32 a[XV_N];
+	u8 oc;//clip planes it's outside of , bit CP_* (xf_prim.cpp)
+	u8 rj;//view volume sides it's beyond : x > w , x < -w , y > w , y < -w , z >= 0 , z < -w
+	s32 x, y;//su position , window z (oc 0 only)
+	f32 z;
 };
 
 //per draw state , decoded from the xf/bp regs at the start of a draw
@@ -27,14 +31,7 @@ struct xf_state
 };
 extern xf_state xf_st;
 
-//guard band , window coordinates (su units w/o the fraction , the +342 bias included) a primitive is clipped to
-//keeps every su coordinate in [0 , 2048 << GX_SU_FRAC] , i.e. 15 bits + sign for the rasterizer's edge math
-#define XF_GB_MIN 0.0f
-#define XF_GB_MAX 2047.0f
-//w below this is behind the eye (clipped away , perspective divide stays finite)
-#define XF_W_MIN 1.0e-7f
-
 //primitive assembly + clip + cull + setup of the transformed vertices of one draw (xf_prim.cpp)
 void xf_assemble(u32 prim, const xf_vert* v, u32 n);
-//clip space -> su space vertex (xf_prim.cpp)
-void xf_setup_vtx(const xf_vert* v, gx_svtx* o);
+//oc , rj , and x y z when oc is 0 , from a (xf_prim.cpp)
+void xf_codes(xf_vert* v);

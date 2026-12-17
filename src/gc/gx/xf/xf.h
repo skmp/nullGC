@@ -5,7 +5,7 @@
 //transform unit + primitive assembly (module xf/ , gx thread)
 //gx_vtx -> position/normal transform (matrix indices) , projection , lighting (2 channels) , texgen ,
 //post transform -> primitive assembly (GX_PRIM_*) -> clip (view volume , near/far) -> cull -> viewport ->
-//gx_tri in su space (gx_types.h : 12.4 , +342 bias , window z , w , colors 0-255 , s t q) through gx_tri_new()
+//gx_tri in su space (gx_types.h : 1/12 px , +342 bias , window z , w , colors 0-255 , s t q) through gx_tri_new()
 //lines/points become 2 triangles each (BP_LINE_PT width/size/tex offsets) , flags GX_TRI_LINE/POINT
 //
 //reads : gx_xf (gx_cp.h) : matrices , normal/post matrices , lights , all XF_* regs (gx_regs.h)

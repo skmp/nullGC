@@ -1,8 +1,8 @@
-//rasterizer : gx_tri (su space , 12.4) -> setup + 32x32 tile bins (setup/ , shared w/ the other renderers) ->
+//rasterizer : gx_tri (su space , 1/12 px) -> setup + 32x32 tile bins (setup/ , shared w/ the other renderers) ->
 //2x2 quads -> pe (sw_pe.cpp)
 //
-//coverage , scissor (+ offset) , the fill rule and the integer attribute model (z , perspective correct colors
-//and texcoords) are setup/setup.h's ; BP_TC_SCALE bit 16 (range bias) and bit 17 (cylindrical wrap) are not
+//coverage , scissor (+ offset) , the fill rule and the integer attribute planes (z , colors , texcoords) are
+//setup/setup.h's ; BP_TC_SCALE bit 16 (range bias) and bit 17 (cylindrical wrap) are not
 //implemented : cylindrical wrap would interpolate across the s/t seam the short way round , here it's always
 //linear
 //every quad of a covered 2x2 gets all 4 pixels' attributes (extrapolated outside) , tex lod needs them
@@ -13,9 +13,8 @@
 //fast paths (sw_ds fast , the same bits as the quad loop , checked against it by gx_swfast_test and
 //--gx-sw-generic) , chosen per prim :
 //  attributes : a quad gets only what its pe / tev reads (z for z test / fog , the color channels a stage
-//    input reads , the texcoords the samples made read , tev_get_deps) ; a color component or z the same at
-//    the 3 vertices is that value at every pixel (setup/ : sum bn_k C / D w/ D = sum bn_k is C ; sum e_k Z / A
-//    is Z where e_k sum to A , checked per pixel : the edge values don't wrap) , no divide
+//    input reads , the texcoords the samples made read , tev_get_deps) ; the planes step per quad (the sums gx_px_*
+//    multiply out , mod 2^64 / 2^32) , a z or color component w/ both slopes 0 is that value at every pixel
 //  coverage : edge values step per pixel (the same 32 bit sums as gx_px_edges) ; a tile rect whose 4 corners
 //    are in (w/o wrap : the 64 bit edge values there fit 32 bits , so every pixel's does , they're affine)
 //    skips the per pixel test
@@ -29,6 +28,7 @@
 #include "sw_int.h"
 #include "gc/gx/setup/setup.h"
 #include "sw_trace.h"
+#include <type_traits>
 
 bool sw_generic;
 
@@ -55,24 +55,18 @@ void sw_raster_term()
 }
 
 //attributes of the 4 pixels of the quad
-static void quad_attr(const gx_prim* p, gx_quad* q, const s32 e[4][3])
+static void quad_attr(const gx_prim* p, gx_quad* q)
 {
 	u32 ncol = (p->flags >> GX_PF_NCOL_SH) & 3, ntex = p->flags & GX_PF_NTEX;
 	for (u32 i = 0; i < 4; i++)
 	{
-		q->z[i] = gx_px_z(p, e[i]);
-		s32 bn[3];
-		s32 d = gx_px_weights(p, e[i], bn);
+		s32 x = q->x + GX_QUAD_PX(i), y = q->y + GX_QUAD_PY(i);
+		q->z[i] = gx_px_z(p, x, y);
 		for (u32 c = 0; c < ncol; c++)
 			for (u32 j = 0; j < 4; j++)
-				q->clr[c][i][j] = gx_px_color(p->c[c][j], bn, d);
+				q->clr[c][i][j] = gx_px_color(p, c, j, x, y);
 		for (u32 t = 0; t < ntex; t++)
-		{
-			if (p->flags & (GX_PF_TC0 << t))
-				q->tc[t][i][0] = q->tc[t][i][1] = 0;
-			else
-				gx_px_tc(p->t[t], bn, p->tsh >> (t * 4) & 15, q->tc[t][i]);
-		}
+			gx_px_tc(p, t, x, y, q->tc[t][i]);
 	}
 }
 
@@ -96,12 +90,6 @@ void sw_fp_setup()
 	s.span = s.flat && !(s.dep.tex && pe.zen && pe.early);
 }
 
-static INLINE s32 clamp255(s32 v)
-{
-	return v < 0 ? 0 : v > 255 ? 255
-	                           : v;
-}
-
 static void fp_prim(const sw_ds* s, const gx_prim* p, sw_fp* f)
 {
 	const tev_deps& d_dep = s->dep;
@@ -114,18 +102,15 @@ static void fp_prim(const sw_ds* s, const gx_prim* p, sw_fp* f)
 	memset(f->cv, 0, sizeof(f->cv));
 	for (u32 c = 0; c < ncol; c++)
 		for (u32 j = 0; j < 4; j++)
-			if (p->c[c][j][0] == p->c[c][j][1] && p->c[c][j][0] == p->c[c][j][2])
+			if (!(p->c[c][j].sx | p->c[c][j].sy))
 			{
 				f->cst |= 1u << (c * 4 + j);
-				f->cv[c][j] = clamp255((p->c[c][j][0] + 128) >> 8);
+				f->cv[c][j] = gx_c_clamp(p->c[c][j].k);
 			}
 	f->col = need & ~f->cst;
 	f->tc = d_dep.tc & ((1u << ntex) - 1);
-	f->wts = f->col || (f->tc & ~(p->flags >> 8));
-	f->zc = p->z[0] == p->z[1] && p->z[0] == p->z[2];
-	s32 z = (p->z[0] + 8) >> 4;
-	f->zv = z < 0 ? 0 : z > 0xFFFFFF ? 0xFFFFFF
-	                                 : (u32)z;
+	f->zc = !(p->z.sx[0] | p->z.sx[1] | p->z.sy[0] | p->z.sy[1]);
+	f->zv = gx_z_clamp(gx_s64(p->z.k));
 	f->kind = FP_QUAD;
 	f->z = s->zq;
 	if (!s->flat || f->col)
@@ -163,43 +148,166 @@ static u32 rect_in(const gx_prim* p, s32 x0, s32 y0, s32 x1, s32 y1)
 	return in ? 2 : 1;
 }
 
-//z of pixel w/ edge values e
-static INLINE u32 fp_z(const gx_prim* p, const sw_fp* f, const s32 e[3])
+static INLINE s64 addw(s64 a, s64 b)
 {
-	if (f->zc && (s64)e[0] + e[1] + e[2] == (s64)p->area)
-		return f->zv;
-	return gx_px_z(p, e);
+	return (s64)((u64)a + (u64)b);
+}
+static INLINE s32 addw(s32 a, s32 b)
+{
+	return (s32)((u32)a + (u32)b);
 }
 
-//the attributes the pixels need (quad_attr's , FP_QUAD)
-static void quad_attr_fp(const gx_prim* p, const sw_fp* f, gx_quad* q, const s32 e[4][3])
+//a plane stepped over a rect's quads : v the value at the quad w/o the pixel offsets o
+template<class T>
+struct fp_pl
 {
-	u32 cc = f->cst, tc0 = p->flags >> 8;
-	for (u32 c = 0; c < 2; c++)
-		for (u32 j = 0; j < 4; j++)
-			if (cc >> (c * 4 + j) & 1)
-				for (u32 i = 0; i < 4; i++)
-					q->clr[c][i][j] = f->cv[c][j];
+	T v, row;//this quad , the line's first
+	T dx, dy;
+	T o[4];
+	void set(T k, T sx, T sy, s32 qx, s32 qy)
+	{
+		typedef typename std::make_unsigned<T>::type U;
+		dx = (T)((U)sx * 24);
+		dy = (T)((U)sy * 24);
+		v = row = (T)((U)k + (U)dx * (U)qx + (U)dy * (U)qy);
+	}
+};
+
+//what the quads of one prim on one tile need
+struct fp_at
+{
+	fp_pl<s64> z;
+	u32 nc;
+	struct
+	{
+		u32 c, j;
+		fp_pl<s32> p;
+	} col[8];
+	u32 nt;
+	struct
+	{
+		u32 t, n;//planes (2 : no divide)
+		u32 k[2];
+		fp_pl<s64> p[3];
+	} tc[8];
+};
+
+static INLINE void tc_pl(const gx_pl* l, s32 qx, s32 qy, fp_pl<s64>* o)
+{
+	s64 sx = gx_s64(l->sx), sy = gx_s64(l->sy);
+	o->set(gx_s64(l->k), sx, sy, qx, qy);
+	for (u32 i = 0; i < 4; i++)
+		o->o[i] = gx_pl_ofs_t(sx, sy, i);
+}
+
+//from the quad qx , qy from the prim's first on
+static void at_setup(const gx_prim* p, const sw_fp* f, s32 qx, s32 qy, gx_quad* q, fp_at* a)
+{
+	s64 sx = gx_s64(p->z.sx), sy = gx_s64(p->z.sy);
+	a->z.set(gx_s64(p->z.k), sx, sy, qx, qy);
 	for (u32 i = 0; i < 4; i++)
 	{
-		if (f->z)
-			q->z[i] = fp_z(p, f, e[i]);
-		if (!f->wts)
-			continue;
-		s32 bn[3];
-		s32 d = gx_px_weights(p, e[i], bn);
-		for (u32 c = 0; c < 2; c++)
-			for (u32 j = 0; j < 4; j++)
-				if (f->col >> (c * 4 + j) & 1)
-					q->clr[c][i][j] = gx_px_color(p->c[c][j], bn, d);
-		for (u32 t = 0; t < 8; t++)
+		a->z.o[i] = gx_pl_ofs(sx, sy, GX_PL_Z, i);
+		q->z[i] = f->z ? f->zv : 0;
+	}
+	a->nc = a->nt = 0;
+	if (f->kind != FP_QUAD)
+		return;
+	for (u32 c = 0; c < 2; c++)
+		for (u32 j = 0; j < 4; j++)
 		{
-			if (!(f->tc >> t & 1))
+			if (f->cst >> (c * 4 + j) & 1)
+				for (u32 i = 0; i < 4; i++)
+					q->clr[c][i][j] = f->cv[c][j];
+			if (!(f->col >> (c * 4 + j) & 1))
 				continue;
-			if (tc0 >> t & 1)
-				q->tc[t][i][0] = q->tc[t][i][1] = 0;
-			else
-				gx_px_tc(p->t[t], bn, p->tsh >> (t * 4) & 15, q->tc[t][i]);
+			const gx_plc* l = &p->c[c][j];
+			a->col[a->nc].c = c;
+			a->col[a->nc].j = j;
+			fp_pl<s32>* o = &a->col[a->nc++].p;
+			o->set(l->k, l->sx, l->sy, qx, qy);
+			for (u32 i = 0; i < 4; i++)
+				o->o[i] = (s32)gx_pl_ofs(l->sx, l->sy, GX_PL_C, i);
+		}
+	for (u32 t = 0; t < 8; t++)
+	{
+		if (!(f->tc >> t & 1))
+			continue;
+		if (p->flags >> t & GX_PF_TC0)
+		{
+			memset(q->tc[t], 0, sizeof(q->tc[t]));
+			continue;
+		}
+		u32 n = p->flags >> t & GX_PF_TCA ? 2 : 3;
+		a->tc[a->nt].t = t;
+		a->tc[a->nt].n = n;
+		for (u32 j = 0; j < 2; j++)
+			a->tc[a->nt].k[j] = p->tk[j] >> (t * 4) & 15;
+		for (u32 j = 0; j < n; j++)
+			tc_pl(&p->t[t][j], qx, qy, &a->tc[a->nt].p[j]);
+		a->nt++;
+	}
+}
+
+//the next line of quads
+static void at_row(fp_at* a, const sw_fp* f)
+{
+	auto go = [](auto* p) { p->v = p->row = addw(p->row, p->dy); };
+	if (f->z)
+		go(&a->z);
+	for (u32 k = 0; k < a->nc; k++)
+		go(&a->col[k].p);
+	for (u32 k = 0; k < a->nt; k++)
+		for (u32 j = 0; j < a->tc[k].n; j++)
+			go(&a->tc[k].p[j]);
+}
+static INLINE void at_step(fp_at* a, const sw_fp* f)
+{
+	if (f->z)
+		a->z.v = addw(a->z.v, a->z.dx);
+	for (u32 k = 0; k < a->nc; k++)
+		a->col[k].p.v = addw(a->col[k].p.v, a->col[k].p.dx);
+	for (u32 k = 0; k < a->nt; k++)
+		for (u32 j = 0; j < a->tc[k].n; j++)
+			a->tc[k].p[j].v = addw(a->tc[k].p[j].v, a->tc[k].p[j].dx);
+}
+
+//this quad's attributes (quad_attr's)
+static INLINE void quad_attr_fp(const fp_at* a, const sw_fp* f, gx_quad* q)
+{
+	if (f->z && !f->zc)
+		for (u32 i = 0; i < 4; i++)
+			q->z[i] = gx_z_clamp(addw(a->z.v, a->z.o[i]));
+	for (u32 k = 0; k < a->nc; k++)
+	{
+		const fp_pl<s32>* p = &a->col[k].p;
+		for (u32 i = 0; i < 4; i++)
+			q->clr[a->col[k].c][i][a->col[k].j] = gx_c_clamp(addw(p->v, p->o[i]));
+	}
+	for (u32 k = 0; k < a->nt; k++)
+	{
+		const auto* c = &a->tc[k];
+		s32(*o)[2] = q->tc[c->t];
+		if (c->n == 2)
+		{
+			for (u32 i = 0; i < 4; i++)
+			{
+				o[i][0] = gx_tc_aff(addw(c->p[0].v, c->p[0].o[i]), c->k[0]);
+				o[i][1] = gx_tc_aff(addw(c->p[1].v, c->p[1].o[i]), c->k[1]);
+			}
+			continue;
+		}
+		for (u32 i = 0; i < 4; i++)
+		{
+			s64 qv = addw(c->p[2].v, c->p[2].o[i]);
+			if (!qv)
+			{
+				o[i][0] = o[i][1] = 0;
+				continue;
+			}
+			u32 e, r = gx_tc_rcp(qv, &e);
+			o[i][0] = gx_tc_mul(addw(c->p[0].v, c->p[0].o[i]), qv < 0, r, e, c->k[0]);
+			o[i][1] = gx_tc_mul(addw(c->p[1].v, c->p[1].o[i]), qv < 0, r, e, c->k[1]);
 		}
 	}
 }
@@ -210,11 +318,15 @@ static void tile_quads(const sw_ds* s, const gx_prim* p, const sw_fp* f, sw_cst*
 	bool all = rect_in(p, x0, y0, x1, y1) == 2;
 	gx_quad q;
 	memset(&q, 0, sizeof(q));
+	fp_at at;
+	at_setup(p, f, (x0 >> 1) - (p->x0 >> 1), (y0 >> 1) - (p->y0 >> 1), &q, &at);
 	for (s32 qy = y0 & ~1; qy <= y1; qy += 2)
 	{
 		s32 er[3];
 		gx_px_edges(p, x0 & ~1, qy, er);
-		for (s32 qx = x0 & ~1; qx <= x1; qx += 2)
+		if (qy > y0)
+			at_row(&at, f);
+		for (s32 qx = x0 & ~1; qx <= x1; qx += 2, at_step(&at, f))
 		{
 			s32 e[4][3];
 			u32 mask = 0;
@@ -233,18 +345,11 @@ static void tile_quads(const sw_ds* s, const gx_prim* p, const sw_fp* f, sw_cst*
 			q.x = qx;
 			q.y = qy;
 			q.mask = mask;
+			quad_attr_fp(&at, f, &q);
 			if (f->kind == FP_QUAD)
-			{
-				quad_attr_fp(p, f, &q, e);
 				sw_pe_quad_s(s, &q);
-			}
 			else
-			{
-				if (f->z)
-					for (u32 i = 0; i < 4; i++)
-						q.z[i] = fp_z(p, f, e[i]);
 				sw_pe_quad_c(s, &q, k);
-			}
 		}
 	}
 }
@@ -391,7 +496,7 @@ static void tri_tile(const sw_ds* s, const gx_prim* p, s32 tx0, s32 ty0, s32 tx1
 			q.x = qx;
 			q.y = qy;
 			q.mask = mask;
-			quad_attr(p, &q, e);
+			quad_attr(p, &q);
 			if (sw_trc)
 				sw_trc_quad(&q);
 			else

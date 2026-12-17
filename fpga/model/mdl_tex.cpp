@@ -356,54 +356,27 @@ static void fetch(mdl* m, const mdl_map* mp, u32 l, u32 x, u32 y, u8 o[4])
 	}
 }
 
-//lod (quad_lod) : log2 w/ 4 fraction bits by integer squaring
-static s32 log2_16(u64 v)
+//lod (tex.cpp quad_lod) , 1/32 , biased : the largest |ds| / |dt| , its leading one and the 5 bits under it (a priority
+//encoder and a shift , no multiplier)
+static INLINE u32 rho1(s32 a, s32 b)
 {
-	s32 e = 63 - __builtin_clzll(v);
-	u64 mm = e >= 31 ? v >> (e - 31) : v << (31 - e);
-	s32 r = e << 4;
-	for (s32 b = 3; b >= 0; b--)
-	{
-		mm = (mm * mm) >> 31;
-		if (mm >= (2ull << 31))
-		{
-			mm >>= 1;
-			r |= 1 << b;
-		}
-	}
-	return r;
-}
-
-static u64 dist2(const s32* a, const s32* b)
-{
-	const s64 lim = (s64)1 << 30;
-	s64 x = (s64)a[0] - b[0], y = (s64)a[1] - b[1];
-	x = x < -lim ? -lim : x > lim ? lim
-	                              : x;
-	y = y < -lim ? -lim : y > lim ? lim
-	                              : y;
-	return (u64)(x * x) + (u64)(y * y);
+	s32 d = a - b;
+	return (u32)(d < 0 ? ~d : d);
 }
 
 static s32 quad_lod(const mdl_map* mp, const s32 st[4][2])
 {
-	u64 r, r2;
-	s32 adj = -2 * GX_TC_FRAC * 16;
-	if (mp->diag)
+	u32 a = mp->diag ? 3 : 1, b = mp->diag ? 1 : 0, r = 0;
+	for (u32 k = 0; k < 2; k++)
 	{
-		r = dist2(st[3], st[0]);
-		r2 = dist2(st[2], st[1]);
-		adj -= 16;
+		u32 d0 = rho1(st[a][k], st[0][k]), d1 = rho1(st[2][k], st[b][k]);
+		r = d0 > r ? d0 : r;
+		r = d1 > r ? d1 : r;
 	}
-	else
-	{
-		r = dist2(st[1], st[0]);
-		r2 = dist2(st[2], st[0]);
-	}
-	if (r2 > r)
-		r = r2;
-	s32 lod = r ? log2_16(r) + adj : -0x10000;
-	return (lod + mp->bias) >> 1;
+	if (!r)
+		return -0x10000;
+	s32 e = 31 - __builtin_clz(r);
+	return (e - GX_TC_FRAC - 1) * 32 + (s32)(((u64)r << 5) >> e) + mp->bias;
 }
 
 static INLINE u32 wrap(s32 i, u32 n, u32 mode)
@@ -418,33 +391,48 @@ static INLINE u32 wrap(s32 i, u32 n, u32 mode)
 	                               : (u32)i;
 }
 
-//one filtered texel at level l (s , t level 0 coords)
-static void texel(mdl* m, const mdl_map* mp, u32 l, s32 s, s32 t, bool lin, u32 out[4])
+//linear : level 0 coordinate -> level l's first texel , 6 bit weight of the second ; the same at l + 1 blended w/ l
+//(mirrored halves : halved after the mirroring)
+static INLINE s32 lin_pos(s32 s, u32 l)
 {
-	u32 w = mp->l[l].w, h = mp->l[l].h;
-	s >>= l;
-	t >>= l;
+	return ((s >> l) - (1 << (GX_TC_FRAC - 1))) >> (GX_TC_FRAC - 6);
+}
+static INLINE s32 lin_next(s32 s, u32 l, u32 n, u32 mode)
+{
+	s32 i = s >> (l + GX_TC_FRAC);
+	//mirrored : wrap gives another texel than repeat over 2n
+	if (mode == 2 && wrap(i, n, 2) != wrap(i, n * 2, 1))
+		return -((32 - lin_pos(s, l)) >> 1);
+	return lin_pos(s, l + 1);
+}
+
+//one filtered texel at level l0 + k (s , t level 0 coords)
+static void texel(mdl* m, const mdl_map* mp, u32 l0, u32 k, s32 s, s32 t, bool lin, u32 out[4])
+{
+	u32 l = l0 + k, w = mp->l[l].w, h = mp->l[l].h;
 	u8 p[4][4];
 	if (!lin)
 	{
-		fetch(m, mp, l, wrap(s >> GX_TC_FRAC, w, mp->wrap_s), wrap(t >> GX_TC_FRAC, h, mp->wrap_t), p[0]);
+		fetch(m, mp, l, wrap(s >> (l + GX_TC_FRAC), w, mp->wrap_s), wrap(t >> (l + GX_TC_FRAC), h, mp->wrap_t), p[0]);
 		for (u32 c = 0; c < 4; c++)
 			out[c] = p[0][c];
 		return;
 	}
-	const s32 half = 1 << (GX_TC_FRAC - 1), one = 1 << GX_TC_FRAC;
-	s -= half;
-	t -= half;
-	u32 fu = s & (one - 1), fv = t & (one - 1);
-	u32 x0 = wrap(s >> GX_TC_FRAC, w, mp->wrap_s), x1 = wrap((s >> GX_TC_FRAC) + 1, w, mp->wrap_s);
-	u32 y0 = wrap(t >> GX_TC_FRAC, h, mp->wrap_t), y1 = wrap((t >> GX_TC_FRAC) + 1, h, mp->wrap_t);
+	s32 u = k ? lin_next(s, l0, mp->l[l0].w, mp->wrap_s) : lin_pos(s, l);
+	s32 v = k ? lin_next(t, l0, mp->l[l0].h, mp->wrap_t) : lin_pos(t, l);
+	u32 fu = u & 63, fv = v & 63;
+	u32 x0 = wrap(u >> 6, w, mp->wrap_s), x1 = wrap((u >> 6) + 1, w, mp->wrap_s);
+	u32 y0 = wrap(v >> 6, h, mp->wrap_t), y1 = wrap((v >> 6) + 1, h, mp->wrap_t);
 	fetch(m, mp, l, x0, y0, p[0]);
 	fetch(m, mp, l, x1, y0, p[1]);
 	fetch(m, mp, l, x0, y1, p[2]);
 	fetch(m, mp, l, x1, y1, p[3]);
-	u32 w00 = (one - fu) * (one - fv), w10 = fu * (one - fv), w01 = (one - fu) * fv, w11 = fu * fv;
+	//3 lerps of 8x6 bits , truncated
 	for (u32 c = 0; c < 4; c++)
-		out[c] = (p[0][c] * w00 + p[1][c] * w10 + p[2][c] * w01 + p[3][c] * w11 + (1 << (2 * GX_TC_FRAC - 1))) >> (2 * GX_TC_FRAC);
+	{
+		u32 a = (p[0][c] * (64 - fu) + p[1][c] * fu) >> 6, b = (p[2][c] * (64 - fu) + p[3][c] * fu) >> 6;
+		out[c] = (a * (64 - fv) + b * fv) >> 6;
+	}
 }
 
 void mdl_tex_sample(mdl* m, const mdl_map* mp, const s32 st[4][2], u32 mask, u8 out[4][4])
@@ -458,25 +446,25 @@ void mdl_tex_sample(mdl* m, const mdl_map* mp, const s32 st[4][2], u32 mask, u8 
 	}
 	//filter from the biased lod , levels from the clamped one (tex.cpp pick)
 	s32 lod = quad_lod(mp, st);
-	bool lin = lod <= 0 ? mp->mag != 0 : (mp->min & 4) != 0;
+	bool lin = lod < 0 ? mp->mag != 0 : (mp->min & 4) != 0;
 	//min then max (max wins when min > max)
-	if (lod < mp->minlod)
-		lod = mp->minlod;
-	if (lod > mp->maxlod)
-		lod = mp->maxlod;
+	if (lod < mp->minlod * 2)
+		lod = mp->minlod * 2;
+	if (lod > mp->maxlod * 2)
+		lod = mp->maxlod * 2;
 	u32 l0 = 0, l1 = 0, f = 0, mip = mp->min & 3, top = mp->nlev - 1;
 	if (mip && lod > 0)
 	{
 		if (mip == 1)
 		{
-			l0 = (u32)(lod + 8) >> 4;
+			l0 = (u32)(lod + 16) >> 5;
 			if (l0 > top)
 				l0 = top;
 		}
 		else
 		{
-			l0 = (u32)lod >> 4;
-			f = lod & 15;
+			l0 = (u32)lod >> 5;
+			f = lod & 31;
 			if (l0 >= top)
 			{
 				l0 = top;
@@ -506,13 +494,13 @@ void mdl_tex_sample(mdl* m, const mdl_map* mp, const s32 st[4][2], u32 mask, u8 
 		if (!(mask & (1 << i)))
 			continue;
 		u32 a[4];
-		texel(m, mp, l0, st[i][0], st[i][1], lin, a);
+		texel(m, mp, l0, 0, st[i][0], st[i][1], lin, a);
 		if (f)
 		{
 			u32 b[4];
-			texel(m, mp, l1, st[i][0], st[i][1], lin, b);
+			texel(m, mp, l0, 1, st[i][0], st[i][1], lin, b);
 			for (u32 c = 0; c < 4; c++)
-				a[c] = (a[c] * (16 - f) + b[c] * f + 8) >> 4;
+				a[c] = (a[c] * (32 - f) + b[c] * f) >> 5;
 		}
 		for (u32 c = 0; c < 4; c++)
 			out[i][c] = (u8)a[c];

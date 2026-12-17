@@ -147,26 +147,27 @@ bool gold_prim(const gold_ddr* d, const gold_seg* s, uint32_t ref, gx_prim* p)
 		p->e[k] = (int32_t)w(2 + k);
 		p->dx[k] = (int32_t)w(5 + k);
 		p->dy[k] = (int32_t)w(8 + k);
-		p->n[k] = w(14 + k);
-		p->z[k] = (int32_t)w(17 + k);
 	}
-	p->flags = w(11) & 0xFFFF;
-	p->bias = (w(11) >> 16) & 7;
-	p->area = w(12);
+	p->flags = w(11) & 0xFFFFFF;
+	p->bias = (w(11) >> 24) & 7;
+	p->tk[0] = w(12);
 	p->st = w(13);
-	p->tsh = w(20);
+	p->tk[1] = w(14);
 	uint32_t ncol = (p->flags >> GX_PF_NCOL_SH) & 3, ntex = p->flags & GX_PF_NTEX;
-	if (ncol > 2 || ntex > 8 || (uint64_t)ref * 4 + (21 + 12 * ncol + 9 * ntex) * 4 > s->prim_size)
+	if (ncol > 2 || ntex > 8 || (uint64_t)ref * 4 + (21 + 12 * ncol + 18 * ntex) * 4 > s->prim_size)
 		return false;
-	uint32_t i = 21;
+	uint32_t r[18];
+	uint32_t i = 15;
+	auto get = [&](void* o, uint32_t n) {
+		for (uint32_t k = 0; k < n; k++)
+			r[k] = w(i++);
+		memcpy(o, r, n * 4);
+	};
+	get(&p->z, 6);
 	for (uint32_t c = 0; c < ncol; c++)
-		for (uint32_t j = 0; j < 4; j++)
-			for (uint32_t k = 0; k < 3; k++)
-				p->c[c][j][k] = (int32_t)w(i++);
+		get(&p->c[c], 12);
 	for (uint32_t t = 0; t < ntex; t++)
-		for (uint32_t j = 0; j < 3; j++)
-			for (uint32_t k = 0; k < 3; k++)
-				p->t[t][j][k] = (int32_t)w(i++);
+		get(&p->t[t], 18);
 	return true;
 }
 
