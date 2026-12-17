@@ -89,7 +89,7 @@ writes and PE pixels as the model:
 Within a quad, the model runs the depth tests of all 4 pixels before their colour writes. The DUT handles one
 pixel at a time. The pixels of a quad are different words, so the result is the same.
 
-What stays in C for now: the fog factor (`gx_fog_factor`, which the TSP computes; the DUT does only the blend with
+What stays in C for now: the fog factor (`mdl_fog_factor`, which the TSP computes; the DUT does only the blend with
 the fog colour), the alpha test, the tile sequencer's store decision and ZDEAD, the copy unit, and the aperture.
 
 ## 3. The DUT (rtl/)

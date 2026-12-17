@@ -191,7 +191,7 @@ Bits 4-6 of BP 0x52 are the texture format. In the first four (I4, I8, IA4, IA8)
 | a second, independent set of scenes (TEV, blend, fog) | 0 of 7,434,064 px |
 | copies, held out | 0 of 968,484 bytes, 25 of 280 copies read a line outside the EFB and are left out |
 | copies, the independent set's 720 | 0 of 2,478,893 values |
-| indirect, held out | 72 of 2,703,296 px, all at texel boundaries of the texture coordinate |
+| indirect, held out | 0 of 2,703,296 px |
 
 The software renderer, its generic path, 4 threads and the WebGPU backend give the same 86,425,120 values on these scenes.
 

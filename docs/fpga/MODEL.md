@@ -20,11 +20,11 @@ Nothing here has run on hardware. The timing numbers come from a simple model wi
   - TMEM after each load;
   - each CPU EFB read.
 - It prints the first 20 mismatches, then one summary line ending in `: N mismatches`, then clocks, stalls and
-  bytes. `--perf` adds the PERF counters of COMMANDS.md 2 and the products of the plane evaluation, `--cov` the feature coverage table and `--frames`
+  bytes. `--perf` adds the PERF counters of COMMANDS.md 2 and the products of every unit, `--cov` the feature coverage table and `--frames`
   the clocks of each frame.
 - Exit code 0 means every comparable check matched. Segments flagged INEXACT or SPLIT are reported, not
   failed, and the model then loads the expected tiles (GOLDEN.md 4.7).
-- `--fuzz n` is a differential fuzz of the setup unit, the plane evaluation, the texture unit, the PE and the copy unit
+- `--fuzz n` is a differential fuzz of the setup unit, the plane evaluation, the TEV, the fog, the texture unit, the PE and the copy unit
   against the sw renderer's own functions (section 3.3).
 - `--mults` prints the multipliers a triangle, a prim in a tile and a pixel take (COMMANDS.md 6.8).
 
@@ -34,8 +34,8 @@ ctests (label `fpga`; vectors are recorded at test time and never committed):
 |---|---|---|
 | `model_cube_tex`, `model_fbo`, `model_gl2gears`, `model_3D_Light1`, `model_3D_sample3`, `model_240p_menu` | `full;fpga` | record 2 frames with `--gx-golden`, then `gx_model` must report 0 mismatches |
 | `model_unit` | `unit;fpga` | the vectors of `tests/gx_golden_test.cpp` (TMEM loads, CI and preloaded maps, blending, late z, copy then sample, ZDEAD, peek/poke, reset) |
-| `model_wii` | `unit;fpga` | the 45 scenes of `tests/gx_wii_test.cpp`, drawn by a Wii when they were captured: tiny and clipped triangles, slivers, lines, perspective, mips, huge texture coordinates. The model must match the sw renderer on them; `gx_wii` compares the sw renderer with the Wii |
-| `model_fuzz` | `unit;fpga` | `gx_model --fuzz 400`: 20,000 random triangles, 400 texture rounds (16 quads each), 6400 PE quads, 100 copies; must report 0 failures |
+| `model_wii` | `unit;fpga` | the 64 scenes of `tests/gx_wii_test.cpp`, drawn by a Wii when they were captured: tiny and clipped triangles, slivers, lines, perspective, mips, huge texture coordinates. The model must match the sw renderer on them; `gx_wii` compares the sw renderer with the Wii |
+| `model_fuzz` | `unit;fpga` | `gx_model --fuzz 400`: 20,000 random triangles, 6400 TEV states (4 quads each), 25,600 fog states (16 z each), 400 texture rounds (16 quads each), 6400 PE quads, 100 copies; must report 0 failures |
 
 ## 2. Structure
 
@@ -45,12 +45,14 @@ separately a clock for when it would have them. The timing never changes a bit.
 | Unit | File | COMMANDS.md | What it does |
 |---|---|---|---|
 | command processor, tile sequencer | `mdl_cmd.cpp` | 4, 5, 9, 11 | commands, NW and address-byte checks, error codes 0x01-0x06; per-tile state (CPEND/CMASK/CVAL/ZPEND/ZVAL); tile load with load skip, tile store of only the changed parts, ZDEAD; state slots (LRU, pinned while an open batch uses them); TMEM loads; invalidates; EFB_RESET; the aperture |
-| plane evaluation | `mdl_pl.cpp`, `mdl_num.h` | 6.2, 6.6, 6.8 | the ISP's row walker (three edges and z, 32 lanes), the TSP's attribute unit (z, colours, texture coordinates of a quad), the divide. Products only where a prim starts in a tile and in the divide, adders elsewhere. `mdl_num.h` counts the products and checks that operands fit their ports |
+| plane evaluation | `mdl_pl.cpp`, `mdl_num.h` | 6.2, 6.6, 6.8 | the ISP's row walker (three edges and z, 32 lanes), the TSP's attribute unit (z, colours, texture coordinates of a quad), the divide. Products only where a prim starts in a tile and in the divide, adders elsewhere. A divide with an operand over 27 bits takes a second pass and one more clock. `mdl_num.h` counts the products and checks that operands fit their ports |
 | setup unit | `mdl_su.cpp` | 6.8 | `gx_prim_setup` in port-sized products. Not in the command stream (the ARM does the setup), only fuzzed and counted |
 | ISP | `mdl_isp.cpp` | 6.2-6.4 | coverage (the row walker, tile x bbox), field mask, z in the ISP for ISPZ prims, the late-z drain, the batch tag buffer (hidden surface removal inside a batch), the batch flush rules, the cutter, the span queue with pixel credits |
-| TSP | `mdl_tsp.cpp` | 6.6 | span to quads, attributes of all 4 pixels (`mdl_att_quad`), the TEV, texture requests |
+| TSP | `mdl_tsp.cpp` | 6.6 | span to quads, attributes of all 4 pixels (`mdl_att_quad`), texture requests |
 | texture unit | `mdl_tex.cpp` | 10 | map state from the TEX group, quad LOD, filter and level choice, wrap, texel to (32-byte line, byte), a set-associative line cache that holds the data, per-texel decode of every format, palettes from TMEM; the queue timing |
-| PE | `mdl_tsp.cpp` | 6.6 | late z for PEZ prims, fog (one factor a quad), blend / logic, destination alpha, dither, format encode, WMASK merge into the tile buffer |
+| TEV | `mdl_tev.cpp` | 6.9 | indirect offsets, 16 stages, z texture, alpha test. Every stage with a texture samples |
+| fog factor | `mdl_fog.cpp` | 6.9 | one factor a quad, the 256 x 16 reciprocal ROM, 8 bit exponents |
+| PE | `mdl_tsp.cpp` | 6.6 | late z for PEZ prims, fog blend, blend / logic, destination alpha, dither, format encode, WMASK merge into the tile buffer |
 | copy unit | `mdl_copy.cpp` | 7.3, 9.2 | EFB to XFB / texture from the SDRAM tiles with pending clears applied; vertical filter, box filter, gamma, y scale, every copy format; drops the texture cache lines it wrote; clears (whole tiles become pending state, partial tiles are written in SDRAM) |
 | harness | `gx_model.cpp` | - | reads the vectors (`fpga/common/gold_read`), drives the model, compares, prints |
 | fuzz | `mdl_fuzz.cpp` | - | section 3.3 |
@@ -61,10 +63,9 @@ per-tile pending state, one tile buffer, and the texture cache.
 
 Code linked from `src/` (the reference functions of COMMANDS.md 13; everything else is the model's own code):
 
-- `tev_setup`, `tev_shade`, `tev_fetch_plan`, `tev_set_sampler` (tev/tev.cpp): the TEV combiner. Its texture
-  samples go through `tev_set_sampler` into the model's texture unit, so no sw texture code runs.
-- `gx_fog_setup`, `gx_fog_factor`, `gx_fog_z` (setup/fog.h): the fog. From setup.h also the clamps of plane values and the reciprocal's
-  table (rcp.h).
+- `tev_setup` and `tev_fetch_plan` (tev/tev.cpp): only the list of a quad's texture requests, for the timing.
+- `gx_fog_setup` (register decode) and `gx_fog_z` (which pixel's z) of setup/fog.h, and the curve table. From setup.h the clamps of plane values,
+  from rcp.h the reciprocal tables.
 - `gv_isp_word`, `gv_wmask` (sw/sw_gold_fmt.h) and the reader `gold_read` (fpga/common).
 - The XFB gamma tables are copied from `sw_copy.cpp` (generated values, checked equal when copied).
 
@@ -82,7 +83,7 @@ All of COMMANDS.md v0.1 that changes a bit:
 - every command;
 - segments, with any tile order;
 - every ISP class: BATCH, ordered, NOSHADE, and PEZ with the late-z drain;
-- the TEV (linked);
+- the TEV;
 - every texture format (I4, I8, IA4, IA8, RGB565, RGB5A3, RGBA8, CI4, CI8, CI14X2, CMPR) and every TLUT format;
 - RAM and preloaded maps, every wrap / filter / mip mode, levels outside RAM;
 - every PE mode and EFB format, including Z16 compare;
@@ -120,23 +121,28 @@ Features those vectors actually exercise (from `--cov`, summed over all of them)
 
 | Model unit | Compared against |
 |---|---|
-| setup unit | `gx_prim_setup`, the whole record (z planes: the low 48 bits) |
+| setup unit | `gx_prim_setup`, the whole record (planes cut to the widths of COMMANDS.md 6.8) |
 | ISP row walker | `gx_px_edges`, `gx_px_in`, `gx_px_z`, in up to 3 tiles of the prim |
-| TSP attribute unit | `gx_px_z`, `gx_px_color`, `gx_px_tc`, every quad with a covered pixel, all 4 pixels |
-| the divide's reciprocal | `gx_rcp_px`, every one of the 2^20 mantissas |
+| TSP attribute unit | `gx_px_z`, `gx_px_color` at covered pixels, `gx_px_tc` at all 4 pixels of every quad with a covered one |
+| the reciprocals | `gx_rcp_px`, `gx_rcp_su`, `gx_rcp_xf`, every mantissa |
+| TEV | `tev_shade` with a sampler that makes texels from the coordinates, so those are compared too |
+| fog factor | `gx_fog_factor` |
 | texture unit | `tex_sample` |
 | PE | `sw_pe_quad` with a shade hook |
 | copy unit | `sw_copy`, plus guest RAM and the whole EFB, with random pending clears on the model side |
 
 The fuzz draws random:
 
-- for setup and planes: triangles from under a pixel to the whole 14-bit space, slivers, scissors and scissor offsets,
+- for setup and planes: triangles from under a pixel to the whole 14-bit space, slivers, long triangles of nearly no area and the named worst
+  cases of the width proofs, which need the last bit of each width, scissors and scissor offsets,
   full range z, equal and very different w, q of 1, equal or not, sizes up to 65536, and now and then a NaN, infinity,
   zero or denormal;
 - for the texture unit: formats (including unknown ones), sizes (including non-power-of-2), wrap / filter /
   mip / LOD bias / min and max LOD, RAM addresses up to the end of RAM, TMEM addresses and TLUTs; random RAM
   and TMEM contents; random coordinates over a wide range of LODs; a small 2-way cache, so lines are evicted
   inside a quad;
+- for the TEV: all registers, up to 16 stages and 4 indirect ones, coordinates over the whole 25 bits;
+- for the fog factor: all registers, a and c near each other half of the time;
 - for the PE: BP_BLEND, PE_CTRL format, constant alpha, scissor offset and all fog registers;
 - for the copy unit: the copy registers.
 
@@ -150,8 +156,10 @@ It covers what the homebrew vectors do not:
 
 It found bugs that the vectors could not: the clamp order when min LOD > max LOD, and in `setup.cpp` a NaN texture
 coordinate that became the largest value instead of 0 and an overflow when the q of a triangle differ by more than about
-2^24. Both are fixed. With 8 seeds x 8000 rounds (1.5 million triangles, 480 million covered pixels counted once per
-tile visit) it reports 0 failures, and no operand that does not fit its multiplier.
+2^24. Both are fixed. With 8 seeds x 8000 rounds (1.77 million triangles, 550 million covered pixels counted once per
+tile visit, 1.0 million TEV states, 4.1 million fog states) it reports 0 failures, and no operand that does not fit its multiplier.
+
+Each width was also made one bit smaller, one at a time (54 changes, 2000 rounds each). The fuzz failed on every one.
 
 ### 3.4 Not verified, or simplified
 
@@ -271,8 +279,7 @@ These numbers come from homebrew programs, which are lighter than commercial gam
 
 ## 6. Deviations and limits
 
-- The TEV combiner is the linked reference (`tev_shade`), not a model of the RTL's stage pipeline.
-  COMMANDS.md 13 asks for this. Its texture samples are the model's own.
+- The TEV computes each stage in full, one after the other. It has the RTL's widths and products but not its pipeline.
 - The model runs each span through the TSP and PE as soon as it is emitted. The retirement order is the
   hardware's (the queue is in order), so the late-z drain and the batch rules are exact. The clocks are
   computed separately.

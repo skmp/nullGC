@@ -570,8 +570,8 @@ state slot:
 The fog factor is one a quad: `gx_fog_factor` (`setup/fog.h`) with x = EFB x, ofs_x from BP_SCISSOR_OFS of the PE group
 and the z of `gx_fog_z`. With all 4 pixels covered that z is the plane at the quad's centre, else the plane at one of the
 covered pixels. "Covered" is the prim's own coverage after the scissor and the field mask and, with EARLY, after the z
-test. Pixels killed by the alpha test or by late z count, and so do pixels that a later prim of the batch hides. Widths:
-a 2048 x 12 bit reciprocal ROM, one 12 x 12 product for each of a R, ortho and the range factor, a 256 x 8 curve ROM.
+test. Pixels killed by the alpha test or by late z count, and so do pixels that a later prim of the batch hides. Widths
+and tables: 6.9.
 
 The PE reads the old colour word of the tile buffer for every write (format decode for blending, and the WMASK
 merge). Consecutive writes to the same pixel must see each other (forwarding, polly2 r8 P10).
@@ -588,70 +588,121 @@ merge). Consecutive writes to the same pixel must see each other (forwarding, po
 
 ### 6.8 Widths and multipliers of the setup and the planes
 
-The rules are those measured on one Wii (docs/hw/GX_RASTER.md; no GameCube has confirmed them). On held-out captures
-coverage, z, colours and texture coordinates are exact; triangles at a scissor edge at su pixel 1364 or more are not known. The counts are from
-code: every product of the C model's plane evaluation (`fpga/model/mdl_pl.cpp`) and setup unit (`mdl_su.cpp`) goes
-through a function that counts it and checks that the operands fit, and `gx_model --mults` prints the sums. Shifts,
-adders and products by constants are not counted. **Everything in this section is derived [D]. Nothing has been
-synthesised, so there are no clock rates or ALM counts.**
+The rules are those measured on one Wii (docs/hw/GX_PIXEL.md; no GameCube has confirmed them). The widths are **the fewest
+bits that give the same output for every legal input**: proven, or checked over all inputs, and checked again with another
+program. They are not the Wii's own widths, which are unknown past what the captures need.
 
-A DSP block of the Cyclone V is one 27x27 or two 18x18 (BOARD.md). "Blocks" below is (18x18) / 2 + (27x27).
+Every product of the C model goes through a function that counts it and checks that the operands fit. The model wraps or
+saturates at these widths. `gx_model --fuzz` includes triangles that need the last bit, and it fails when a width in the
+model is one bit smaller (MODEL.md 3.3). **Nothing has been synthesised, so there are no clock rates or ALM counts.**
 
-**In the FPGA (v0.1)**
+A DSP block of the Cyclone V is one 27x27 or two 18x18 (BOARD.md). "Blocks" below is (18x18) / 2 + (27x27). Shifts,
+adders and products by constants are not counted.
+
+**In the FPGA (v0.1)**, from `gx_model --mults`:
 
 | Where | How often | 18x18 | 27x27 | Blocks |
 |---|---|---|---|---|
-| ISP start: 3 edges and z at the prim's first row in the tile | per prim and tile | 6 | 4 | 7 |
+| ISP start: 3 edges and z at the prim's first row in the tile | per prim and tile | 6 | 2 | 5 |
 | ISP row: 32 lanes of coverage and z | per pixel | 0 | 0 | 0 |
-| TSP start: z | per prim and tile with spans | 0 | 4 | 4 |
-| + per colour channel (4 planes) | same | 8 | 8 | 12 |
-| + per texture coordinate, no divide (2 planes) | same | 4 | 8 | 10 |
-| + per texture coordinate with a divide (3 planes) | same | 6 | 12 | 15 |
+| TSP start: z | per prim and tile with spans | 2 | 2 | 3 |
+| + per colour channel (4 planes) | same | 0 | 8 | 8 |
+| + per texture coordinate, no divide (2 planes) | same | 4 | 4 | 6 |
+| + per texture coordinate with a divide (3 planes) | same | 6 | 6 | 9 |
 | z, colours, texture coordinates without a divide | per pixel | 0 | 0 | 0 |
-| texture coordinate with a divide | per pixel | 1 | 6 | 6.5 |
+| texture coordinate with a divide | per pixel | 3 | 2 | 3.5 |
 
-- The start products can share a few blocks over several clocks. The 7 block-products of the ISP start fit 2 blocks in
-  the 4 clocks the C model charges for a prim reference. A prim with one colour and one divided coordinate takes 31
-  in the TSP: 4 blocks for 8 clocks.
-- The divide, per pixel: q = plane >> 14, ~q when it is negative (0 counts as 1), its leading one, 21 bits m of it. The reciprocal is
-  `gx_rcp_px` (setup/rcp.h): a 32 entry table (13 + 8 bits), an 8x7 product for the 13 bit guess g, then one Newton step
-  in a 21x13 and a 23x13 product. Then (s r) >> 19 and (t r) >> 19 with s = plane >> 14, 50 bits signed. Each is 50x21, two 27x27
-  blocks. The complement of the product when q was negative, a shift by K' + e - 30, and the low 25 bits.
-- One quad a clock with one divided coordinate therefore takes 4 x 6.5 = 26 blocks of the chip's 112. Two coordinates share
+- The start products can share a few blocks over several clocks. A prim with one colour and one divided coordinate takes 20
+  in the TSP: 4 blocks for 5 clocks.
+- One quad a clock with one divided coordinate takes 14 blocks of the chip's 112. Two coordinates share
   the reciprocal only if their q planes are the same, which the record does not tell.
-- **The cheaper divide:** with s kept to 27 bits, s r is one block, a pixel 4.5 and a quad 18. This is not exact for every
-  input. The operand counts of `gx_model --perf` never went over 26 bits, covered pixels or not: 256 thousand in the Wii test
-  scenes, 1.85 million in frames of 6 homebrew programs.
 
-| Value | Bits | Why |
+**The divide, per pixel.** p (for s and for t) and q are the plane values >> 14.
+
+1. q < 0: take ~q and complement the results in step 4. The leading one gives e, the 21 bits from there are m. q = 0 counts as 1 (our choice).
+2. Reciprocal (`mdl_rcp21`): a 32 x 12 bit table. Bit 13 of an entry is always 1, and the slope is the difference of two entries, so neither is stored.
+   An 8x7 product gives the 13 bit guess g, an 18x13 (plus 3 adders) the 13 bit signed residual, a 13x13 the 21 bit R.
+3. (p R) >> 19 in one 27x27 each for s and t. When p does not fit 27 bits signed, a second pass through the same multiplier takes it as 26 low
+   and 20 high bits. The split is 26 + 20 and not 27 + 19, because then the port is signed in both passes.
+4. A shift by K' + e - 30 and the low 25 bits. They wrap and do not saturate.
+
+A covered pixel needs the second pass only in a triangle of less than 0.44 square pixels. In the fuzz, which is full of such slivers, 1 of 54,000
+covered and 1 of 109 uncovered divides take it. The homebrew vectors and the saved Wii captures have none. The C model charges one clock for it.
+
+| Value | Bits | With one bit less |
 |---|---|---|
-| edge values | 32, wrapping | steps are 12 x a 16-bit delta: 17 bits after the two zeros are dropped |
-| z plane | 48, wrapping | covered pixels have a value under 2^47; uncovered z is never used. The fuzz sees no difference down to 42 |
-| colour planes | 32, wrapping | as in `gx_plc` |
-| texture coordinate planes | 64 in the model | the LOD uses uncovered pixels, up to about 2^60 on slivers. Narrower ones were only tried with the older divide (52 bits gave the same 60 M fuzzed pixels) |
-| quad steps | 4-bit multiples of 24 Sx and 24 Sy | 3 adders each, or one if the quads are walked in order |
+| edge values | 26 signed, as floor((e - bias) / 12) | fails at once on large triangles. Undivided it is 29, and 30 for lines |
+| 3 i, 3 j in the start products | 11 signed | a tile that starts left of the box |
+| z plane | 46, wrapping: a 43 bit adder + 3 bits that never change | a sliver reads 0 and not FFFFFF. Earlier versions of this text said no difference down to 42; random triangles do not show it |
+| colour planes | 30, wrapping: 27 + 3 | the same |
+| texture coordinate planes, covered pixels | 47, wrapping: 44 + 3 | the same |
+| the same, uncovered pixels of a covered quad | 60 | another LOD, so another level or filter. 52 bits, as said here before, are not enough |
+| p and q | 33 signed covered, 46 uncovered | another coordinate |
+
+The 60 bit values need no wide planes: the quad's value is right at a covered pixel in 47 bits, and the other pixels are that
+one plus the difference of two pixel offsets (60 bits, the low 14 are 0, constant per prim). Every step of a plane is a multiple of 24, which is
+why 3 low bits never change.
 
 **Setup, if it moved from the ARM into the FPGA.** v0.1 keeps it on the ARM. `mdl_su.cpp` is a setup unit in port-sized products,
 bit-equal to `gx_prim_setup` in the fuzz, so that the cost is known:
 
 | Part | 18x18 | 27x27 | Blocks |
 |---|---|---|---|
-| area, 1/area, weights, edges, z plane | 11 | 14 | 19.5 |
+| area, 1/area, weights, edges, z plane | 12 | 11 | 17 |
 | + per colour channel | 32 | 16 | 32 |
-| + first texture coordinate, no divide | 11 | 34 | 39.5 |
-| + each further one, no divide | 8 | 28 | 32 |
-| + first texture coordinate with a divide | 15 | 42 | 49.5 |
-| + each further one with a divide | 12 | 36 | 42 |
+| + first texture coordinate, no divide | 14 | 27 | 34 |
+| + each further one, no divide | 8 | 24 | 28 |
+| + first texture coordinate with a divide | 18 | 33 | 42 |
+| + each further one with a divide | 12 | 30 | 36 |
 
-- The first coordinate includes 1/w of the three vertices (3 + 6 products), which the transform unit already has.
+- The first coordinate includes 1/w of the three vertices, which the transform unit already has.
   A q other than 1 adds 3 more 27x27.
-- A triangle with one colour and one divided coordinate is 101 block-products: 13 clocks on 8 blocks, or 7.7 million triangles a
+- A triangle with one colour and one divided coordinate is 91 block-products: 12 clocks on 8 blocks, or 8.3 million triangles a
   second at 100 MHz if the unit were always busy.
-- Widths: coordinates 16 bits signed (14 bits, and up to 255 outside for widened lines), deltas 16, twice the area 30, 1/area
-  25 + sign, weights 26, z deltas 25, colour deltas 9, texture plane integers 26 and their deltas 27.
-  Slopes are 64-bit products of 27-bit pieces (z: 48).
+- The third edge is the area less the other two, so it needs no product.
 - A coordinate wraps to 18 integer bits of texels (setup.h). In the unit that is dropping the top of the product with the
   BP_TC_SCALE size (25x17, shifted, 38 bits kept), and it needs no limit per size. The product with W is 27x26.
+
+| Value | Bits, with the sign |
+|---|---|
+| vertex position | 14 unsigned; 16 for the corners of widened lines, up to 255 outside |
+| deltas | 15, lines 16 |
+| twice the area | 29 |
+| 1/area | 25 unsigned |
+| weights | 25, lines 26 |
+| slope sums: z, colour, texture coordinate | 49, 33, 50 |
+| slope fraction | 2^-15, the colour constant 2^-31: exact, more bits differ from the Wii too |
+
+### 6.9 All units: widths, tables, products
+
+Products for one quad a clock. "Table" is what has to be stored. The formulas are in docs/hw/GX_PIXEL.md.
+
+| Unit | Widths | Table, bits | Products a quad | Blocks |
+|---|---|---|---|---|
+| divide, one coordinate | 6.8 | 32 x 12 = 384 | 12 18x18 + 8 27x27 | 14 |
+| LOD | difference 26 signed; rho 22, saturated at 2^21; biased LOD 10 signed, saturated to -1..320, 5 of them the fraction; rho 0 counts as 1 | - | 0 | 0 |
+| wrap | texel index 11: signed and saturated for clamp, the low ones for repeat and mirror of 2^n sizes. **The second texel's + 1 comes before the saturation.** Other sizes need a modulo (our choice, not measured) | - | 0 | 0 |
+| texel address | x, y 10; block 16; offset in the texture 23 | - | one 8 x 9 a texel, none for 2^n widths | - |
+| bilinear, 4 components | coordinate 24 signed (s17.6: the lowest bit is not seen), weight 6; a + ((b - a) f >> 6): 14 product bits, 8 bit adder | - | 48 (9 x 6) | 24 |
+| trilinear | the same twice, and a blend with a 5 bit weight, 13 product bits | - | 112 | 56 |
+| indirect matrix | offset 9 signed, entries 11 signed, sum 21 signed; dynamic: coordinate 11 signed (s8.2), product 19 signed; result 25, wraps | - | 24 (11 x 9) | 12 |
+| one TEV stage | a b c 8; lerp 16 unsigned from one product; d + bias 12 signed; sum 14 signed; compare and half scale 12 signed; comparator 24; output of the last stage 8, wraps | - | 16 (9 x 8) | 8 |
+| z texture, z compare | 24, the adder wraps | - | 0 | 0 |
+| fog factor | den 24, wraps; mantissas 12; exponent 8, saturated before and after the range factor; f sum 16 with 2 guard bits and a sticky; f 11; distance 9, saturated at 320 | reciprocal 256 x 16 = 4,096; curve 256 x 7 = 1,792 | 5 a quad: a R 12 x 13, table slope 9 x 3, range lerp 13 x 5, range 12 x 12, square 11 x 12 | 2.5 |
+| fog blend | s + ((fog - s) F9 + 128 >> 8): 16 bit sum, 8 bit adder | - | 12 (9 x 9) | 6 |
+| blend | v (f + f[7]): 8 x 8 and an adder; one 17 bit sum | - | 32 (8 x 8) | 16 |
+| dither | 8 bit adder, wraps | - | 0 | 0 |
+| copy filter | coefficient sums 7, 8, 7; sum 15, wraps | - | 9 a pixel (8 x 8) | 4.5 a pixel |
+| copy y u v | 16 unsigned | gamma 2 x 256 x 8 = 4,096 | constants | 0 |
+| copy y scale | one lerp 9 x 8 a byte; line position 19, because the stop test reads the next one (18 loops forever at 1024 lines and s = 256) | - | 4 a pixel pair | 2 a pixel pair |
+| reciprocal of the setup and 1/w | residual 15 signed (1/w: 14); output 25 (24) | 64 x 14 = 896 | 2 18x18 + 1 27x27 | 2 |
+| lighting | 12 bit mantissas everywhere | 1/x 256 x 23, 1/sqrt 256 x 24 as in `xf_lu.cpp` | not counted | - |
+
+- The fog ROM has 17 bit entries with 4 fraction bits. Bit 16 is the inverse of bit 15 and is not stored. The entry after the last is 32775.
+- The fog exponent: 16..271 before the range factor, 1..256 after it. Below that only a sticky bit is left, above it ze is always larger than c.
+- Blend factors "source alpha" and "1 - source alpha" always add up to 256, so that mode alone would need one product a component.
+- A Cyclone V block can also do three 9x9 (BOARD.md). Bilinear, TEV and blend products fit 9x9.
+- The divide, bilinear, one TEV stage, fog blend, fog factor and blend together take 70.5 of the 112 blocks for a quad a clock.
 
 ---------------------------------------------------------------------------------------------------------------
 
@@ -1046,7 +1097,8 @@ this spec, but the FPGA depends on it.
 | TMEM loads | `tex_preload`, `tex_tlut_load`, `tmem_load` | tex/tex.cpp |
 | peek / poke | `sw_peek`, `sw_poke` (the ARM's half) | sw/sw.cpp |
 
-The C model should link these functions directly (polly2 r8's approach) rather than copy them.
+The C model started by linking these functions (polly2 r8's approach). It now has its own units with the widths of 6.8 and 6.9, and the fuzz
+compares each one with the function above.
 
 Expected outputs for the golden compare (GOLDEN.md has the file format): after each SEGMENT, the EFB tiles in
 its table (colour and z, pending state applied; z not compared for ZDEAD tiles); after each COPY, the guest RAM
@@ -1113,8 +1165,9 @@ Changed for GX (owner decisions 2026-12-15):
 8. Prim records are re-read once per tile they touch. Large prims spanning many tiles cost
    tiles x record bytes of DDR3 traffic. TEXTURE_STUDY.md Table 3b reports prim/state bytes next to texture bytes:
    summed over the homebrew programs they are larger than the texture fills (15.4 MB against 5.7 MB a frame).
-   Version 2 records are larger than the first ones (18 words a texture coordinate instead of 9). Packing the
-   z plane to 48 bits would save 1.5 words, and texture planes at 52 bits (6.8) about 3 words a divided coordinate.
+   Version 2 records are larger than the first ones (18 words a texture coordinate instead of 9). Packing to
+   the widths of 6.8 would save words: z planes fit 46 bits, the constants of texture planes 47. The slopes of texture planes are needed
+   whole, because uncovered pixels use them.
 9. AA mode (RGB565_Z16 with 3 samples) is not modelled by the sw renderer and not here.
 10. Guest RAM beyond 24 MB (Wii MEM2) is out of scope; GUEST_SIZE allows it later.
 11. BATCH_MAX, SETUP_SLOTS, STATE_SLOTS and the span queue size are first guesses for BRAM; a setup store of 64
