@@ -37,10 +37,16 @@ static u32 salt;
 static void fake(const tex_ctx* t, u32 map, const s32 st[4][2], u32 mask, u8 out[4][4])
 {
 	(void)t;
-	(void)mask;
+	//all 4 coordinates count , as w/ a lod
+	u32 q = salt;
+	for (u32 p = 0; p < 4; p++)
+		q = q * 33 + (u32)st[p][0] * 5 + (u32)st[p][1];
 	for (u32 p = 0; p < 4; p++)
 	{
-		u32 h = ((u32)st[p][0] * 0x9E3779B1u) ^ ((u32)st[p][1] * 0x85EBCA77u) ^ ((map + 1) * 0xC2B2AE3Du) ^ salt;
+		//as tex_sample : the mask's pixels only
+		if (!(mask >> p & 1))
+			continue;
+		u32 h = ((u32)st[p][0] * 0x9E3779B1u) ^ ((u32)st[p][1] * 0x85EBCA77u) ^ ((map + 1) * 0xC2B2AE3Du) ^ q;
 		h = (h ^ (h >> 15)) * 0x2C1B3C6Du;
 		h = (h ^ (h >> 12)) * 0x297A2D39u;
 		h ^= h >> 15;

@@ -4,7 +4,7 @@
 //  copy_xfb : one invocation per yuyv pixel pair , lines [line0 , + n) of the output -> outb , packed (pw * 2
 //    bytes a line)
 //  copy_tex : one invocation per texture block , block rows [row0 , + n) -> outb , packed (nbx blocks a row)
-//  copy_clear : the clear color/z on the (efb clamped) source rect
+//  copy_clear : the clear color/z on the (efb clamped) source rect , a multiple of 4 wide
 //outb holds guest order bytes (byte i of a line at bits 8 (i & 3) of word i >> 2)
 
 const CP_FMT = 0u;

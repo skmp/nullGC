@@ -11,6 +11,7 @@
 #include "gc/gc_config.h"
 #include "gc/gx/gx.h"
 #include "gc/gx/gx_cp.h"
+#include "gc/gx/setup/fog.h"
 #include "gc/gx/tev/tev.h"
 
 //texels -> the quad's s17.7
@@ -672,24 +673,24 @@ static void t_ztex()
 	{
 		q.tc[0][p][0] = TC(2.0f + (f32)p);//r = 2 + p
 		q.tc[0][p][1] = TC(100.0f);//g = 100
-		q.tc[0][p][1] += 64;//a = 64
+		q.tc[0][p][1] += 64 + (s32)p;//a = 64 + p
 		q.tc[0][p][0] += 32;//b = 32
 	}
-	//z8 replace , bias 0x10
+	//z8 (a) replace , bias 0x10
 	bp(BP_ZTEX0, 0x10);
 	bp(BP_ZTEX1, 0 | 2 << 2);
 	run();
-	CHECK_EQ(o.z[1], 0x13);
+	CHECK_EQ(o.z[1], 0x51);
 	//z16 (a:r) add
 	bp(BP_ZTEX1, 1 | 1 << 2);
 	run();
-	CHECK_EQ(o.z[1], 0x123456 + 0x4003 + 0x10);
+	CHECK_EQ(o.z[1], 0x123456 + 0x4103 + 0x10);
 	//z24 (r:g:b) replace , 24 bit wrap w/ the bias
 	bp(BP_ZTEX0, 0xFFFFFF);
 	bp(BP_ZTEX1, 2 | 2 << 2);
 	run();
 	CHECK_EQ(o.z[2], 0x046420 - 1);
-	//the fog's z : the smallest texel of the covered pixels (2 + p) , add : + the center's floor , the alpha test
+	//the fog's z : the smallest texel of the covered pixels (64 + p) , add : + the center's floor , the alpha test
 	//doesn't count ; off : setup/fog.h's
 	for (u32 i = 0; i < 6; i++)
 		q.zf[i] = 0x1000 * (i + 1);
@@ -699,10 +700,20 @@ static void t_ztex()
 	atest(0, 0, 0, 0, 0);
 	run();
 	CHECK_EQ(o.mask, 0);
-	CHECK_EQ(o.zf, 4);
+	CHECK_EQ(o.zf, 0x42);
 	bp(BP_ZTEX1, 0 | 1 << 2);
 	run();
-	CHECK_EQ(o.zf, 0x6004);
+	CHECK_EQ(o.zf, 0x6042);
+	//the sums wrap before the smallest is picked : 0xFFFFFD + p , pixel 3's is 0
+	q.zf[GX_FZ_FLOOR] = 0xFFFFBD;
+	q.mask = 15;
+	run();
+	CHECK_EQ(o.zf, 0);
+	q.mask = 7;
+	run();
+	CHECK_EQ(o.zf, 0xFFFFFD);
+	q.mask = 12;
+	q.zf[GX_FZ_FLOOR] = 0x6000;
 	bp(BP_ZTEX1, 0);
 	run();
 	CHECK_EQ(o.zf, 0x3000);
@@ -772,6 +783,15 @@ static void t_indirect()
 		CHECK_EQ(rec[0][p][0], (s32)((20 + p) * 128 + 64 + 2 * p * 128));
 		CHECK_EQ(rec[0][p][1], (s32)(3 * 128 - p * 128));
 	}
+	//a quad w/ one covered pixel : the others' offsets come from their own ind texels too (the lod needs them)
+	q.mask = 1;
+	run();
+	for (u32 p = 0; p < 4; p++)
+	{
+		CHECK_EQ(rec[0][p][0], (s32)((20 + p) * 128 + 64 + 2 * p * 128));
+		CHECK_EQ(rec[0][p][1], (s32)(3 * 128 - p * 128));
+	}
+	q.mask = 15;
 	//the other ind stage , u into t through column 2 , scale 2^-3 : u - 128 = 0 , s * 0.5
 	const s32 m1[2][3] = { { 512, 0, 0 }, { 0, 0, 1023 } };
 	ind_mtx(1, m1, 14);

@@ -368,7 +368,7 @@ u32 gx_fog_factor(const gx_fog* f, s32 x, s32 ofs_x, u32 z)
 				m = mul12(m, k, &e);
 			}
 			else
-				e -= 12;//0 works as 1/16
+				e -= 12;//0 works as 1/4096
 		}
 		r = fog_sub(f, m, e);
 	}

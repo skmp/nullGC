@@ -763,11 +763,11 @@ void sw_gold_op(const gx_snap* st, u32 reg, bool post)
 		{
 			if (!g_rec)
 				return;
-			//ZDEAD : the copy clears z w/o reading it
+			//ZDEAD : the copy clears z w/o reading it (a multiple of 4 columns , copy_clear)
 			s32 zr[4];
 			bool zd = (ctrl >> 11) & 1 && (bp[BP_ZMODE] >> 4) & 1 && sw_fmt(st) != SW_PF_Z24;
 			s32 x0 = (s32)(bp[BP_COPY_SRC] & 0x3FF), y0 = (s32)((bp[BP_COPY_SRC] >> 10) & 0x3FF);
-			s32 x1 = x0 + (s32)(bp[BP_COPY_SIZE] & 0x3FF), y1 = y0 + (s32)((bp[BP_COPY_SIZE] >> 10) & 0x3FF);
+			s32 x1 = x0 + (s32)((bp[BP_COPY_SIZE] & 0x3FF) | 3), y1 = y0 + (s32)((bp[BP_COPY_SIZE] >> 10) & 0x3FF);
 			zr[0] = x0 < SW_EFB_W - 1 ? x0 : SW_EFB_W - 1;
 			zr[1] = y0 < SW_EFB_H - 1 ? y0 : SW_EFB_H - 1;
 			zr[2] = x1 < SW_EFB_W - 1 ? x1 : SW_EFB_W - 1;
@@ -822,7 +822,7 @@ void sw_gold_op(const gx_snap* st, u32 reg, bool post)
 			{
 				//the tiles the clear touched
 				s32 x0 = (s32)(bp[BP_COPY_SRC] & 0x3FF), y0 = (s32)((bp[BP_COPY_SRC] >> 10) & 0x3FF);
-				s32 x1 = x0 + (s32)(bp[BP_COPY_SIZE] & 0x3FF), y1 = y0 + (s32)((bp[BP_COPY_SIZE] >> 10) & 0x3FF);
+				s32 x1 = x0 + (s32)((bp[BP_COPY_SIZE] & 0x3FF) | 3), y1 = y0 + (s32)((bp[BP_COPY_SIZE] >> 10) & 0x3FF);
 				x0 = x0 < SW_EFB_W - 1 ? x0 : SW_EFB_W - 1;
 				y0 = y0 < SW_EFB_H - 1 ? y0 : SW_EFB_H - 1;
 				x1 = x1 < SW_EFB_W - 1 ? x1 : SW_EFB_W - 1;

@@ -561,7 +561,8 @@ state slot:
    texture coordinates = `gx_px_tc` (0 when GX_PF_TC0), exactly `quad_attr()`. The TSP
    recomputes z instead of taking it from the ISP (same function, same bits).
 2. `tev_shade()` with mask = the span's 4 bits (with fog and a z texture: the fog coverage's 4 bits, then the result
-   is cut to the span's, because the fog takes the smallest texel of the covered pixels): indirect stages, texture samples (`tex_sample()`, section 10),
+   is cut to the span's, because the fog takes the smallest value of the covered pixels): indirect stages (texels for all 4 pixels,
+   whatever the mask, because the uncovered pixels' coordinates go into the lod), texture samples (`tex_sample()`, section 10),
    16 stages, z texture, alpha test -> colour, z, mask & alpha pass.
 3. PE, per pixel in that order, exactly `sw_pe_quad()` after its early-z part, and `pixel()`: PEZ z test and
    update on the surviving pixels; then fog, blend / logic, destination alpha, dither, `sw_efb_enc`, WMASK merge into
@@ -759,7 +760,8 @@ Semantics: exactly `sw_copy()` on the EFB as left by all earlier commands:
   after each written block row the texture cache drops RAM-space lines overlapping it (`tex_ram_written`;
   the MVP may drop all RAM-space lines once at the end of the copy, which gives the same texels, 10.4);
 - unknown texture copy formats write nothing (`copy_tex` default case);
-- clear (BP_COPY bit 11), after the copy: the rect [src, src + size] clamped to the EFB gets the clear colour
+- clear (BP_COPY bit 11), after the copy: the rect [src, src + size], its width rounded up to a multiple of 4
+  (x1 = x0 + (size | 3)), clamped to the EFB, gets the clear colour
   (`sw_efb_enc` of BP_CLEAR_AR/GB in the PE_CTRL format, under the BP_BLEND colour/alpha update mask) and, if
   BP_ZMODE bit 4, the clear z (& 0xFFFF00 for RGB565). Done lazily per tile (9.2).
 
@@ -897,7 +899,7 @@ exact if the program later switches format.
 
 Set by the ARM when the SEGMENT is immediately followed in the ring by a COPY that (a) clears (BP_COPY bit 11),
 (b) writes z (BP_ZMODE bit 4), and (c) does not read z (its BP_PE_CTRL format is not Z24, 3). The rect is that
-COPY's source rect clamped to the EFB (x 0-639, y 0-527; the unclamped bottom-right can reach 2046, which does
+COPY's clear rect (7.3: the source rect, a multiple of 4 wide) clamped to the EFB (x 0-639, y 0-527; the unclamped bottom-right can reach 2046, which does
 not fit the 10-bit fields). A tile is fully inside when all its valid pixels are (the bottom row's tiles end at
 y 527). For each tile fully inside the rect the z store is skipped: the copy does not read z and its
 clear then sets ZPEND for the tile. The FPGA checks (a)-(c) on the next command and stops with error 0x05 if

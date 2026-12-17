@@ -208,8 +208,9 @@ static void copy_clear(const gx_snap* st, u32* prm)
 	                                                             : 0xFFFFFF;
 	u32 am = fmt == SW_PF_RGBA6 ? 0x3F : 0;
 	u32 bm = bp[BP_BLEND];
+	//a multiple of 4 wide
+	prm[CP_X1] = clampu((s32)(prm[CP_X0] + ((prm[CP_X1] - prm[CP_X0]) | 3)), GX_EFB_W - 1);
 	prm[CP_X0] = clampu((s32)prm[CP_X0], GX_EFB_W - 1);
-	prm[CP_X1] = clampu((s32)prm[CP_X1], GX_EFB_W - 1);
 	prm[CP_Y0] = clampu((s32)prm[CP_Y0], GX_EFB_H - 1);
 	prm[CP_Y1] = clampu((s32)prm[CP_Y1], GX_EFB_H - 1);
 	prm[CP_CV] = sw_efb_enc(fmt, c);

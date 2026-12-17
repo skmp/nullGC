@@ -1,7 +1,7 @@
 //gx sw renderer fast paths (sw/sw_raster.cpp , sw_pe.cpp , sw_copy.cpp , the unused sample skip of tev/) against
 //the generic path (sw_generic , --gx-sw-generic) : random states and prims drawn twice from the same efb , then
 //random efb copies twice from the same efb , efb (color + z) and copy output must match bit for bit
-//states : every efb format , z off / modes / update / early , blending , subtract , logic ops , dither , dst alpha ,
+//states : every efb format , z off / modes / update / early , blending , subtract (no effect) , logic ops , dither , dst alpha ,
 //update masks , field masks , fog , scissor + offset , 0-2 colors / texcoords , 1-3 tev stages (random inputs ,
 //ops , konst , swaps , regs) w/ 1x1 / 4x4 / bad maps , z texture , alpha test , sometimes an indirect stage
 //prims : constant colors / z or not (the constant shading spans and quads) , big

@@ -641,6 +641,16 @@ static void t_texgen()
 		CHECK_NEAR(t->v[0].tex[1][1], 1.75f, 2e-6f);
 		CHECK_NEAR(t->v[0].tex[1][2], 1, 0);
 	}
+	//a source w/ a q (1.875) : s t as they come , not divided , q is 1
+	xf_u(XF_TEXGEN, TG_ROW(0) | TG_ABC1 | TG_STQ);
+	t = tg_draw(2, v);
+	if (t)
+	{
+		CHECK_NEAR(t->v[0].tex[0][2], 1.875f, 1e-6f);
+		CHECK_NEAR(t->v[0].tex[1][0], 1.25f + 0.5f * 4095 / 4096, 1e-6f);
+		CHECK_NEAR(t->v[0].tex[1][1], 0.875f, 2e-6f);
+		CHECK_NEAR(t->v[0].tex[1][2], 1, 0);
+	}
 	//dual tex : post matrix 2 (rows at 0x508) s' = 0.5 s + 0.125 , t' = t + q , q' = 2 , optional normalize
 	xf_u(XF_DUALTEX, 1);
 	xf_f(XF_POST_MTX + 8, { 0.5f, 0, 0, 0.125f, 0, 1, 1, 0, 0, 0, 0, 2 });

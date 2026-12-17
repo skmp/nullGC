@@ -9,11 +9,11 @@
 //(BP_FOG0 , +3 : sign 19 , e 11-18 , m 0-10 , 0 only when both are) , products are cut to 12 bits
 //  z : the plane at the quad's center when all 4 pixels are covered , else at one of the covered ones (gx_fog_z) ,
 //    + 1/2 , floor . covered : after the scissor and early z , the alpha test and late z don't matter . field mask :
-//    not measured . w/ a z texture : the smallest texel of the covered pixels (tev/)
+//    not measured . w/ a z texture : the smallest sum of the covered pixels (tev/)
 //  ze : ortho a z (z's top 12 bits) , else den = (b - (z >> bsh)) & 0xFFFFFF , top 12 bits dm , a round(2^23 / dm) .
 //    den 0 : f = 0 or the largest by the sign of a (a = 0 : ze = 0 , only seen once)
 //  range adjust : ze K , K 4.8 lerped between the registers every 32 pixels of |quad center - center| , 1 at the
-//    center , the last register from 320 up . K = 0 is 1/16
+//    center , the last register from 320 up . K = 0 acts as 1/4096 (1/16 of 4.8's last bit)
 //  f = ze - c , 11 bits , clamped , the sum w/ 3 low bits (the last sticky) , rounded up only on a carry w/ all 3 set .
 //    a sum past the exponent range gives 0 on a wii (one case seen) , the largest here
 //  type : 1 2 3 linear , 4 exp 255 - E(f) , 5 exp2 255 - E(f^2) , 6 backexp E(1 - f) , 7 backexp2 E((1 - f)^2) ,

@@ -271,8 +271,9 @@ static void norm3(f32* v)
 //texgens , after lighting (color texgens use the lit channels)
 //regular : source row through the texture matrix (2 or 3 rows) , then the dual tex post matrix (3 rows ,
 //optionally on the normalized (s t q)) when XF_DUALTEX is on
-//emboss : the source texgen's (s t q) before its post transform + the eye space light direction dotted w/ the
-//transformed binormal (s) and tangent (t) , no post transform ; color : (r g) / 255 of the 8 bit lit channel , no post
+//emboss : the source texgen's s t before its post transform (not divided by its q) + the eye space light direction
+//dotted w/ the transformed binormal (s) and tangent (t) , q = 1 , no post transform . one before a regular texgen :
+//something else on a wii , not solved ; color : (r g) / 255 of the 8 bit lit channel , no post
 //transform , approximate (*) : the low bits aren't solved
 static void texgen(const gx_vtx* v, const xf_eye* e, const f32* bt, const f32* tt, const u8 clr[2][4], xf_vert* o)
 {
@@ -293,7 +294,7 @@ static void texgen(const gx_vtx* v, const xf_eye* e, const f32* bt, const f32* t
 			const f32* s = &pre[TG_EMB_SRC(tg) * 3];
 			t[0] = xf_add(s[0], xl_mul(xl_dot(ld, bt), r));
 			t[1] = xf_add(s[1], xl_mul(xl_dot(ld, tt), r));
-			t[2] = s[2];
+			t[2] = 1;
 			memcpy(&pre[i * 3], t, 12);
 			continue;
 		}

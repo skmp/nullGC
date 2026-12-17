@@ -101,10 +101,10 @@ In the transform unit, 24 bits:
 
     s , t , q = rows of the texture matrix
     normalize : each one times rs((s s + q q) + t t)
-    emboss : s' = s + (L.B) rs(L.L) , t' with the tangent
+    emboss : s' = s + (L.B) rs(L.L) , t' with the tangent , q = 1
     out : s rcp(q) , t rcp(q) , W = rcp(w) q
 
-The multiply by rcp(q) happens for q = 1 too, where it is 1 - 2^-24. It does not happen for emboss and color texgens, and not for a 2 row texgen without post transform when the vertex has only a position and one coordinate and there is one texgen. Emboss reads its source before the post transform. Color texgens are color / 255, **approximate**: the low bits are not solved.
+The multiply by rcp(q) happens for q = 1 too, where it is 1 - 2^-24. It does not happen for emboss and color texgens, and not for a 2 row texgen without post transform when the vertex has only a position and one coordinate and there is one texgen. Emboss reads its source before the post transform, s and t not divided by the source's q. Color texgens are color / 255, **approximate**: the low bits are not solved.
 
 In the setup, for s (t is the same). n is the texture size:
 
@@ -140,7 +140,7 @@ a, b, c are the low 8 bits of their source, d is 11 bits signed.
 
 - The last stage gives its low 8 bits, also to the alpha test.
 - The constants k/8 are 255 223 191 159 128 96 64 32.
-- A z texture adds in 24 bits and wraps.
+- A z texture adds in 24 bits and wraps. An 8 bit z is the texel's alpha, 16 bits are alpha and red (red low), 24 bits are r, g, b (b low).
 
 ## Indirect texturing
 
@@ -150,7 +150,7 @@ a, b, c are the low 8 bits of their source, d is 11 bits signed.
     dynamic : D = (c o) 2^(e - 20)           c = the coordinate >> 5 , its low 11 bits , signed
     result = wrap(coordinate) + D + (the last stage's , with add previous)     25 bits , wraps
 
-Coordinates and D are in 1/128 texels. Stages that name an indirect stage past the count read 0 (choice).
+Coordinates and D are in 1/128 texels. Indirect stages give texels for all 4 pixels of a quad, covered or not. Stages that name an indirect stage past the count read 0 (choice).
 
 ## Fog
 
@@ -161,7 +161,7 @@ One factor for a 2x2 quad. Numbers are `m 2^(e - 138)` with m of 12 bits. Produc
     perspective :  den = (b - (z >> shift)) & 0xFFFFFF , ze = a / den with the table above (top 12 bits of den)
                    den = 0 : f is 0 or the largest , by the sign of a
     orthographic : ze = a z                  the top 12 bits of z , no shift
-    range adjust : ze = ze K                 K 4.8 , lerped , 0 acts as 1/16
+    range adjust : ze = ze K                 K 4.8 , lerped , 0 acts as 1/4096 (1/16 of 4.8's last unit)
     f = ze - c                               11 bits , held to 0 .. 2047
         the sum has 3 more bits (the last one sticky) , cut , rounded up only on a carry with all 3 set
 
@@ -194,7 +194,11 @@ T, the 8 bit exponential:
     139 139 138 138 138 137 137 136 136 136 135 135 135 134 134 134
     133 133 132 132 132 131 131 131 130 130 130 129 129 129 128 127
 
-With a z texture the quad's z is the smallest texel of the covered pixels, in add mode plus the floor of the plane at the center. The bias is added too (choice).
+With a z texture the quad's z is the smallest of these over the covered pixels:
+
+    replace : texel                          add : (texel + floor of the plane at the center) & 0xFFFFFF
+
+The bias is added too, before the wrap (choice).
 
 ## Blend, dither
 
@@ -215,10 +219,12 @@ BP 0x41 bit 11, the subtract bit in public lists, does nothing.
     texture box  : (a + b + c + d) >> 2             on the stored bytes
     xfb y scale  : line i at t = i s : a + ((b - a) (t & 255) + 128 >> 8) , a b = source lines t >> 8 and the next
                    while t <= (h - 1) 256
+    clear        : x0 .. x0 + ((w - 1) | 3) , the source lines , held to the EFB
 
 ## Open
 
 - Color texgens, the low bits.
+- Emboss before a regular texgen: the Wii does something else, not solved.
 - q = 0 at a pixel or a vertex, w = 0, infinities, NaN.
 - What the units do past the widths they need. One fog sum past the exponent range gave 0, nullGC gives the largest value.
 - Fog with a z texture's bias or with the field mask, and a = 0 with den = 0 (seen once: 0).

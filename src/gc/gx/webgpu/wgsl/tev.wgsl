@@ -32,8 +32,8 @@ fn tev_setup() {
 	tev_nind = (n >> 8u) & 7u;
 }
 
-fn tev_fake_px(map: u32, st: vec2<i32>) -> vec4<u32> {
-	var h = (bitcast<u32>(st.x) * 0x9E3779B1u) ^ (bitcast<u32>(st.y) * 0x85EBCA77u) ^ ((map + 1u) * 0xC2B2AE3Du) ^ tev_fake;
+fn tev_fake_px(map: u32, st: vec2<i32>, quad: u32) -> vec4<u32> {
+	var h = (bitcast<u32>(st.x) * 0x9E3779B1u) ^ (bitcast<u32>(st.y) * 0x85EBCA77u) ^ ((map + 1u) * 0xC2B2AE3Du) ^ quad;
 	h = (h ^ (h >> 15u)) * 0x2C1B3C6Du;
 	h = (h ^ (h >> 12u)) * 0x297A2D39u;
 	h = h ^ (h >> 15u);
@@ -48,8 +48,14 @@ fn tev_sample(map: u32, st: array<vec2<i32>, 4>, mask: u32) -> array<vec4<u32>, 
 	if (tev_fake != 0u) {
 		var o: array<vec4<u32>, 4>;
 		var s = st;
+		var h = tev_fake;
 		for (var p = 0u; p < 4u; p++) {
-			o[p] = tev_fake_px(map, s[p]);
+			h = h * 33u + bitcast<u32>(s[p].x) * 5u + bitcast<u32>(s[p].y);
+		}
+		for (var p = 0u; p < 4u; p++) {
+			if (((mask >> p) & 1u) != 0u) {
+				o[p] = tev_fake_px(map, s[p], h);
+			}
 		}
 		return o;
 	}
@@ -185,7 +191,7 @@ fn tev_shade() {
 		for (var p = 0u; p < 4u; p++) {
 			st[p] = vec2<i32>(q.tc[c][p].x >> ss, q.tc[c][p].y >> ts);
 		}
-		tv_itex[k] = tev_sample(r & 7u, st, mask);
+		tv_itex[k] = tev_sample(r & 7u, st, 15u);
 	}
 
 	for (var p = 0u; p < 4u; p++) {
@@ -294,14 +300,14 @@ fn tev_shade() {
 				if (last && zop != 0u) {
 					var zt: u32;
 					if (zfmt == 0u) {
-						zt = raw[p].r;
+						zt = raw[p].a;
 					} else if (zfmt == 1u) {
 						zt = (raw[p].a << 8u) | raw[p].r;
 					} else {
 						zt = (raw[p].r << 16u) | (raw[p].g << 8u) | raw[p].b;
 					}
 					if (((mask >> p) & 1u) != 0u) {
-						zmin = min(zmin, zt);
+						zmin = min(zmin, (zt + zbias + select(0u, q.zf[5], zop == 1u)) & 0xFFFFFFu);
 					}
 					if (zop == 1u) {
 						qo.z[p] = (q.z[p] + zt + zbias) & 0xFFFFFFu;
@@ -311,7 +317,7 @@ fn tev_shade() {
 				}
 			}
 			if (last && (zop == 1u || zop == 2u)) {
-				qo.zf = (zmin + zbias + select(0u, q.zf[5], zop == 1u)) & 0xFFFFFFu;
+				qo.zf = zmin;
 			}
 		} else {
 			for (var p = 0u; p < 4u; p++) {

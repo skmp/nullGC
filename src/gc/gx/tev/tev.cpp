@@ -18,7 +18,7 @@
 //  tex : 0 in a stage w/o texture ; konst selections 8-11 (and 12-15 for alpha) read 0
 //texcoords : texels w/ GX_TC_FRAC (7) fraction bits , the low 25 bits , signed (the raster's , setup/setup.h)
 //indirect :
-//  ind stage k : coords of its texcoord >> scale (bp 0x25/0x26) , sampled from its map
+//  ind stage k : coords of its texcoord >> scale (bp 0x25/0x26) , sampled from its map , for all 4 pixels of the quad
 //  per tev stage (bp 0x10+s) : the ind texel's a , b , g are s , t , u ; format 8/5/4/3 bits : the offset is the
 //    top bits , the bump alpha the rest at the top of 8 bits (8 bit format : the top 5 bits) ; bias -128 (8 bit) or
 //    +1 per selected component
@@ -32,10 +32,10 @@
 //  ind stages >= the GENMODE count read a 0 texel (*) ; matrix ids 4 , 8 , 12-15 are no offset ; the lod is always
 //    from the coordinates sampled (bit 19 , lod from the unmodified ones , needs a tex_sample w/ separate lod
 //    coordinates : not done)
-//z texture (bp 0xF4/0xF5) : the last stage's texel as a word : z8 = r , z16 = a:r (ia8) , z24 = r:g:b (rgba8) ,
+//z texture (bp 0xF4/0xF5) : the last stage's texel as a word : z8 = a , z16 = a:r (ia8) , z24 = r:g:b (rgba8) ,
 //  replace : texel + bias , add : z + texel + bias , 24 bit wrap
-//  the fog's z (zf) : one a quad , the smallest texel of the in mask's pixels , add : + the z at the quad's center ; w/o
-//  a z texture setup/fog.h's
+//  the fog's z (zf) : one a quad , the smallest of the in mask's pixels , texel + bias (*) , add : + the z at the quad's
+//  center , 24 bit wrap first ; w/o a z texture setup/fog.h's
 //alpha test (bp 0xF3) : two compares of the output alpha against u8 refs , and/or/xor/xnor
 #include "tev.h"
 #include "gc/gx/gx_regs.h"
@@ -498,7 +498,8 @@ void tev_shade(const tev_ctx* t, const tex_ctx* tx, const gx_quad* in, gx_quad_o
 			st[p][0] = tc[c][p][0] >> t->iss[k];
 			st[p][1] = tc[c][p][1] >> t->its[k];
 		}
-		t->sample(tx, t->imap[k], st, mask, itex[k]);
+		//all 4 pixels , the uncovered ones' coordinates count for the lod
+		t->sample(tx, t->imap[k], st, 15, itex[k]);
 	}
 
 	s16 reg[4][4][4];//[pixel][reg][comp]
@@ -583,20 +584,21 @@ void tev_shade(const tev_ctx* t, const tex_ctx* tx, const gx_quad* in, gx_quad_o
 				{
 					u32 zt;
 					if (t->zfmt == 0)
-						zt = raw[p][0];
+						zt = raw[p][3];
 					else if (t->zfmt == 1)
 						zt = raw[p][3] << 8 | raw[p][0];
 					else
 						zt = raw[p][0] << 16 | raw[p][1] << 8 | raw[p][2];
-					if ((mask >> p & 1) && zt < zmin)
-						zmin = zt;
+					u32 zf = (zt + t->zbias + (t->zop == 1 ? in->zf[GX_FZ_FLOOR] : 0)) & 0xFFFFFF;
+					if ((mask >> p & 1) && zf < zmin)
+						zmin = zf;
 					if (t->zop == 1)
 						out->z[p] = (in->z[p] + zt + t->zbias) & 0xFFFFFF;
 					else if (t->zop == 2)
 						out->z[p] = (zt + t->zbias) & 0xFFFFFF;
 				}
-				if (t->zop < 3)//the bias w/ fog : not measured
-					out->zf = (zmin + t->zbias + (t->zop == 1 ? in->zf[GX_FZ_FLOOR] : 0)) & 0xFFFFFF;
+				if (t->zop < 3)
+					out->zf = zmin;
 			}
 		}
 		else

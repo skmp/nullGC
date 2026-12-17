@@ -76,7 +76,7 @@ All in 12 bits. N is the normal after the normal matrix. It is **not** normalize
 24 bits, rows as for positions.
 
 - The normalize option multiplies by `rs((s s + q q) + t t)`, with the 12 bit table. A zero vector stays zero.
-- Emboss: `s' = add(s, (L.B) rs(L.L))`, t with the tangent. s and t are those of the source texgen before its post transform. Emboss has no post transform.
+- Emboss: `s' = add(s, (L.B) rs(L.L))`, t with the tangent. s and t are those of the source texgen before its post transform, **not divided** by the source's q, and the result has q = 1. Emboss has no post transform.
 - Color texgens: the 8 bit lit color / 255. The low bits are not solved.
 - The transform unit divides by q: what leaves it is `s rcp(q)`, `t rcp(q)` and `rcp(w) q`. When q is 1 this still multiplies s and t by 1 - 2^-24, except for emboss, for color texgens, and for a 2 row texgen without post transform when the vertex has only a position and one texture coordinate and there is one texgen.
 
@@ -112,7 +112,7 @@ There is a divide in every pixel. The code skips it only when all three 1/w q ar
 
 1. W = `rcp(w) q` of the three vertices is scaled by one power of 2, so that the largest is in [0.5, 1).
 2. s goes to 20 fraction bits (36 bits, wraps) and is multiplied by the texture size (38 bits, wraps). So coordinates wrap at +-131072 texels.
-3. A block exponent K, 14 down to 7, comes from the largest of the three products. They are cut to K + 2 bits and multiplied by W. The three products of s, of t and the three W are the planes.
+3. A block exponent K, 14 down to 7, comes from the largest of the three products. They are cut to K + 2 fraction bits, 15 at most, and multiplied by W. The three products of s, of t and the three W are the planes.
 4. Each pixel takes |q| from its leading one, cut to 21 bits, through a 32 entry table and one Newton step. The reciprocal is floor(2^41 / m) or one less.
 5. The product with the plane value of s drops 19 bits, is shifted by K and q's exponent, and its low **25 bits** are the s17.7 coordinate. It wraps and does not saturate.
 6. With K = 7, 65536 texels and more, the pixels shift by 8, so they get **half** the coordinate. The limit is in texels, not in repeats: 1001 repeats of an 8 texel texture are not halved.
@@ -148,16 +148,19 @@ Indirect texturing:
 - A matrix gives `(m0 s + m1 t + m2 u) 2^(e - 20)` in 1/128 texels, floored. Only 5 bits of e work.
 - The dynamic matrices first cut the coordinate to 11 bits, s8.2 texels.
 - The wrap is applied to the coordinate, then the offset and the previous stage's result are added.
+- An indirect stage samples for all 4 pixels of a quad, also for those the triangle doesn't cover. Their coordinates count for the lod of the next sample.
+
+Z texture: an 8 bit z is the texel's **alpha** (seen with RGBA8 textures), 16 bits are alpha and red, 24 bits are r, g, b.
 
 ## Fog
 
 The fog has one factor for a whole 2x2 quad. Numbers are 12 bit mantissas and products are cut to 12 bits. `src/gc/gx/setup/fog.h` has every step.
 
 - z: if the triangle covers all 4 pixels, the plane at the quad's center. Otherwise the plane at one of the covered pixels, by a fixed table. Both add 1/2 and floor. Covered means after the scissor and after early z. Pixels killed by the alpha test or late z count.
-- With a z texture: the smallest texel of the covered pixels. In add mode the floor of the center's z is added to it.
+- With a z texture: the smallest value of the covered pixels. The value is the texel, in add mode plus the floor of the center's z. It wraps to 24 bits **before** the smallest is picked.
 - Perspective: `den = (b - (z >> shift)) & 0xFFFFFF`. It **wraps** when z is past b. Then a times `round(2^23 / den)`, from den's top 12 bits. An exact divide does not match.
 - Orthographic: `a z`, with z's top 12 bits. The shift is not used.
-- Range adjust: K is interpolated between the registers, which are 32 pixels apart. It is 1 at the center. K = 0 acts as 1/16.
+- Range adjust: K is interpolated between the registers, which are 32 pixels apart. It is 1 at the center. K = 0 acts as 1/4096, which is 1/16 of the last unit of the 4.8 number.
 - Types 1, 2 and 3 are all linear. The exponential ones use a 256 entry table.
 - The 8 bit factor F blends as `F9 = F + (F >> 7)`, `(c (256 - F9) + fog F9 + 128) >> 8`, on r, g and b.
 
@@ -177,6 +180,8 @@ In this order:
 4. Texture: the 2x2 box averages the stored bytes, cut. XFB: u and v are `(left + 2 even + odd) >> 2`, and the first pair uses its even pixel as left.
 5. XFB y scale: output line i is at `t = i s` and lerps the bytes of source lines `t >> 8` and the next one. There are `(h - 1) 256 / s + 1` lines.
 
+A clear (bit 11) covers the source rectangle with its width rounded **up to a multiple of 4**, from the rectangle's left edge. The height is not rounded.
+
 Bits 4-6 of BP 0x52 are the texture format. In the first four (I4, I8, IA4, IA8) bit 3 stores red instead of y. Bits 15 and 16 do nothing.
 
 | Pixel unit | nullGC against the captures |
@@ -195,18 +200,37 @@ Bits 4-6 of BP 0x52 are the texture format. In the first four (I4, I8, IA4, IA8)
 
 The software renderer, its generic path, 4 threads and the WebGPU backend give the same 86,425,120 values on these scenes.
 
+## Random scenes
+
+A last check drew random scenes of every unit, one at a time and all together, with nullGC itself as the prediction. It found four mistakes: the q of emboss, the texels of uncovered pixels in indirect stages, the z texture rules and the width of a clear. They were fixed on one set of scenes (seed 501). The second set (seed 502) was captured after that and only scored.
+
+| Second set | nullGC, wrong of compared |
+|---|---|
+| 2 row perspective, lighting (one frame), texgens with emboss last, TEV, blend layers | 0 of 5,744,640 px |
+| q texgens | 3 of 2,027,520 px |
+| fog, with z textures too, color and z | 0 of 1,536,000 |
+| copies, copies with a clear, bytes of the picture | 0 of 1,794,542 |
+| the EFB after the clears | 0 of 675,840 px |
+| indirect | 7 of 1,351,680 px |
+| everything together, color and z / bytes of the copies | 0 of 2,242,560 / 0 of 379,259 |
+
+Most of these pixels are background. Six frames with random lighting stalled the Wii's graphics processor and gave no result, so lighting is thin here. Why they stall is unknown.
+
 ## Unknown
 
 Not measured, so nullGC's behavior is a choice:
 
-- texture coordinates of clipped triangles and the offsets of line and point coordinates. They are interpolated like positions, and the offset goes to the plus side.
+- the offsets of line and point coordinates. The offset goes to the plus side.
+- emboss **before** a regular texgen. The Wii does something else (about 160,000 of 1,013,760 px differ in three scenes), and it is not solved. nullGC treats the order like any other.
+- the bytes an EFB copy writes outside the picture, in the rest of a texture block or of a 32 byte line. The Wii's are different.
+- why single pixels differ in random scenes: 15 of 2,703,360 px with indirect textures, 121 of 4,055,040 px with q texgens (118 of them in one triangle with coordinates up to 54,000 texels), and 41 of 675,840 px of clipped triangles (one scene, its z is exact). Texture coordinates of clipped triangles are interpolated like positions.
 - a texture coordinate plane for q that is 0 at a pixel (taken as 1), and q = 0 at a vertex.
 - 1 - 2^-24 on s and t for a vertex with a matrix index or with lit colors from registers, one texture coordinate and one texgen. nullGC leaves them as they are.
 - light factors outside the range of a 32 bit float.
 - when the transform unit reads its memory. On the Wii a state write right after a draw can still change the last vertices in flight; nullGC draws them with the old state.
 - the second color channel, 16 bit z and antialiasing.
 - copies and blending of RGB565, copies of z, copies with an odd rectangle, y scale above 256, and the field mode bits. nullGC uses the RGB8 copy steps for RGB565 and keeps its older format table for z.
-- fog with the field mask, with a z texture's bias, with a = 0 and a denominator of 0 (seen once), or with a sum past the exponent range (one case gave 0, nullGC gives the maximum).
+- fog with the field mask, with a z texture's bias (nullGC adds it before the smallest is picked), with a = 0 and a denominator of 0 (seen once), or with a sum past the exponent range (one case gave 0, nullGC gives the maximum).
 - mip levels past the 1x1 one. nullGC stays at the last level.
 - w = 0, infinities, NaN and denormals.
 - what the hardware does past its own internal widths.

@@ -328,7 +328,7 @@ static void copy_clear(cpy* c, const gx_snap* st)
 	u32 cv = mdl_efb_enc(fmt, cc), wm = gv_wmask(bp[BP_PE_CTRL], bp[BP_BLEND]);
 	bool zw = (bp[BP_ZMODE] >> 4) & 1;
 	u32 zv = bp[BP_CLEAR_Z] & (fmt == 2 ? 0xFFFF00 : 0xFFFFFF);
-	s32 x0 = mdl_clampi(c->x0, 0, MDL_EFB_W - 1), x1 = mdl_clampi(c->x1, 0, MDL_EFB_W - 1);
+	s32 x0 = mdl_clampi(c->x0, 0, MDL_EFB_W - 1), x1 = mdl_clampi(c->x0 + ((c->x1 - c->x0) | 3), 0, MDL_EFB_W - 1);
 	s32 y0 = mdl_clampi(c->y0, 0, MDL_EFB_H - 1), y1 = mdl_clampi(c->y1, 0, MDL_EFB_H - 1);
 	for (s32 ty = y0 >> 5; ty <= y1 >> 5; ty++)
 		for (s32 tx = x0 >> 5; tx <= x1 >> 5; tx++)

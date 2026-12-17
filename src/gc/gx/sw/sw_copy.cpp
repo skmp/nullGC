@@ -27,8 +27,8 @@
 //  0 x4 , 1 x8 , 2 a4x4 , 3 a8x8 , 4 rgb565 , 5 rgb5a3 , 6 rgba8 , 7 a8
 //  z (*) , bit 3 is the format's high bit , no filter , gamma , y , the box of the z rounded : 0 z4 , 1 8 z8 , 3 11 z16
 //  (r << 8 | g) , 6 z24x8 , 9 z8m , 10 z8l , 12 z16l (g << 8 | b) , others as color or not copies (warn once)
-//clear (bit 11) : after the copy the source rect gets the clear color (BP_PE_CTRL format , the color/alpha
-//update bits of BP_BLEND apply) and the clear z (when BP_ZMODE update is set)
+//clear (bit 11) : after the copy the source rect , its width rounded up to a multiple of 4 , gets the clear color
+//(BP_PE_CTRL format , the color/alpha update bits of BP_BLEND apply) and the clear z (when BP_ZMODE update is set)
 //fast path (not --gx-sw-generic) : the same steps by lines , each efb line the copy reads decoded once (only the
 //columns it reads) , each source line filtered once (filt_row : filt for a run of x) , xfb lines the y scale
 //repeats converted once ; gx_swfast_test checks it against the pixel by pixel path
@@ -1085,7 +1085,7 @@ static void copy_clear(const gx_snap* st)
 	u32 wm = (((bm >> 3) & 1) ? cm : 0) | (((bm >> 4) & 1) ? am : 0);
 	bool zw = (bp[BP_ZMODE] >> 4) & 1;
 	u32 zv = bp[BP_CLEAR_Z] & (fmt == SW_PF_RGB565 ? 0xFFFF00 : 0xFFFFFF);
-	s32 x0 = clampi(c_x0, 0, SW_EFB_W - 1), x1 = clampi(c_x1, 0, SW_EFB_W - 1);
+	s32 x0 = clampi(c_x0, 0, SW_EFB_W - 1), x1 = clampi(c_x0 + ((c_x1 - c_x0) | 3), 0, SW_EFB_W - 1);
 	s32 y0 = clampi(c_y0, 0, SW_EFB_H - 1), y1 = clampi(c_y1, 0, SW_EFB_H - 1);
 	for (s32 y = y0; y <= y1; y++)
 		for (s32 x = x0; x <= x1; x++)

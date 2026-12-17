@@ -185,7 +185,7 @@ A sync counts as observed by the CPU when a CPU event (3 or 4) comes after it an
 
 ## Classifying draws for the batch model
 
-`gxt_state_overwrite` is true when z test and z write are on, z comes before texturing, colour update is on, and there is no alpha kill, z texture, blend, logic op or subtract. In such a batch only the last visible pixel per position matters, so an ISP can resolve visibility for the whole batch before the TSP shades. Every other draw must run per primitive in order and flushes the batch before it. The QUAD masks give both views: `shaded` is what the sw renderer shaded in submission order (with early z, overdrawn pixels are still shaded when they pass the z test at the time), while `written` together with z order lets a model compute the per-batch visible set.
+`gxt_state_overwrite` is true when z test and z write are on, z comes before texturing, colour update is on, and there is no alpha kill, z texture, blend or logic op. The old `SUB` flag doesn't count, because the bit does nothing. In such a batch only the last visible pixel per position matters, so an ISP can resolve visibility for the whole batch before the TSP shades. Every other draw must run per primitive in order and flushes the batch before it. The QUAD masks give both views: `shaded` is what the sw renderer shaded in submission order (with early z, overdrawn pixels are still shaded when they pass the z test at the time), while `written` together with z order lets a model compute the per-batch visible set.
 
 ## Files
 

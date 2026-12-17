@@ -229,7 +229,7 @@ void mdl_tev_shade(const mdl_tev* t, mdl* m, mdl_smp* smp, const gx_quad* in, gx
 			st[p][0] = in->tc[t->icoord[k]][p][0] >> t->iss[k];
 			st[p][1] = in->tc[t->icoord[k]][p][1] >> t->its[k];
 		}
-		smp(m, t->imap[k], st, mask, it[k]);
+		smp(m, t->imap[k], st, 15, it[k]);
 	}
 	static const u8 no_it[4] = {};
 	s16 reg[4][4][4];
@@ -252,13 +252,14 @@ void mdl_tev_shade(const mdl_tev* t, mdl* m, mdl_smp* smp, const gx_quad* in, gx
 			for (u32 p = 0; p < 4; p++)
 			{
 				const u8* r = raw[p];
-				u32 zt = t->zfmt == 0 ? r[0] : t->zfmt == 1 ? (u32)(r[3] << 8 | r[0])
+				u32 zt = t->zfmt == 0 ? r[3] : t->zfmt == 1 ? (u32)(r[3] << 8 | r[0])
 				                                            : (u32)(r[0] << 16 | r[1] << 8 | r[2]);
-				if (mask >> p & 1 && zt < zmin)
-					zmin = zt;
+				u32 zf = cutu(zt + t->zbias + (t->zop == 1 ? in->zf[GX_FZ_FLOOR] : 0), 24);
+				if (mask >> p & 1 && zf < zmin)
+					zmin = zf;
 				out->z[p] = cutu(zt + t->zbias + (t->zop == 1 ? in->z[p] : 0), 24);
 			}
-			out->zf = cutu(zmin + t->zbias + (t->zop == 1 ? in->zf[GX_FZ_FLOOR] : 0), 24);
+			out->zf = zmin;
 		}
 		const u8 *tsw = t->swap[s->ac >> 2 & 3], *rsw = t->swap[s->ac & 3];
 		for (u32 p = 0; p < 4; p++)

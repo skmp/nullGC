@@ -510,7 +510,7 @@ void gxs_run::window(const std::vector<uint32_t>& wd, const gxt_copy* cp)
 			{
 				//the first draw overwrites the whole tile w/o reading it
 				bool full = nw == 1024;
-				cov_c = full && (d.flags & GXT_S_CUPD) && !(d.flags & (GXT_S_BLEND | GXT_S_LOGIC | GXT_S_SUB));
+				cov_c = full && (d.flags & GXT_S_CUPD) && !(d.flags & (GXT_S_BLEND | GXT_S_LOGIC));
 				cov_z = full && zupd && d.zfunc == 7;
 				first = false;
 			}

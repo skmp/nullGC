@@ -278,6 +278,15 @@ static int t_golden()
 	bp(BP_COPY_STRIDE, 1280 >> 5);
 	op(BP_COPY, 1 << 14 | 1 << 11);
 	rect(30, 30, 150, 120, 0.8f * 0xFFFFFF);
+	//a clear is wider than its copy (a multiple of 4) : 2 - 31 reaches the next tile , 0 - 637 covers the last one
+	bp(BP_COPY_SRC, 2 | 64 << 10);
+	bp(BP_COPY_SIZE, 29 | 31 << 10);
+	bp(BP_CLEAR_Z, 0x123456);
+	op(BP_COPY, 1 << 14 | 1 << 11);
+	rect(560, 70, 630, 90, 0.8f * 0xFFFFFF);
+	bp(BP_COPY_SRC, 0 | 64 << 10);
+	bp(BP_COPY_SIZE, 637 | 31 << 10);
+	op(BP_COPY, 1 << 14 | 1 << 11);
 	gx_be_sw.sync();
 	//reset , a draw after it
 	gx_be_sw.reset();
@@ -298,7 +307,8 @@ static int t_golden()
 	gold_rec r;
 	std::vector<u32> ops;
 	u32 n_mem = 0, n_inexact = 0, n_tmem = 0, n_peek = 0, n_poke = 0, n_zdead_tiles = 0, n_rec = 0, seg_flags = 0, n_init = 0;
-	bool zd_seg = false, zd_copy = false, end = false;
+	u32 n_clr = 0;//clears that touched tile 1 , 2
+	bool zd_seg = false, zd_copy = false, zd_last = false, end = false;
 	while (gold_next(&g, &r))
 	{
 		n_rec++;
@@ -323,7 +333,12 @@ static int t_golden()
 			break;
 		case GV_CHECK_TILES:
 			for (u32 i = 0; i < gold_ctiles(&r); i++)
-				n_zdead_tiles += (gold_ctile_get(&r, i).flags & GV_CT_ZDEAD) != 0;
+			{
+				gold_ctile c = gold_ctile_get(&r, i);
+				n_zdead_tiles += (c.flags & GV_CT_ZDEAD) != 0;
+				n_clr += r.flags == GV_CK_CLEAR && c.t == 2 * GV_TILES_X + 1;
+				zd_last |= (c.flags & GV_CT_ZDEAD) && c.t == 2 * GV_TILES_X + 19;
+			}
 			break;
 		case GV_CHECK_TMEM:
 			n_tmem++;
@@ -366,6 +381,9 @@ static int t_golden()
 	//the copy + clear w/ z elides the z store of the tiles inside its rect
 	CHECK(zd_seg && zd_copy);
 	CHECK(n_zdead_tiles > 0);
+	//the clears are a multiple of 4 wide
+	CHECK_EQ(n_clr, 5);
+	CHECK(zd_last);
 	u32 nreset = 0, nfence = 0;
 	for (u32 o : ops)
 	{

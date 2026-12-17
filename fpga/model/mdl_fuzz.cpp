@@ -1,7 +1,7 @@
 //differential fuzz (gx_model --fuzz n) : the model's setup unit and plane evaluation against setup.cpp on random
 //triangles (slivers , lines , extreme depths and coordinates) , its tev , fog , texture unit , pe and copy unit against
 //tev_shade , gx_fog_factor , tex_sample , sw_pe_quad , sw_copy on random state , the parts homebrew programs leave out (every
-//texture format , tlut format , wrap / filter / mip mode , level outside ram , blend / subtract / logic , dither ,
+//texture format , tlut format , wrap / filter / mip mode , level outside ram , blend / logic , dither ,
 //dst alpha , fog , efb formats , every copy format , box filter , gamma , y scale , z source , intensity , clears
 //w/ pending tiles) . needs the emulator's guest ram and sw backend (gc_init) for the sw side
 #include "mdl.h"
@@ -590,14 +590,17 @@ static void fuzz_fog(u32 iters)
 	}
 }
 
-//tev : random stages , texels made from the coordinates sampled (so those are compared too)
+//tev : random stages , texels made from the coordinates sampled (so those are compared too) , all 4 of them as w/ a lod
 static void smp_px(u32 map, const s32 st[4][2], u32 mask, u8 out[4][4])
 {
+	u32 q = 0;
+	for (u32 p = 0; p < 4; p++)
+		q = q * 33 + (u32)st[p][0] * 5 + (u32)st[p][1];
 	for (u32 p = 0; p < 4; p++)
 	{
 		if (!(mask >> p & 1))
 			continue;
-		u32 h = ((u32)st[p][0] * 0x9E3779B1 ^ (u32)st[p][1] * 0x85EBCA77 ^ map << 28) * 0xC2B2AE3D;
+		u32 h = ((u32)st[p][0] * 0x9E3779B1 ^ (u32)st[p][1] * 0x85EBCA77 ^ map << 28 ^ q) * 0xC2B2AE3D;
 		h ^= h >> 15;
 		for (u32 c = 0; c < 4; c++)
 			out[p][c] = (h >> 30) == 3 ? (u8)(h >> c & 1 ? 255 : 0) : (u8)(h >> (c * 7));

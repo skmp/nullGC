@@ -387,10 +387,10 @@ static s32 ref_tc(f64 s, f64 W, u32 n, u32* tk)
 	a = a ? a : 1;
 	s32 E = (s32)bits((s64)a);
 	u64 M = E > 21 ? a >> (E - 21) : a << (21 - E), R = gx_rcp_px((u32)M);
-	__int128 P = ((__int128)p * (s64)R) >> 19;
+	s64 P = (p * (s64)R) >> 19;//a flat triangle : p 27 bits , R 22
 	P = q < 0 ? ~P : P;
 	s32 sh = (s32)*tk + E - 30;
-	return (s32)wrap((s64)(sh < 0 ? P * ((__int128)1 << -sh) : P >> sh), 25);
+	return (s32)wrap(sh < 0 ? (s64)((u64)P << -sh) : P >> sh, 25);
 }
 static void t_divide()
 {
@@ -555,7 +555,7 @@ static void t_fog()
 	gx_fog_setup(&f, &s);
 	CHECK_EQ(gx_fog_factor(&f, 0, 0, 0x1234), 0);
 	//a quad's z : the center w/ all 4 , else one of the covered pixels ; + 1/2
-	const s64 o4[4] = { -3 << 15, -1 << 15, 1 << 15, 3 << 15 };
+	const s64 o4[4] = { -3 * 32768, -32768, 32768, 3 * 32768 };
 	u32 zf[6];
 	gx_fz_set(zf, (s64)100 << 15 | 0x4000, o4);
 	const u32 wz[16] = { 98, 98, 100, 98, 102, 98, 100, 98, 104, 98, 100, 100, 102, 102, 104, 101 };

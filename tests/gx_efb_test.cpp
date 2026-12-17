@@ -170,6 +170,28 @@ static void t_clear()
 	CHECK_EQ(SW_EFB_Z[3 * SW_EFB_W + 6], 0x111111);
 	//the copy read the old contents
 	CHECK_EQ(g_r32(DST) >> 24, (66 * 0x12 + 129 * 0x34 + 25 * 0x56 + 4224) >> 8);
+	//the width goes up to a multiple of 4 , from the rect's left : 34 wide at 188 clears 188 - 223 , the height doesn't
+	for (u32 i = 0; i < 3; i++)
+	{
+		st_default();
+		bp(BP_CLEAR_AR, 0xAA);
+		bp(BP_CLEAR_GB, 0xBB << 8 | 0xCC);
+		bp(BP_CLEAR_Z, 0xABCDEF);
+		bp(BP_ZMODE, 1 << 4);
+		u32 x0 = i ? 190 : 188;
+		copy(x0, 2, 34, 2, 320, i == 2 ? 1 << 4 | 1 << 9 | 1 << 11 : XFB | 1 << 11);
+		for (u32 x = x0 - 4; x < x0 + 44; x++)
+		{
+			bool in = x >= x0 && x < x0 + 36;
+			CHECK_EQ(sw_efb[3 * SW_EFB_W + x], in ? 0xAABBCC : 0);
+			CHECK_EQ(SW_EFB_Z[3 * SW_EFB_W + x], in ? 0xABCDEF : 0);
+			CHECK_EQ(sw_efb[4 * SW_EFB_W + x], 0);
+		}
+		//not past the efb
+		copy(638, 2, 2, 2, 320, XFB | 1 << 11);
+		CHECK_EQ(sw_efb[3 * SW_EFB_W + 639], 0xAABBCC);
+		CHECK_EQ(sw_efb[4 * SW_EFB_W], 0);
+	}
 	//no z update , no color update : only alpha (rgba6)
 	st_default();
 	bp(BP_PE_CTRL, SW_PF_RGBA6);
