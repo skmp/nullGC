@@ -603,6 +603,7 @@ Details:
   - FI/FR/FPRF are per-op, non-sticky, and **deferred**: store `{last_op, operands}` to `ctx.fp_last` at exits, and let `mffs`/`mcrfs`/Rc=1 recompute lazily (FEX lazy-PF style) [IF sec. 3.5 iii]. Sticky bits never depend on `fp_last`.
 - `fctiw`/`fctiwz` need saturation fix-ups (x86 `cvttsd2si` returns 0x80000000 for positive overflow too). The cold saturation path also sets VXCVI (and XX), as the interpreter does.
 - `fres`/`frsqrte` use Gekko tables, never `rcpps`/`vrecpe`.
+- The measured rules are in `docs/hw/FPU.md`. Two matter for native singles: ps1 of a scalar single is computed from the ps0 operands cut to 24 bits (the same bits as ps0 when they are singles already), and results below 2^-126 set the denormal mark (`ctx.fpden`). Native code can do the case of single operands with a normal or zero result and leave the rest to the handler, like the interpreter's fast path.
 - **Host rounding mode** belongs to `fpscr_write`; JIT code assumes host RN == FPSCR.RN [IF C7]. VFP D registers only for f64; NEON is FTZ.
 
 ### 10.6 Cold regions [RC sec. 6.2]
@@ -1029,7 +1030,7 @@ An optional mode, like minicast's freerunning mode. Guest time follows the host 
    - **V_FPFIX** (single FP: `fadds`, `fsubs`, `fmuls`, `fdivs`):
      - a native single op;
      - `fp_round_c` on frC first for `fmuls`, skipped when the lane's single bit is set;
-     - then `fmr` of the result into the ps1 lane register, because `fp_store(D,1,v)` writes both lanes.
+     - then `fmr` of the result into the ps1 lane register, because a single result of single operands writes both lanes alike (`docs/hw/FPU.md`).
 
      It applies only when **all inputs carry the single bit**. With f32 inputs, f64-op-then-round equals the correctly rounded f32 op, so there is no double-rounding difference. Otherwise the op is V_LOWER. The `fmadds` family is always V_LOWER, because round_c plus fused-multiply-add semantics need the exact sequence.
    - **V_RCFIX:** emit with Rc=0, then `cmpwi`. CR0 in 64-bit mode is computed from 64-bit results.

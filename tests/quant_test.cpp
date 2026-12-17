@@ -36,31 +36,31 @@ static void t_dequant()
 static void t_quant()
 {
 	//rounds toward zero
-	CHECK(psq_quant(f64_bits(1.9), GQR_T_U8, 0) == 1);
-	CHECK(psq_quant(f64_bits(-1.9), GQR_T_S8, 0) == 0xFF);
-	CHECK(psq_quant(f64_bits(-0.5), GQR_T_U8, 0) == 0);
-	CHECK(psq_quant(f64_bits(2.5), GQR_T_S16, 1) == 5);
-	CHECK(psq_quant(f64_bits(255.9), GQR_T_U8, 0) == 255);
+	CHECK(psq_quant(f64_bits(1.9), GQR_T_U8, 0, 0) == 1);
+	CHECK(psq_quant(f64_bits(-1.9), GQR_T_S8, 0, 0) == 0xFF);
+	CHECK(psq_quant(f64_bits(-0.5), GQR_T_U8, 0, 0) == 0);
+	CHECK(psq_quant(f64_bits(2.5), GQR_T_S16, 1, 0) == 5);
+	CHECK(psq_quant(f64_bits(255.9), GQR_T_U8, 0, 0) == 255);
 	//saturation
-	CHECK(psq_quant(f64_bits(256.0), GQR_T_U8, 0) == 255);
-	CHECK(psq_quant(f64_bits(-1.0), GQR_T_U16, 0) == 0);
-	CHECK(psq_quant(f64_bits(-129.0), GQR_T_S8, 0) == 0x80);
-	CHECK(psq_quant(f64_bits(127.99), GQR_T_S8, 0) == 0x7F);
-	CHECK(psq_quant(f64_bits(1e30), GQR_T_S16, 0) == 0x7FFF);
-	CHECK(psq_quant(f64_bits(-1e30), GQR_T_S16, 0) == 0x8000);
-	CHECK(psq_quant(f64_bits(INFINITY), GQR_T_U16, 0) == 0xFFFF);
-	CHECK(psq_quant(f64_bits(-INFINITY), GQR_T_U16, 0) == 0);
+	CHECK(psq_quant(f64_bits(256.0), GQR_T_U8, 0, 0) == 255);
+	CHECK(psq_quant(f64_bits(-1.0), GQR_T_U16, 0, 0) == 0);
+	CHECK(psq_quant(f64_bits(-129.0), GQR_T_S8, 0, 0) == 0x80);
+	CHECK(psq_quant(f64_bits(127.99), GQR_T_S8, 0, 0) == 0x7F);
+	CHECK(psq_quant(f64_bits(1e30), GQR_T_S16, 0, 0) == 0x7FFF);
+	CHECK(psq_quant(f64_bits(-1e30), GQR_T_S16, 0, 0) == 0x8000);
+	CHECK(psq_quant(f64_bits(INFINITY), GQR_T_U16, 0, 0) == 0xFFFF);
+	CHECK(psq_quant(f64_bits(-INFINITY), GQR_T_U16, 0, 0) == 0);
 	//nan saturates by sign
-	CHECK(psq_quant(0x7FF8000000000000ull, GQR_T_U8, 0) == 255);
-	CHECK(psq_quant(0xFFF8000000000000ull, GQR_T_S16, 0) == 0x8000);
+	CHECK(psq_quant(0x7FF8000000000000ull, GQR_T_U8, 0, 0) == 255);
+	CHECK(psq_quant(0xFFF8000000000000ull, GQR_T_S16, 0, 0) == 0x8000);
 	//scale , store multiplies by 2^scale
-	CHECK(psq_quant(f64_bits(1.0), GQR_T_U16, 8) == 256);
-	CHECK(psq_quant(f64_bits(100.0), GQR_T_S16, 0x3F) == 50);
-	CHECK(psq_quant(f64_bits(-100.0), GQR_T_S16, 0x3F) == 0xFFCE);
-	CHECK(psq_quant(f64_bits(1.0), GQR_T_U8, 0x20) == 0);
+	CHECK(psq_quant(f64_bits(1.0), GQR_T_U16, 8, 0) == 256);
+	CHECK(psq_quant(f64_bits(100.0), GQR_T_S16, 0x3F, 0) == 50);
+	CHECK(psq_quant(f64_bits(-100.0), GQR_T_S16, 0x3F, 0) == 0xFFCE);
+	CHECK(psq_quant(f64_bits(1.0), GQR_T_U8, 0x20, 0) == 0);
 	//f32 , stfs conversion
-	CHECK(psq_quant(f64_bits(1.5), GQR_T_F32, 7) == 0x3FC00000);
-	CHECK(psq_quant(0x3FF0000020000000ull, GQR_T_F32, 0) == 0x3F800001);
+	CHECK(psq_quant(f64_bits(1.5), GQR_T_F32, 7, 0) == 0x3FC00000);
+	CHECK(psq_quant(0x3FF0000020000000ull, GQR_T_F32, 0, 0) == 0x3F800001);
 }
 
 //op encodings
@@ -217,13 +217,14 @@ static void t_arith()
 	fpr[2].ps0 = ldexp(1.0, -60);
 	cpu_opcode_ps_add(op_ps(21, 3, 1, 2, 0, 0));
 	CHECK(fpr[3].ps0 == 1.0 && fpscr == (FPSCR_FX | FPSCR_XX | FPSCR_FI | 0x4000));
-	//exact w/ an inexact ps1 lane : ps0 only
+	//exact w/ an inexact ps1 lane : fi/fr/xx are or'ed over the lanes (wii)
 	fpscr_write(0);
 	fpr[2].ps0 = 1.0;
 	fpr[2].ps1 = ldexp(1.0, -30);
 	cpu_opcode_ps_add(op_ps(21, 3, 1, 2, 0, 0));
-	CHECK(fpr[3].ps0 == 2.0 && fpr[3].ps1 == 1.0 && fpscr == 0x4000);
+	CHECK(fpr[3].ps0 == 2.0 && fpr[3].ps1 == 1.0 && fpscr == (FPSCR_FX | FPSCR_XX | FPSCR_FI | 0x4000));
 	//fused madd , exact and inexact
+	fpscr_write(0);
 	fpr[2].ps0 = 3.0;
 	fpr[2].ps1 = 3.0;
 	cpu_opcode_ps_madd(op_ps(29, 3, 2, 1, 2, 0));

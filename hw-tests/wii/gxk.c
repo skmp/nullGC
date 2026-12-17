@@ -11,7 +11,9 @@ typedef unsigned int u32;
 
 struct req
 {
-	u32 flags;//1 : gp reset first , 2 : keep the fifo as it is
+	//1 : gp reset first , 2 : keep the fifo as it is , 4 : 20 ms between the stream and the wait ,
+	//8 : no readback , rect[] is nrect steps on the pe isr (pe.py)
+	u32 flags;
 	u32 src, bytes;//stream , 32 byte multiple
 	u32 nrect;
 	u32 rect[8][6];//x y w h z(1) dst : words , 32 bits a pixel
@@ -102,7 +104,21 @@ out:
 	q->dist = dist();
 	q->token = R16(0xCC00100E);
 	q->isr = R16(0xCC00100A);
-	if (q->done == 1)
+	if (q->flags & 8)
+	{
+		//a step : bit 31 only read , bit 30 or the value to what is read , else write it
+		//-> isr << 16 | pi intsr (low half) after it
+		u32* s = &q->rect[0][0];
+		for (u32 i = 0; i < q->nrect; i++)
+		{
+			u32 v = s[i];
+			if (!(v >> 31))
+				R16(0xCC00100A) = (u16)(v >> 30 ? v | R16(0xCC00100A) : v);
+			s[i] = (u32)R16(0xCC00100A) << 16 | (R32(0xCC003000) & 0xFFFF);
+		}
+		R16(0xCC00100A) = 0xF;
+	}
+	else if (q->done == 1)
 		for (u32 r = 0; r < q->nrect; r++)
 		{
 			const u32* c = q->rect[r];

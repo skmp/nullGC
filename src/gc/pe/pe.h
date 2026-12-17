@@ -15,8 +15,11 @@
 //isr bits
 #define PE_ISR_TOKEN_EN 1
 #define PE_ISR_FINISH_EN 2
-#define PE_ISR_TOKEN 4//status , write 1 to ack
-#define PE_ISR_FINISH 8//status , write 1 to ack
+//status , write 1 to ack that one . they read 0 (measured on a wii) : a pending one is seen on its pi line , which
+//is up while it is pending and enabled , it stays pending while disabled . so an ack that writes back what it read |
+//its own bit can't lose the other one
+#define PE_ISR_TOKEN 4
+#define PE_ISR_FINISH 8
 
 //bp token (0x48 : token + irq , 0x47 : token only) / draw done (0x45) reached , the gx consumer calls these
 //(its thread : pi_irq_thread_async there) , atomic on the pe state
@@ -24,18 +27,18 @@ void pe_raise_token(u16 token);
 void pe_set_token(u16 token);
 void pe_draw_done();
 //finish latency : the hw signals a draw done only after it went down the whole pipe (cp , xf , su , ras ,
-//tev , pe) behind all the drawing before it , microseconds . the gx here takes no emulated time , so
-//w/o it a finish could land while a token irq the cpu hasn't taken yet is still pending , and a handler
-//that writes the isr back as it read it acks both (the finish is lost)
+//tev , pe) behind all the drawing before it , microseconds . the gx here takes no emulated time
+//it came in for a retail game whose intro softlocked on a lost finish . the likely cause of that was PE_ISR giving
+//the status bits back here (a handler that writes back what it read acked both) , which the hw doesn't do . the game
+//wasn't tried again since , so the latency stays
 //the draw dones the gx did are taken at the cpu side sync points (gx_poll / gx_sync , the same point in
-//both gx modes) and their status bit + pi line go up gc_cfg.pe_finish_delay cycles later , in order ,
+//both gx modes) and their pi line goes up gc_cfg.pe_finish_delay cycles later , in order ,
 //0 : right there . tokens stay w/o latency (one behind a pending finish goes ahead of it)
-//2048 is an empirical stand-in , not measured on a console nor taken from any doc : fixed from the cpu
-//sync , not scaled w/ the gp work queued before the draw done (a guest that syncs , then runs longer
-//than this w/ ee off before taking a pending token irq would still lose the finish)
+//2048 is an empirical stand-in , not measured : fixed from the cpu sync , not scaled w/ the gp work queued before
+//the draw done
 #define PE_FINISH_DELAY 2048//~4 us
 void pe_sync();
-//finish status bit + pi line now (pe_sync / tests)
+//finish pending + pi line now (pe_sync / tests)
 void pe_raise_finish();
 
 //observer (the sw renderer trace , --gx-trace) : the raises above and the cpu's reads / acks of PE_ISR and

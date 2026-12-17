@@ -82,9 +82,9 @@ static void con_init()
 }
 static void con_log(u32 n, u32 a, u32 b, u32 c, u32 d)
 {
-	static const u16 font[] = {0x7B6F, 0x2C97, 0x73E7, 0x73CF, 0x5BC9, 0x79CF, 0x79EF, 0x7249, 0x7BEF, 0x7BCF, 0x7BED,
-		0x6BAE, 0x7927, 0x6B6E, 0x79A7, 0x79A4};
-	u32 w[4] = {a, b, c, d};
+	static const u16 font[] = { 0x7B6F, 0x2C97, 0x73E7, 0x73CF, 0x5BC9, 0x79CF, 0x79EF, 0x7249, 0x7BEF, 0x7BCF, 0x7BED,
+	                            0x6BAE, 0x7927, 0x6B6E, 0x79A7, 0x79A4 };
+	u32 w[4] = { a, b, c, d };
 	u32 y0 = 24 + (log_row++ % 18) * 24;
 	volatile u32* p = (volatile u32*)(0xC0000000 + XFB);
 	for (u32 y = y0; y < y0 + 48 && y < 480; y++)
@@ -246,8 +246,8 @@ static s32 put(s32 s, const void* p, u32 n)
 
 static void vectors()
 {
-	static const u16 vec[] = {0x100, 0x200, 0x300, 0x400, 0x500, 0x600, 0x700, 0x800, 0x900, 0xC00, 0xD00, 0xF00,
-		0x1300, 0x1400, 0x1700};
+	static const u16 vec[] = { 0x100, 0x200, 0x300, 0x400, 0x500, 0x600, 0x700, 0x800, 0x900, 0xC00, 0xD00, 0xF00,
+	                           0x1300, 0x1400, 0x1700 };
 	for (u32 i = 0; i < sizeof(vec) / sizeof(vec[0]); i++)
 	{
 		volatile u32* p = (volatile u32*)(0x80000000 + vec[i]);
@@ -264,7 +264,7 @@ static void drain_dec()
 	p[0] = 0x4C000064;
 	code_sync((u32)p, 4);
 	asm volatile("mtdec %0 ; isync ; mtmsr %1 ; isync ; nop ; nop ; mtmsr %2 ; isync" : : "r"(0x7FFFFFFF), "r"(0xB032),
-		"r"(0x3032));
+	                                                                                      "r"(0x3032));
 	p[0] = a;
 	code_sync((u32)p, 4);
 }
@@ -413,15 +413,25 @@ static u32 listen_loop()
 
 #ifdef MON_SELFTEST
 //everything but ios , run in nullgc : a return , an illegal op , a hang
-static u32 st_ret(u32 a, u32 b, u32 c, u32 d) { return a + b * 2 + c * 3 + d * 4; }
-static void st_ill() { asm volatile(".long 0"); }
-static void st_hang() { for (;;) asm volatile("nop"); }
+static u32 st_ret(u32 a, u32 b, u32 c, u32 d)
+{
+	return a + b * 2 + c * 3 + d * 4;
+}
+static void st_ill()
+{
+	asm volatile(".long 0");
+}
+static void st_hang()
+{
+	for (;;)
+		asm volatile("nop");
+}
 static void selftest()
 {
-	u32 f[] = {(u32)st_ret, (u32)st_ill, (u32)st_hang, (u32)st_ret};
+	u32 f[] = { (u32)st_ret, (u32)st_ill, (u32)st_hang, (u32)st_ret };
 	for (u32 i = 0; i < 4; i++)
 	{
-		u32 a[5] = {f[i], 1, 2, 3, 4};
+		u32 a[5] = { f[i], 1, 2, 3, 4 };
 		drain_dec();
 		mon_call(a, 0xB032, 60750);
 		quiet();

@@ -2,6 +2,7 @@
 //loads/stores (int+fp) , string/multiple , byte reverse , lwarx/stwcx. , cache ops , eciwx/ecowx , mmu/segment ops (cpu_ops_ls.cpp)
 #include "cpu_ops_common.h"
 #include "gc/cpu_if.h"
+#include "fpu_hw.h"
 
 //hooks for mtspr/mfspr (cpu_ops_br.cpp) , implemented in cpu_ops_ls.cpp
 //mtspr DMAL w/ DMAL_T set : locked cache dma (DMAU/DMAL hold the request)
@@ -24,12 +25,15 @@ INLINE u32 ls_align_dsisr(u32 op)
 	u32 rv;
 	if ((op >> 26) == 31)
 		rv = (((op >> 1) & 3) << 15) | (((op >> 6) & 1) << 14) | (((op >> 7) & 0xF) << 10);
+	else if ((op >> 26) == 4 || (op >> 26) >= 56)
+		rv = 0;//psq_* , rt ra only (measured on a wii)
 	else
 		rv = (((op >> 26) & 1) << 14) | (((op >> 27) & 0xF) << 10);
 	return rv | (((op >> 21) & 0x1F) << 5) | ((op >> 16) & 0x1F);
 }
 
-//word ops that take an alignment exception when ea isn't word aligned (lmw stmw lwarx stwcx. eciwx ecowx)
+//word ops that take an alignment exception when ea isn't word aligned (lmw stmw lwarx stwcx. eciwx ecowx , all
+//fp ones , the doubles too)
 //true if raised , the handler returns
 INLINE bool ls_align4(u32 ea, u32 op)
 {
@@ -63,9 +67,11 @@ INLINE u64 ls_ps0_bits(u32 r)
 	memcpy(&v, &fpr[r].ps0, 8);
 	return v;
 }
+//lfd* , keeps ps1
 INLINE void ls_set_ps0_bits(u32 r, u64 v)
 {
 	memcpy(&fpr[r].ps0, &v, 8);
+	fpu_unmark(r, v);
 }
 //lfs* , ps0 = ps1 = the exact double
 INLINE void ls_set_single(u32 r, u32 w)
@@ -73,4 +79,6 @@ INLINE void ls_set_single(u32 r, u32 w)
 	u64 v = f32_to_f64_bits(w);
 	memcpy(&fpr[r].ps0, &v, 8);
 	memcpy(&fpr[r].ps1, &v, 8);
+	if (f32_isden(w))
+		fpu_mark(r, 0, 1), fpu_mark(r, 1, 1);
 }

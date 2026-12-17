@@ -250,6 +250,12 @@ static void t_reconfig(bool inl)
 	CHECK((gxt_cp_sr() & CP_SR_RD_IDLE) == 0);
 }
 
+//the pe lines at the pi
+static u32 pe_lines()
+{
+	return ReadMem32(0xCC003000) & (PI_INT_PE_TOKEN | PI_INT_PE_FINISH);
+}
+
 //bp mask , pe ops , display lists , unknown opcodes , cp regs
 static void t_commands(bool inl)
 {
@@ -262,20 +268,23 @@ static void t_commands(bool inl)
 	gxt_flush();
 	CHECK_EQ(gx_bp.bp[BP_GENMODE], 0x12CD56);
 	CHECK_EQ(gx_bp.bp[BP_ZMODE], 0x17);
-	//finish , token int , token
-	WriteMem16(0xCC00100A, PE_ISR_TOKEN | PE_ISR_FINISH);
+	//finish , token int , token : pending shows on the pi lines , the status bits read 0
+	const u16 EN = PE_ISR_TOKEN_EN | PE_ISR_FINISH_EN;
+	WriteMem16(0xCC00100A, EN | PE_ISR_TOKEN | PE_ISR_FINISH);
 	gxt_bp(BP_DRAW_DONE, 2);
 	gxt_flush();
-	CHECK_EQ(ReadMem16(0xCC00100A), PE_ISR_FINISH);
+	CHECK_EQ(pe_lines(), PI_INT_PE_FINISH);
 	gxt_bp(BP_TOKEN_INT, 0xBEEF);
 	gxt_flush();
-	CHECK_EQ(ReadMem16(0xCC00100A), PE_ISR_FINISH | PE_ISR_TOKEN);
+	CHECK_EQ(pe_lines(), PI_INT_PE_FINISH | PI_INT_PE_TOKEN);
+	CHECK_EQ(ReadMem16(0xCC00100A), EN);
 	CHECK_EQ(ReadMem16(0xCC00100E), 0xBEEF);
-	WriteMem16(0xCC00100A, PE_ISR_TOKEN | PE_ISR_FINISH);
+	WriteMem16(0xCC00100A, EN | PE_ISR_TOKEN | PE_ISR_FINISH);
 	gxt_bp(BP_TOKEN, 0x1234);
 	gxt_flush();
-	CHECK_EQ(ReadMem16(0xCC00100A), 0);
+	CHECK_EQ(pe_lines(), 0);
 	CHECK_EQ(ReadMem16(0xCC00100E), 0x1234);
+	WriteMem16(0xCC00100A, 0);
 	gc_cfg.pe_finish_delay = PE_FINISH_DELAY;
 	//cp regs
 	gxt_cp(CPR_VAT_C + 3, 0xC3);
@@ -531,8 +540,7 @@ static void run(u64 n)
 	sched_run_due();
 }
 
-//pe finish latency : a draw done shows up pe_finish_delay cycles after the cpu synced w/ it , so a token
-//irq still pending is taken alone first (a handler that acks the isr as it read it doesn't eat the finish)
+//pe finish latency : a draw done shows up pe_finish_delay cycles after the cpu synced w/ it , a token has none
 static void t_finish_delay(bool inl)
 {
 	const u32 D = 1000;
@@ -544,15 +552,14 @@ static void t_finish_delay(bool inl)
 	gxt_bp(BP_TOKEN_INT, 1);
 	gxt_bp(BP_DRAW_DONE, 2);
 	gxt_flush();
-	CHECK_EQ(ReadMem16(0xCC00100A), EN | PE_ISR_TOKEN);
-	CHECK_EQ(pi_irq_active(), PI_INT_PE_TOKEN);
-	WriteMem16(0xCC00100A, ReadMem16(0xCC00100A));
 	CHECK_EQ(ReadMem16(0xCC00100A), EN);
+	CHECK_EQ(pi_irq_active(), PI_INT_PE_TOKEN);
+	WriteMem16(0xCC00100A, ReadMem16(0xCC00100A) | PE_ISR_TOKEN);
 	CHECK_EQ(pi_irq_active(), 0);
 	run(D - 1);
-	CHECK_EQ(ReadMem16(0xCC00100A), EN);
+	CHECK_EQ(pe_lines(), 0);
 	run(1);
-	CHECK_EQ(ReadMem16(0xCC00100A), EN | PE_ISR_FINISH);
+	CHECK_EQ(pe_lines(), PI_INT_PE_FINISH);
 	CHECK_EQ(pi_irq_active(), PI_INT_PE_FINISH);
 	WriteMem16(0xCC00100A, EN | PE_ISR_FINISH);
 	CHECK_EQ(pi_irq_active(), 0);
@@ -562,22 +569,22 @@ static void t_finish_delay(bool inl)
 	run(D / 2);
 	gxt_bp(BP_DRAW_DONE, 4);
 	gxt_flush();
-	CHECK_EQ(ReadMem16(0xCC00100A), EN);
+	CHECK_EQ(pe_lines(), 0);
 	run(D / 2);
-	CHECK_EQ(ReadMem16(0xCC00100A), EN | PE_ISR_FINISH);
+	CHECK_EQ(pe_lines(), PI_INT_PE_FINISH);
 	WriteMem16(0xCC00100A, EN | PE_ISR_FINISH);
 	run(D / 2 - 1);
-	CHECK_EQ(ReadMem16(0xCC00100A), EN);
+	CHECK_EQ(pe_lines(), 0);
 	run(1);
-	CHECK_EQ(ReadMem16(0xCC00100A), EN | PE_ISR_FINISH);
+	CHECK_EQ(pe_lines(), PI_INT_PE_FINISH);
 	WriteMem16(0xCC00100A, EN | PE_ISR_FINISH);
 	run(4 * D);
-	CHECK_EQ(ReadMem16(0xCC00100A), EN);
+	CHECK_EQ(pe_lines(), 0);
 	//0 : at the sync
 	gc_cfg.pe_finish_delay = 0;
 	gxt_bp(BP_DRAW_DONE, 5);
 	gxt_flush();
-	CHECK_EQ(ReadMem16(0xCC00100A), EN | PE_ISR_FINISH);
+	CHECK_EQ(pe_lines(), PI_INT_PE_FINISH);
 	WriteMem32(0xCC003004, 0);
 	gc_cfg.pe_finish_delay = PE_FINISH_DELAY;
 }

@@ -39,6 +39,9 @@ class Stream:
 		self.b += struct.pack(">%df" % len(v), *v)
 
 	def bp(self, r, v):
+		#a wii locked up (power cycle) after a scene w/ format 2 , no multisampling , and an efb peek ; 3 is untested
+		if r == 0x43 and v & 7 in (2, 3):
+			raise ValueError("pe format %d : may lock up the console" % (v & 7))
 		self.b += struct.pack(">BI", 0x61, r << 24 | v & 0xFFFFFF)
 
 	def cp(self, r, v):
@@ -96,6 +99,9 @@ def setup(s):
 		s.xf(a, v)
 	s.xf(0x101A, 1024., 1024., 16777216., 342., 342., 16777216.)
 	s.xf(0x1020, 1 / 1024, 0., 1 / 1024, 0., 2. ** -24, 0., 1)
+	#aa sample positions : they move the coverage w/ aa off too (hw) , never leave them to the last user
+	for r in (1, 2, 3, 4):
+		s.bp(r, 0x666666)
 	s.bp(0, 1 << 4)
 	s.bp(0x10, 0)
 	s.bp(0x28, 0)

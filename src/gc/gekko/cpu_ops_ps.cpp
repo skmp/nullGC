@@ -1,210 +1,53 @@
 #include "cpu_ops_ps.h"
 
 //paired singles
-//each lane is a double , single ops compute in double and round to single when storing
-//(no double rounding for +-*/ of single inputs , 53 >= 2*24+2 , madd rounds to odd first) , frC is fed
-//through fp_round_c like fmuls , fpscr : fprf from ps0 , invalid/zx bits from
-//both lanes , an enabled (ve/ze) exception leaves frD alone , ox/ux/xx/fr/fi are not tracked
+//each lane is a double , single ops compute in double and round to single when storing (fp_lane , cpu_ops_fp.h)
+//the usual cases , single values in and normal results out , are done here on the host . doubles in ps0 , nans , tiny
+//and huge results , xe .. go to fpu_op (fpu_hw.cpp) , both as a wii does them (docs/hw/FPU.md)
+//fpscr : fr fi and the exception bits from both lanes , fprf from ps0 (ps_sum1 : ps1)
 //lanes move as raw bits (u64) , only arithmetic goes through f64 (x87 would quiet snans)
 //psq : memory order == register order , a pair is one access , ps0 in the high half
 
 #define PS_SIGN 0x8000000000000000ull
-#define PS_DNAN 0x7FF8000000000000ull
 
-enum
+//two lanes of kind k , n : negated (nmadd / nmsub) . all operands are singles (w/ that frC needs no rounding)
+static INLINE void ps_arith(u32 op, u32 k, u32 n, u64 a0, u64 a1, u64 b0, u64 b1, u64 c0, u64 c1)
 {
-	PS_ADD,
-	PS_SUB,
-	PS_MUL,
-	PS_DIV,
-	PS_MADD,
-	PS_MSUB,
-	PS_NMADD,
-	PS_NMSUB,
-};
-
-static INLINE bool ps_isnan(u64 v)
-{
-	return (v & ~PS_SIGN) > 0x7FF0000000000000ull;
-}
-static INLINE bool ps_issnan(u64 v)
-{
-	return ps_isnan(v) && !(v & 0x0008000000000000ull);
-}
-//quiet , then through the single format (the low payload bits go)
-static INLINE u64 ps_qnan(u64 v)
-{
-	return f32_to_f64_bits(f64_bits_to_f32(v | 0x0008000000000000ull));
-}
-
-//fprf of a single result held as a double , single denormals classify as denormal
-static INLINE u32 ps_fprf(u64 v)
-{
-	u32 e = (u32)(v >> 52) & 0x7FF;
-	if (e && e < 1023 - 126)
-		return (v >> 63) ? 0x18 : 0x14;
-	if (ps_isnan(v))
-		return 0x11;
-	return fp_fprf(bits_f64(v));
-}
-
-//nan result , ppc picks the first nan of a , b , c , else the default qnan (invalid op)
-//nmadd/nmsub do not negate nans , inf * 0 is invalid even w/ a nan frB (as fmadd)
-template<int o>
-static __attribute__((noinline)) u64 ps_lane_nan(u64 a, u64 b, u64 c, u32& x)
-{
-	const bool ub = o != PS_MUL;
-	const bool uc = o == PS_MUL || o >= PS_MADD;
-	if (ps_issnan(a) || (ub && ps_issnan(b)) || (uc && ps_issnan(c)))
-		x |= FPSCR_VXSNAN;
-	const bool imz = o >= PS_MADD && !ps_isnan(a) && !ps_isnan(c) && ((fp_isinf_b(a) && fp_iszero_b(c)) || (fp_iszero_b(a) && fp_isinf_b(c)));
-	if (imz)
-		x |= FPSCR_VXIMZ;
-	if (ps_isnan(a))
-		return ps_qnan(a);
-	if (ub && ps_isnan(b))
-		return ps_qnan(b);
-	if (uc && ps_isnan(c))
-		return ps_qnan(c);
-	switch (o)
+	const u32 f = fpscr;
+	f64 v0, v1;
+	u32 f0, f1;
+	if (((a0 | a1 | b0 | b1 | c0 | c1) & FPU_S_LOW) || (f & FPSCR_XE) || !fp_lane(k, bits_f64(a0), bits_f64(b0), bits_f64(c0), f, &v0, &f0) || !fp_lane(k, bits_f64(a1), bits_f64(b1), bits_f64(c1), f, &v1, &f1))
 	{
-	case PS_ADD:
-	case PS_SUB:
-		x |= FPSCR_VXISI;
-		break;
-	case PS_MUL:
-		x |= FPSCR_VXIMZ;
-		break;
-	case PS_DIV:
-		x |= ((a & ~PS_SIGN) == 0) ? FPSCR_VXZDZ : FPSCR_VXIDI;
-		break;
-	default:
-		if (!imz)
-			x |= FPSCR_VXISI;
-		break;
+		fpu_op(op);
+		return;
 	}
-	return PS_DNAN;
-}
-
-//a*c+b , fused , for a single result
-//single*single is exact in double , the sum is rounded once (rn) and then made round to odd from the
-//2sum error , so the single rounding after it is correct (directed modes compose w/o help)
-//doubles in a lane go through fp_fmadd , the single rounding after it may be a double rounding there
-static INLINE f64 ps_fmadd_s(f64 a, f64 c, f64 b)
-{
-	u64 ab = f64_bits(a);
-	u64 cb = f64_bits(c);
-	u32 ex = ((u32)(ab >> 52) & 0x7FF) + ((u32)(cb >> 52) & 0x7FF);
-	if (!((ab | cb) & 0x07FFFFFF) && ex >= 1077 && ex <= 3068)
-	{
-		f64 p = a * c;
-		f64 r = p + b;
-		u64 rv = f64_bits(r);
-		if (!(fpscr & FPSCR_RN) && !(rv & 1) && ((rv >> 52) & 0x7FF) != 0x7FF)
-		{
-			f64 bv = r - p;
-			f64 t = (p - (r - bv)) + (b - bv);
-			if (t != 0)
-				rv += ((rv ^ f64_bits(t)) >> 63) ? (u64)-1 : 1;
-		}
-		return bits_f64(rv);
-	}
-	return fp_fmadd(a, c, b);
-}
-
-//fi/fr/xx of the ps0 result v (from r) , like fp_arith_s , cheap checks first
-//single operands give a correct single v , doubles in a lane may double round , fi/fr then describe the v written
-template<int o>
-static INLINE u32 ps_inexact(f64 a, f64 b, f64 c, f64 r, f64 v)
-{
-	const u32 k = o == PS_NMADD ? FK_MADD : o == PS_NMSUB ? FK_MSUB
-	                                                      : (u32)o;
-	u64 vb = f64_bits(v);
-	u32 e = (u32)(vb >> 52) & 0x7FF;
-	if (FP_SV(a) && FP_SV(b) && FP_SV(c))
-	{
-		if (e > FP_S_EMIN && e < 1150)
-		{
-			if (v != r)
-				return fp_inexact_bits(fpscr, v, r);
-			if (fp_dexact_s(k, a, b, c, r))
-				return 0;
-		}
-		else if (!(vb << 1) && r == 0 && (k == FK_ADD || k == FK_SUB))
-			return 0;
-	}
-	return fp_s_inexact_slow(k, a, b, c, v);
-}
-
-//one lane , a op b , a*c , a/b , a*c +- b
-//ix : fi/fr/xx of this lane wanted (ps0)
-template<int o, bool ix = false>
-static INLINE u64 ps_lane(u64 ab, u64 bb, u64 cb, u32& x, u32* fi = 0)
-{
-	f64 a = bits_f64(ab), b = bits_f64(bb), c = bits_f64(cb);
-	f64 r;
-	if (o == PS_MUL || o >= PS_MADD)
-		c = fp_round_c(c);
-	switch (o)
-	{
-	case PS_ADD:
-		r = a + b;
-		break;
-	case PS_SUB:
-		r = a - b;
-		break;
-	case PS_MUL:
-		r = a * c;
-		break;
-	case PS_DIV:
-		r = a / b;
-		break;
-	case PS_MADD:
-	case PS_NMADD:
-		r = ps_fmadd_s(a, c, b);
-		break;
-	default:
-		r = ps_fmadd_s(a, c, fp_neg(b));
-		break;
-	}
-	if (r != r)
-		return ps_lane_nan<o>(ab, bb, f64_bits(c), x);
-	if (o == PS_DIV && b == 0 && a - a == 0)
-		x |= FPSCR_ZX;
-	f64 v = ps_round_single(r);
-	if (ix && !(o == PS_DIV && b == 0))
-		*fi = ps_inexact<o>(a, b, c, r, v);
-	u64 rv = f64_bits(v);
-	if (o >= PS_NMADD)
-		rv ^= PS_SIGN;
-	return rv;
-}
-
-//write frD , fprf , fi/fr (fi : of ps0) , cr1
-static INLINE void ps_done(u32 op, u64 r0, u64 r1, u32 x, u32 fi = 0)
-{
-	fpscr &= ~(FPSCR_FI | FPSCR_FR);
-	if (x)
-	{
-		fpscr_raise(x);
-		if (((x & FPSCR_VX_ALL) && (fpscr & FPSCR_VE)) || ((x & FPSCR_ZX) && (fpscr & FPSCR_ZE)))
-		{
-			if (ofRc)
-				cr_cr1();
-			return;
-		}
-	}
-	if (fi)
-		fpscr_raise(fi);
-	ps_set_raw(ofD, r0, r1);
-	fpscr_set_fprf(ps_fprf(r0));
+	if (n)
+		v0 = fp_neg(v0), v1 = fp_neg(v1);
+	fp_lane_fpscr(f, f0 | f1, v0);
+	fpr[ofD].ps0 = v0;
+	fpr[ofD].ps1 = v1;
 	if (ofRc)
 		cr_cr1();
 }
 
-//moves , both lanes , no rounding , no fpscr
+#define PS_ARITH(name, k, n)                                                                                             \
+	cpu_op(name)                                                                                                         \
+	{                                                                                                                    \
+		if (ps_check())                                                                                                  \
+			return;                                                                                                      \
+		const bool ub = k != FK_MUL, uc = k != FK_ADD && k != FK_SUB && k != FK_DIV;                                     \
+		ps_arith(op, k, n, ps0_raw(ofA), ps1_raw(ofA), ub ? ps0_raw(ofB) : 0, ub ? ps1_raw(ofB) : 0, uc ? ps0_raw(ofC) : 0, \
+		         uc ? ps1_raw(ofC) : 0);                                                                                 \
+	}
+
+//moves , both lanes , no fpscr . single values that aren't denormals go as they are , ps0 of anything else is rounded (rn)
 static INLINE void ps_move(u32 op, u64 r0, u64 r1)
 {
+	if (!fpu_plain(r0) || !fpu_plain(r1))
+	{
+		fpu_op(op);
+		return;
+	}
 	ps_set_raw(ofD, r0, r1);
 	if (ofRc)
 		cr_cr1();
@@ -220,44 +63,17 @@ static INLINE void ps_move(u32 op, u64 r0, u64 r1)
 		ps_move(op, b0 expr, b1 expr);                  \
 	}
 
-//lane ops
-template<int o>
-static INLINE void ps_arith(u32 op, u64 a0, u64 a1, u64 b0, u64 b1, u64 c0, u64 c1)
-{
-	u32 x = 0, fi = 0;
-	u64 r0 = ps_lane<o, true>(a0, b0, c0, x, &fi);
-	u64 r1 = ps_lane<o>(a1, b1, c1, x);
-	ps_done(op, r0, r1, x, fi);
-}
-
-#define PS_ARITH(name, o)                                                                                    \
-	cpu_op(name)                                                                                             \
-	{                                                                                                        \
-		if (ps_check())                                                                                      \
-			return;                                                                                          \
-		ps_arith<o>(op, ps0_raw(ofA), ps1_raw(ofA), ps0_raw(ofB), ps1_raw(ofB), ps0_raw(ofC), ps1_raw(ofC)); \
-	}
-
-//ordered = 0 : snan -> vxsnan ; ordered = 1 : snan -> vxsnan (+vxvc if !ve) , qnan -> vxvc
-static INLINE void ps_cmp(u32 op, u64 a, u64 b, bool ordered)
+//nans (the invalid bits) and what a ps1 can't show in its bits : fpu_op
+static INLINE void ps_cmp(u32 op, u64 a, u64 b)
 {
 	u32 cc = fp_cmp_cc(bits_f64(a), bits_f64(b));
+	if (cc == 1 || ((a | b) & 1))
+	{
+		fpu_op(op);
+		return;
+	}
 	fpscr = (fpscr & ~FPSCR_FPCC) | (cc << 12);
 	cr_set_field(ofcrfD, cc);
-	if (cc == 1)
-	{
-		u32 x = 0;
-		if (ps_issnan(a) || ps_issnan(b))
-		{
-			x = FPSCR_VXSNAN;
-			if (ordered && !(fpscr & FPSCR_VE))
-				x |= FPSCR_VXVC;
-		}
-		else if (ordered)
-			x = FPSCR_VXVC;
-		if (x)
-			fpscr_raise(x);
-	}
 }
 
 //ps_cmpu0 0 0 0 1 0 0 crfD 0 0 A B 0 0 0 0 0 0 0 0 0 0 0
@@ -265,7 +81,7 @@ cpu_op(ps_cmpu0)
 {
 	if (ps_check())
 		return;
-	ps_cmp(op, ps0_raw(ofA), ps0_raw(ofB), false);
+	ps_cmp(op, ps0_raw(ofA), ps0_raw(ofB));
 }
 
 //ps_cmpo0 0 0 0 1 0 0 crfD 0 0 A B 0 0 0 0 1 0 0 0 0 0 0
@@ -273,7 +89,7 @@ cpu_op(ps_cmpo0)
 {
 	if (ps_check())
 		return;
-	ps_cmp(op, ps0_raw(ofA), ps0_raw(ofB), true);
+	ps_cmp(op, ps0_raw(ofA), ps0_raw(ofB));
 }
 
 //ps_cmpu1 0 0 0 1 0 0 crfD 00 A B 0 0 0 1 0 0 0 0 0 0 0
@@ -281,7 +97,7 @@ cpu_op(ps_cmpu1)
 {
 	if (ps_check())
 		return;
-	ps_cmp(op, ps1_raw(ofA), ps1_raw(ofB), false);
+	ps_cmp(op, ps1_raw(ofA), ps1_raw(ofB));
 }
 
 //ps_cmpo1 0 0 0 1 0 0 crfD 00 A B 0 0 0 1 1 0 0 0 0 0 0
@@ -289,7 +105,7 @@ cpu_op(ps_cmpo1)
 {
 	if (ps_check())
 		return;
-	ps_cmp(op, ps1_raw(ofA), ps1_raw(ofB), true);
+	ps_cmp(op, ps1_raw(ofA), ps1_raw(ofB));
 }
 
 //ps_sum0 0 0 0 1 0 0 D A B C 0 1 0 1 0 Rc
@@ -298,22 +114,40 @@ cpu_op(ps_sum0)
 {
 	if (ps_check())
 		return;
-	u32 x = 0, fi = 0;
-	u64 c1 = ps1_raw(ofC);
-	u64 r0 = ps_lane<PS_ADD, true>(ps0_raw(ofA), ps1_raw(ofB), 0, x, &fi);
-	ps_done(op, r0, c1, x, fi);
+	const u32 f = fpscr;
+	u64 a0 = ps0_raw(ofA), b1 = ps1_raw(ofB), c1 = ps1_raw(ofC);
+	f64 v;
+	u32 fl;
+	if (((a0 | b1) & FPU_S_LOW) || !fpu_plain(c1) || (f & FPSCR_XE) || !fp_lane(FK_ADD, bits_f64(a0), bits_f64(b1), 0, f, &v, &fl))
+	{
+		fpu_op(op);
+		return;
+	}
+	fp_lane_fpscr(f, fl, v);
+	ps_set_raw(ofD, f64_bits(v), c1);
+	if (ofRc)
+		cr_cr1();
 }
 
 //ps_sum1 0 0 0 1 0 0 D A B C 0 1 0 1 1 Rc
-//d0 = c0 , d1 = a0 + b1
+//d0 = c0 , d1 = a0 + b1 , fprf is d1's
 cpu_op(ps_sum1)
 {
 	if (ps_check())
 		return;
-	u32 x = 0;
-	u64 c0 = ps0_raw(ofC);
-	u64 r1 = ps_lane<PS_ADD>(ps0_raw(ofA), ps1_raw(ofB), 0, x);
-	ps_done(op, c0, r1, x);
+	const u32 f = fpscr;
+	u64 a0 = ps0_raw(ofA), b1 = ps1_raw(ofB), c0 = ps0_raw(ofC);
+	f64 v;
+	u32 fl;
+	if (((a0 | b1) & FPU_S_LOW) || !fpu_plain(c0) || (f & FPSCR_XE) || !fp_lane(FK_ADD, bits_f64(a0), bits_f64(b1), 0, f, &v, &fl))
+	{
+		fpu_op(op);
+		return;
+	}
+	fp_lane_fpscr(f, fl, v);
+	ps_set_raw(ofD, c0, f64_bits(v));
+	if (ofRc)
+		cr_cr1();
 }
 
 //ps_muls0 0 0 0 1 0 0 D A 0 0 0 0 0 C 0 1 1 0 0 Rc
@@ -323,7 +157,7 @@ cpu_op(ps_muls0)
 	if (ps_check())
 		return;
 	u64 c = ps0_raw(ofC);
-	ps_arith<PS_MUL>(op, ps0_raw(ofA), ps1_raw(ofA), 0, 0, c, c);
+	ps_arith(op, FK_MUL, 0, ps0_raw(ofA), ps1_raw(ofA), 0, 0, c, c);
 }
 
 //ps_muls1 0 0 0 1 0 0 D A 0 0 0 0 0 C 0 1 1 0 1 Rc
@@ -332,7 +166,7 @@ cpu_op(ps_muls1)
 	if (ps_check())
 		return;
 	u64 c = ps1_raw(ofC);
-	ps_arith<PS_MUL>(op, ps0_raw(ofA), ps1_raw(ofA), 0, 0, c, c);
+	ps_arith(op, FK_MUL, 0, ps0_raw(ofA), ps1_raw(ofA), 0, 0, c, c);
 }
 
 //ps_madds0 0 0 0 1 0 0 D A B C 0 1 1 1 0 Rc
@@ -341,7 +175,7 @@ cpu_op(ps_madds0)
 	if (ps_check())
 		return;
 	u64 c = ps0_raw(ofC);
-	ps_arith<PS_MADD>(op, ps0_raw(ofA), ps1_raw(ofA), ps0_raw(ofB), ps1_raw(ofB), c, c);
+	ps_arith(op, FK_MADD, 0, ps0_raw(ofA), ps1_raw(ofA), ps0_raw(ofB), ps1_raw(ofB), c, c);
 }
 
 //ps_madds1 0 0 0 1 0 0 D A B C 0 1 1 1 1 Rc
@@ -350,25 +184,25 @@ cpu_op(ps_madds1)
 	if (ps_check())
 		return;
 	u64 c = ps1_raw(ofC);
-	ps_arith<PS_MADD>(op, ps0_raw(ofA), ps1_raw(ofA), ps0_raw(ofB), ps1_raw(ofB), c, c);
+	ps_arith(op, FK_MADD, 0, ps0_raw(ofA), ps1_raw(ofA), ps0_raw(ofB), ps1_raw(ofB), c, c);
 }
 
 //ps_div 0 0 0 1 0 0 D A B 0 0 0 0 0 1 0 0 1 0 Rc
-PS_ARITH(ps_div, PS_DIV)
+PS_ARITH(ps_div, FK_DIV, 0)
 //ps_sub 0 0 0 1 0 0 D A B 0 0 0 0 0 1 0 1 0 0 Rc
-PS_ARITH(ps_sub, PS_SUB)
+PS_ARITH(ps_sub, FK_SUB, 0)
 //ps_add 0 0 0 1 0 0 D A B 0 0 0 0 0 1 0 1 0 1 Rc
-PS_ARITH(ps_add, PS_ADD)
+PS_ARITH(ps_add, FK_ADD, 0)
 //ps_mul 0 0 0 1 0 0 D A 00000 C 1 1 0 0 1 Rc
-PS_ARITH(ps_mul, PS_MUL)
+PS_ARITH(ps_mul, FK_MUL, 0)
 //ps_msub 0 0 0 1 0 0 D A B C 1 1 1 0 0 Rc
-PS_ARITH(ps_msub, PS_MSUB)
+PS_ARITH(ps_msub, FK_MSUB, 0)
 //ps_madd 0 0 0 1 0 0 D A B C 1 1 1 0 1 Rc
-PS_ARITH(ps_madd, PS_MADD)
+PS_ARITH(ps_madd, FK_MADD, 0)
 //ps_nmsub 0 0 0 1 0 0 D A B C 1 1 1 1 0 Rc
-PS_ARITH(ps_nmsub, PS_NMSUB)
+PS_ARITH(ps_nmsub, FK_MSUB, 1)
 //ps_nmadd 0 0 0 1 0 0 D A B C 1 1 1 1 1 Rc
-PS_ARITH(ps_nmadd, PS_NMADD)
+PS_ARITH(ps_nmadd, FK_MADD, 1)
 
 //ps_sel 0 0 0 1 0 0 D A B C 1 0 1 1 1 Rc
 //a >= 0 (-0 too) ? c : b , nan -> b
@@ -381,62 +215,45 @@ cpu_op(ps_sel)
 	ps_move(op, r0, r1);
 }
 
-//estimates , the manual only guarantees the precision (1/4096) , we give 1/b , 1/sqrt(b) in double
-//rounded to single (deterministic , within the bound) , hw uses a table so the low bits may differ
-//fi/fr are cleared , as fres
-static INLINE u64 ps_res_lane(u64 b, u32& x)
-{
-	if (ps_isnan(b))
-	{
-		if (ps_issnan(b))
-			x |= FPSCR_VXSNAN;
-		return ps_qnan(b);
-	}
-	if (!(b & ~PS_SIGN))
-		x |= FPSCR_ZX;
-	return f64_bits(ps_round_single(1.0 / bits_f64(b)));
-}
-static INLINE u64 ps_rsqrte_lane(u64 b, u32& x)
-{
-	if (ps_isnan(b))
-	{
-		if (ps_issnan(b))
-			x |= FPSCR_VXSNAN;
-		return ps_qnan(b);
-	}
-	if (!(b & ~PS_SIGN))
-	{
-		x |= FPSCR_ZX;
-		return (b & PS_SIGN) | 0x7FF0000000000000ull;
-	}
-	if (b & PS_SIGN)
-	{
-		x |= FPSCR_VXSQRT;
-		return PS_DNAN;
-	}
-	return f64_bits(ps_round_single(1.0 / sqrt(bits_f64(b))));
-}
-
 //ps_res 0 0 0 1 0 0 D 00000 B 00000 1 1 0 0 0 Rc
+//tables (fpu_hw.h) , fi : the hidden 25th bit of either lane
 cpu_op(ps_res)
 {
 	if (ps_check())
 		return;
-	u32 x = 0;
-	u64 r0 = ps_res_lane(ps0_raw(ofB), x);
-	u64 r1 = ps_res_lane(ps1_raw(ofB), x);
-	ps_done(op, r0, r1, x);
+	u64 b0 = ps0_raw(ofB), b1 = ps1_raw(ofB);
+	u32 e0 = 2045 - ((u32)(b0 >> 52) & 0x7FF), e1 = 2045 - ((u32)(b1 >> 52) & 0x7FF);
+	//normal results
+	if (e0 - 0x381 > 0x47E - 0x381 || e1 - 0x381 > 0x47E - 0x381)
+	{
+		fpu_op(op);
+		return;
+	}
+	u32 t0 = fpu_res_mant(b0), t1 = fpu_res_mant(b1);
+	fpscr = (fpscr & ~(FPSCR_FI | FPSCR_FR | FPSCR_FPRF)) | (((t0 | t1) & 1) ? FPSCR_FI : 0) | ((b0 >> 63) ? 0x8000 : 0x4000);
+	ps_set_raw(ofD, (b0 & PS_SIGN) | (u64)e0 << 52 | (u64)((t0 >> 1) & 0x7FFFFF) << 29, (b1 & PS_SIGN) | (u64)e1 << 52 | (u64)((t1 >> 1) & 0x7FFFFF) << 29);
+	if (ofRc)
+		cr_cr1();
 }
 
 //ps_rsqrte 0 0 0 1 0 0 D 00000 B 00000 1 1 0 1 0 Rc
+//frsqrte cut to 24 bits
 cpu_op(ps_rsqrte)
 {
 	if (ps_check())
 		return;
-	u32 x = 0;
-	u64 r0 = ps_rsqrte_lane(ps0_raw(ofB), x);
-	u64 r1 = ps_rsqrte_lane(ps1_raw(ofB), x);
-	ps_done(op, r0, r1, x);
+	u64 b0 = ps0_raw(ofB), b1 = ps1_raw(ofB);
+	u32 e0 = (u32)(b0 >> 52), e1 = (u32)(b1 >> 52);
+	//positive , not past the singles
+	if (e0 - 1 >= 1150 || e1 - 1 >= 1150)
+	{
+		fpu_op(op);
+		return;
+	}
+	fpscr = (fpscr & ~(FPSCR_FI | FPSCR_FR | FPSCR_FPRF)) | 0x4000;
+	ps_set_raw(ofD, fpu_rsq_norm((s32)e0, b0) & ~FPU_S_LOW, fpu_rsq_norm((s32)e1, b1) & ~FPU_S_LOW);
+	if (ofRc)
+		cr_cr1();
 }
 
 //ps_neg 0 0 0 1 0 0 D 00000 B 0 0 0 0 1 0 1 0 0 0 Rc
@@ -483,13 +300,17 @@ cpu_op(ps_merge11)
 
 //quantized load/store
 //a pair is one access , ps0 is the high part (memory order == register order)
-static INLINE void psq_load(u32 ea, u32 r, u32 w, u32 i)
+//false : unaligned float , the exception is taken
+static INLINE bool psq_load(u32 op, u32 ea, u32 r, u32 w, u32 i)
 {
 	u32 g = GQR(i);
 	u32 t = (g & GQR_LD_TYPE) >> GQR_LD_TYPE_SHIFT;
 	u32 s = (g & GQR_LD_SCALE) >> GQR_LD_SCALE_SHIFT;
+	const u32 n = psq_size(t);
+	if (n == 4 && ls_align4(ea, op))
+		return false;
 	u32 v0, v1;
-	switch (psq_size(t))
+	switch (n)
 	{
 	case 1:
 		if (w)
@@ -520,36 +341,48 @@ static INLINE void psq_load(u32 ea, u32 r, u32 w, u32 i)
 		break;
 	}
 	ps_set_raw(r, psq_dequant(v0, t, s), w ? 0x3FF0000000000000ull : psq_dequant(v1, t, s));
+	if (n == 4)
+	{
+		if (f32_isden(v0))
+			fpu_mark(r, 0, 1);
+		if (f32_isden(v1))
+			fpu_mark(r, 1, 1);
+	}
+	return true;
 }
 
 //stores go through WriteMem* , so the gather pipe (0xCC008000) gets the whole pair
-static INLINE void psq_store(u32 ea, u32 r, u32 w, u32 i)
+static INLINE bool psq_store(u32 op, u32 ea, u32 r, u32 w, u32 i)
 {
 	u32 g = GQR(i);
 	u32 t = g & GQR_ST_TYPE;
 	u32 s = (g & GQR_ST_SCALE) >> GQR_ST_SCALE_SHIFT;
-	u32 q0 = psq_quant(ps0_raw(r), t, s);
-	switch (psq_size(t))
+	const u32 n = psq_size(t);
+	if (n == 4 && ls_align4(ea, op))
+		return false;
+	u32 q0 = psq_quant(ps0_raw(r), t, s, fpu_marked(r, 0));
+	switch (n)
 	{
 	case 1:
 		if (w)
 			WriteMem8(ea, (u8)q0);
 		else
-			WriteMem16(ea, (u16)((q0 << 8) | psq_quant(ps1_raw(r), t, s)));
+			WriteMem16(ea, (u16)((q0 << 8) | psq_quant(ps1_raw(r), t, s, fpu_marked(r, 1))));
 		break;
 	case 2:
 		if (w)
 			WriteMem16(ea, (u16)q0);
 		else
-			WriteMem32(ea, (q0 << 16) | psq_quant(ps1_raw(r), t, s));
+			WriteMem32(ea, (q0 << 16) | psq_quant(ps1_raw(r), t, s, fpu_marked(r, 1)));
 		break;
 	default:
 		if (w)
 			WriteMem32(ea, q0);
 		else
-			WriteMem64(ea, ((u64)q0 << 32) | psq_quant(ps1_raw(r), t, s));
+			WriteMem64(ea, ((u64)q0 << 32) | psq_quant(ps1_raw(r), t, s, fpu_marked(r, 1)));
 		break;
 	}
+	return true;
 }
 
 //d form : w bit 16 , i 17-19 , d12 20-31 ; x form : w bit 21 , i 22-24
@@ -564,7 +397,7 @@ cpu_op(psq_l)
 {
 	if (psq_check())
 		return;
-	psq_load(ra0 + psq_d, ofD, psq_w, psq_i);
+	psq_load(op, ra0 + psq_d, ofD, psq_w, psq_i);
 }
 
 //psq_lu 1 1 1 0 0 1 D A w i d12
@@ -574,8 +407,8 @@ cpu_op(psq_lu)
 	if (psq_check())
 		return;
 	u32 ea = ra + psq_d;
-	psq_load(ea, ofD, psq_w, psq_i);
-	ra = ea;
+	if (psq_load(op, ea, ofD, psq_w, psq_i))
+		ra = ea;
 }
 
 //psq_lx 0 0 0 1 0 0 D A B w i 0 0 0 1 1 0 0
@@ -583,7 +416,7 @@ cpu_op(psq_lx)
 {
 	if (ps_check())
 		return;
-	psq_load(ra0 + rb, ofD, psqx_w, psqx_i);
+	psq_load(op, ra0 + rb, ofD, psqx_w, psqx_i);
 }
 
 //psq_lux 0 0 0 1 0 0 D A B w i 1 0 0 1 1 0 0
@@ -592,8 +425,8 @@ cpu_op(psq_lux)
 	if (ps_check())
 		return;
 	u32 ea = ra + rb;
-	psq_load(ea, ofD, psqx_w, psqx_i);
-	ra = ea;
+	if (psq_load(op, ea, ofD, psqx_w, psqx_i))
+		ra = ea;
 }
 
 //psq_st 1 1 1 1 0 0 S A w i d12
@@ -601,7 +434,7 @@ cpu_op(psq_st)
 {
 	if (psq_check())
 		return;
-	psq_store(ra0 + psq_d, ofS, psq_w, psq_i);
+	psq_store(op, ra0 + psq_d, ofS, psq_w, psq_i);
 }
 
 //psq_stu 1 1 1 1 0 1 S A w i d12
@@ -610,8 +443,8 @@ cpu_op(psq_stu)
 	if (psq_check())
 		return;
 	u32 ea = ra + psq_d;
-	psq_store(ea, ofS, psq_w, psq_i);
-	ra = ea;
+	if (psq_store(op, ea, ofS, psq_w, psq_i))
+		ra = ea;
 }
 
 //psq_stx 0 0 0 1 0 0 S A B w i 0 0 0 1 1 1 0
@@ -619,7 +452,7 @@ cpu_op(psq_stx)
 {
 	if (ps_check())
 		return;
-	psq_store(ra0 + rb, ofS, psqx_w, psqx_i);
+	psq_store(op, ra0 + rb, ofS, psqx_w, psqx_i);
 }
 
 //psq_stux 0 0 0 1 0 0 S A B w i 1 0 0 1 1 1 0
@@ -628,6 +461,6 @@ cpu_op(psq_stux)
 	if (ps_check())
 		return;
 	u32 ea = ra + rb;
-	psq_store(ea, ofS, psqx_w, psqx_i);
-	ra = ea;
+	if (psq_store(op, ea, ofS, psqx_w, psqx_i))
+		ra = ea;
 }

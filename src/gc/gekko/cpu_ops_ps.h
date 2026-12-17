@@ -2,6 +2,8 @@
 //paired singles ps_* and quantized psq_* (cpu_ops_ps.cpp) , GQR(n) is in spr.h
 #include "cpu_ops_common.h"
 #include "cpu_ops_fp.h"
+#include "cpu_ops_ls.h"
+#include "fpu_hw.h"
 #include "spr.h"
 #include "bits.h"
 #include <cmath>
@@ -39,7 +41,7 @@ INLINE s32 gqr_scale(u32 s)
 	return sx(s & 0x3F, 6);
 }
 
-//element size in bytes , types 1-3 are reserved , treated as f32
+//element size in bytes , types 1-3 are reserved , they act as f32 (hw)
 INLINE u32 psq_size(u32 t)
 {
 	return (t & 4) ? ((t & 1) ? 2 : 1) : 4;
@@ -91,10 +93,15 @@ INLINE u64 psq_dequant(u32 v, u32 t, u32 s)
 
 //store quantize , double bits -> raw element (low bits)
 //f32 : the stfs conversion , scale ignored ; ints : value * 2^scale , saturated , rounded toward zero
-//nan saturates by its sign like an infinity
-INLINE u32 psq_quant(u64 v, u32 t, u32 s)
+//mark : fpu_marked of the lane . values out of a single's normal range (nan , inf too) are fpu_quant's
+INLINE u32 psq_quant(u64 v, u32 t, u32 s, u32 mark)
 {
-	f64 lo, hi;
+	u32 e = (u32)(v >> 52) & 0x7FF;
+	if (!(v << 1))
+		return (t & 4) ? 0 : (u32)(v >> 32);
+	if (e <= 896 || e > 1150)
+		return fpu_quant(v, t, gqr_scale(s), mark);
+	s32 lo, hi;
 	switch (t)
 	{
 	case GQR_T_U8:
@@ -113,14 +120,7 @@ INLINE u32 psq_quant(u64 v, u32 t, u32 s)
 		return f64_bits_to_f32(v);
 	}
 	f64 x = bits_f64(v) * ps_pow2(gqr_scale(s));
-	s32 r;
-	if (x >= hi)
-		r = (s32)hi;
-	else if (x <= lo)
-		r = (s32)lo;
-	else if (x == x)
-		r = (s32)x;
-	else
-		r = (v >> 63) ? (s32)lo : (s32)hi;
+	s32 r = x >= hi ? hi : x <= lo ? lo
+	                               : (s32)x;
 	return (u32)r & ((t & 1) ? 0xFFFF : 0xFF);
 }

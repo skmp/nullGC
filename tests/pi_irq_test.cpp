@@ -126,18 +126,26 @@ static void t_cp_pe()
 	WriteMem16(0xCC00100A, PE_ISR_TOKEN_EN | PE_ISR_FINISH_EN);
 	pe_raise_token(0x1234);
 	CHECK(ReadMem16(0xCC00100E) == 0x1234);
-	CHECK(ReadMem16(0xCC00100A) == (PE_ISR_TOKEN_EN | PE_ISR_FINISH_EN | PE_ISR_TOKEN));
+	//the status bits read 0
+	CHECK(ReadMem16(0xCC00100A) == (PE_ISR_TOKEN_EN | PE_ISR_FINISH_EN));
 	CHECK((ReadMem32(INTSR) & PI_INT_MASK) == PI_INT_PE_TOKEN);
 	pe_raise_finish();
 	CHECK((ReadMem32(INTSR) & PI_INT_MASK) == (PI_INT_PE_TOKEN | PI_INT_PE_FINISH));
 	WriteMem16(0xCC00100A, PE_ISR_TOKEN_EN | PE_ISR_FINISH_EN | PE_ISR_TOKEN);
 	CHECK((ReadMem32(INTSR) & PI_INT_MASK) == PI_INT_PE_FINISH);
-	//disabling drops the line , status stays
+	//disabling drops the line , it stays pending
 	WriteMem16(0xCC00100A, 0);
 	CHECK((ReadMem32(INTSR) & PI_INT_MASK) == 0);
-	CHECK(ReadMem16(0xCC00100A) == PE_ISR_FINISH);
-	WriteMem16(0xCC00100A, PE_ISR_FINISH);
 	CHECK(ReadMem16(0xCC00100A) == 0);
+	WriteMem16(0xCC00100A, PE_ISR_FINISH_EN);
+	CHECK((ReadMem32(INTSR) & PI_INT_MASK) == PI_INT_PE_FINISH);
+	//an ack of the other one , as a read modify write
+	pe_raise_token(0x1235);
+	WriteMem16(0xCC00100A, ReadMem16(0xCC00100A) | PE_ISR_TOKEN_EN | PE_ISR_TOKEN);
+	CHECK((ReadMem32(INTSR) & PI_INT_MASK) == PI_INT_PE_FINISH);
+	WriteMem16(0xCC00100A, PE_ISR_FINISH);
+	WriteMem16(0xCC00100A, PE_ISR_TOKEN_EN | PE_ISR_FINISH_EN);
+	CHECK((ReadMem32(INTSR) & PI_INT_MASK) == 0);
 }
 
 //8/16 bit writes to the other lane of a register w/ write 1 to clear bits don't ack them
@@ -153,7 +161,8 @@ static void t_narrow()
 	WriteMem32(INTSR, PI_INT_RSW);
 	pe_raise_finish();
 	WriteMem8(0xCC00100A, 0);
-	CHECK(ReadMem16(0xCC00100A) == PE_ISR_FINISH);
+	WriteMem16(0xCC00100A, PE_ISR_FINISH_EN);
+	CHECK((ReadMem32(INTSR) & PI_INT_MASK) == PI_INT_PE_FINISH);
 	WriteMem16(0xCC00100A, PE_ISR_FINISH);
 	gc_ctx()->di.sr |= DI_SR_TCINT;
 	gc_ctx()->di.cvr |= DI_CVR_INT;

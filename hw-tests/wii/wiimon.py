@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 #host side of the wii monitor (mon.c)
-#wiimon.py load x.dol | ping | update x.dol | run x.dol.. | quit , the address is $WII (or --wii ip)
+#wiimon.py load x.dol | ping | update x.dol | run [--force] x.dol.. | quit , the address is $WII (or --wii ip)
 import fcntl
 import os
 import socket
@@ -105,8 +105,19 @@ def why(r):
 	return "ok" if not r[0] else "%s srr0 %08X srr1 %08X dar %08X dsisr %08X lr %08X" % ((VEC.get(r[0], hex(r[0])),) + r[2:7])
 
 
+#the hw-tests that pass on a wii , the rest isn't run unless forced : gx_pe_irq hung one , gx_copy_tex sets pe format 3
+#(2 is suspected of a lockup , see gx.py) and the phase 3 ones drive hardware that isn't a gamecube's there
+SAFE = ("smoke_", "int_", "br_", "ext_", "ls_", "sys_", "fp_", "ps_")
+
+
+def refused(paths):
+	return [p for p in paths if not os.path.basename(p).startswith(SAFE)]
+
+
 #one hw-test dol built w/ NGC_HW_WII -> (total , passed , failed , log)
-def run_test(w, path, secs=20, msr=0x8000):
+def run_test(w, path, secs=20, msr=0x8000, force=False):
+	if not force and refused([path]):
+		raise ValueError("%s can hang the console" % path)
 	w.write(0x80002000, bytes(0x340))
 	e = w.dol(open(path, "rb").read())
 	r = w.call(e, secs=secs, msr=msr)
@@ -131,6 +142,14 @@ def main(a):
 				time.sleep(1)
 		print("no monitor after 40 s")
 		return 1
+	force = a[:2] == ["run", "--force"]
+	if force:
+		del a[1]
+	bad = refused(a[1:]) if a[0] == "run" and not force else []
+	if bad:
+		print("not run , these can hang the console (it then needs a power cycle) : %s\nrun --force does it anyway" %
+			" ".join(os.path.basename(p) for p in bad))
+		return 2
 	w = Wii(ip)
 	if a[0] == "ping":
 		print(w.read(0x80000000, 32).hex())
@@ -140,7 +159,7 @@ def main(a):
 		w.quit()
 	elif a[0] == "run":
 		for p in a[1:]:
-			r, done, t, ok, bad, log = run_test(w, p)
+			r, done, t, ok, bad, log = run_test(w, p, force=force)
 			print("%-22s %s %d/%d %s" % (os.path.basename(p), "done" if done else "CUT", ok, t, why(r)))
 			for i, g, e in log:
 				print("    id %d got %08X want %08X" % (i, g, e))
