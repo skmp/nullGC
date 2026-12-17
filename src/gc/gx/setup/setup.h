@@ -13,8 +13,7 @@
 //the model is what a wii does , measured (docs/hw/GX_RASTER.md : what is exact on held out data , what isn't , no
 //gamecube has confirmed it) : coverage , z , colors , texcoords bit exact . marked (*) : not measured , our choice
 //
-//reads : snapshot bp : BP_SCISSOR_TL/BR/OFS , BP_GENMODE (texgens , colors) , BP_TC_SCALE ; fog : BP_FOG* ,
-//BP_FOG_RANGE*
+//reads : snapshot bp : BP_SCISSOR_TL/BR/OFS , BP_GENMODE (texgens , colors) , BP_TC_SCALE . fog : fog.h
 //
 //coordinates : su (gx_types.h) , 1/12 px . efb pixel = su pixel - scissor offset (2 * BP_SCISSOR_OFS , x bits 0-9 , y
 //10-19 , so always even : su and efb quads are the same) , scissor BP_SCISSOR_TL/BR (su pixels , +342 bias , inclusive) ,
@@ -146,6 +145,8 @@ static INLINE bool gx_px_in(const gx_prim* p, const s32 e[3])
 	return e[0] >= (s32)(p->bias & 1) && e[1] >= (s32)(p->bias >> 1 & 1) && e[2] >= (s32)(p->bias >> 2 & 1);
 }
 u32 gx_px_z(const gx_prim* p, s32 px, s32 py);
+//the z values for the fog of the quad of (px , py) , fog.h
+void gx_px_zf(const gx_prim* p, s32 px, s32 py, u32 zf[6]);
 //channel c component j
 s32 gx_px_color(const gx_prim* p, u32 c, u32 j, s32 px, s32 py);
 //texcoord t , s17.7
@@ -213,32 +214,3 @@ static INLINE s32 gx_tc_mul(s64 s, bool qneg, u32 r, u32 e, u32 k)
 	s32 sh = (s32)(k + e) - 30;
 	return gx_tc_wrap(sh >= 0 ? (u64)(p >> (sh > 63 ? 63 : sh)) : (u64)p << -sh);
 }
-
-//fog (pe , per pixel) :
-//  a , c (BP_FOG0 , +3) : sign 19 , exponent 11-18 , mantissa 0-10 : (-1)^s (2048 + m) 2^(e - 138) , e = 0 : 0
-//  ze , 20 fraction bits , saturated +-2^48 :
-//    ortho : ma z 2^(ea + bsh - 142) (= a 2^bsh z / 2^24)
-//    perspective : den = bmag - (z >> bsh) , den <= 0 : +2^48 (any sign) ; else k = ea - 94 ,
-//      floor(ma 2^min(k , 40) / den) << max(k - 40 , 0) (= a 2^24 / den) , k < 0 : floor(ma / den) >> -k
-//    then the sign of a ; range adjust : ze = (ze k_i) >> 8 , i = min(|x + ofs_x - center| >> 5 , 9)
-//  f = clamp(ze - c (c alike , 20 fraction bits , saturated , toward 0) , 0 , 2^20)
-//  factor (0-256) : linear (f 256 + 2^19) >> 20 ; exp 256 - r(2^-x) x = 8f , exp2 x = 8 (f^2 >> 20) ,
-//    backexp r(2^-x) x = 8 (2^20 - f) , backexp2 x = 8 ((2^20 - f)^2 >> 20) ; 2^-x (x 20 fraction bits) in
-//    1.31 : 2^31 , times GX_FOG_T[j] >> 31 for each set fraction bit j (2^-j) , >> the integer part ,
-//    r(g) = (g + 2^22) >> 23
-struct gx_fog
-{
-	u32 type;//0 off , 2 linear , 4 exp , 5 exp2 , 6 backexp , 7 backexp2
-	bool ortho, range;
-	u32 as, am, ae;//a : sign , mantissa (w/ the 2048) , exponent ; am 0 : a = 0
-	s64 c;//20 fraction bits
-	s32 bmag;
-	u32 bsh;
-	s32 center;//su pixels
-	u32 k[10];
-	s32 clr[3];
-};
-extern const u32 gx_fog_t[21];
-void gx_fog_setup(gx_fog* f, const gx_snap* st);
-//efb x , ofs_x : the scissor offset , z 24 bit -> 0-256
-u32 gx_fog_factor(const gx_fog* f, s32 x, s32 ofs_x, u32 z);

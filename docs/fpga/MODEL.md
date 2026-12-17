@@ -50,7 +50,7 @@ separately a clock for when it would have them. The timing never changes a bit.
 | ISP | `mdl_isp.cpp` | 6.2-6.4 | coverage (the row walker, tile x bbox), field mask, z in the ISP for ISPZ prims, the late-z drain, the batch tag buffer (hidden surface removal inside a batch), the batch flush rules, the cutter, the span queue with pixel credits |
 | TSP | `mdl_tsp.cpp` | 6.6 | span to quads, attributes of all 4 pixels (`mdl_att_quad`), the TEV, texture requests |
 | texture unit | `mdl_tex.cpp` | 10 | map state from the TEX group, quad LOD, filter and level choice, wrap, texel to (32-byte line, byte), a set-associative line cache that holds the data, per-texel decode of every format, palettes from TMEM; the queue timing |
-| PE | `mdl_tsp.cpp` | 6.6 | late z for PEZ prims, fog, blend / subtract / logic, destination alpha, dither, format encode, WMASK merge into the tile buffer |
+| PE | `mdl_tsp.cpp` | 6.6 | late z for PEZ prims, fog (one factor a quad), blend / logic, destination alpha, dither, format encode, WMASK merge into the tile buffer |
 | copy unit | `mdl_copy.cpp` | 7.3, 9.2 | EFB to XFB / texture from the SDRAM tiles with pending clears applied; vertical filter, box filter, gamma, y scale, every copy format; drops the texture cache lines it wrote; clears (whole tiles become pending state, partial tiles are written in SDRAM) |
 | harness | `gx_model.cpp` | - | reads the vectors (`fpga/common/gold_read`), drives the model, compares, prints |
 | fuzz | `mdl_fuzz.cpp` | - | section 3.3 |
@@ -63,7 +63,7 @@ Code linked from `src/` (the reference functions of COMMANDS.md 13; everything e
 
 - `tev_setup`, `tev_shade`, `tev_fetch_plan`, `tev_set_sampler` (tev/tev.cpp): the TEV combiner. Its texture
   samples go through `tev_set_sampler` into the model's texture unit, so no sw texture code runs.
-- `gx_fog_setup`, `gx_fog_factor` (setup/): the fog. From setup.h also the clamps of plane values and the reciprocal's
+- `gx_fog_setup`, `gx_fog_factor`, `gx_fog_z` (setup/fog.h): the fog. From setup.h also the clamps of plane values and the reciprocal's
   table (rcp.h).
 - `gv_isp_word`, `gv_wmask` (sw/sw_gold_fmt.h) and the reader `gold_read` (fpga/common).
 - The XFB gamma tables are copied from `sw_copy.cpp` (generated values, checked equal when copied).
@@ -145,8 +145,8 @@ It covers what the homebrew vectors do not:
 - texture formats IA4, RGB5A3, CI14X2 and CMPR, TLUT formats RGB565 and RGB5A3;
 - mirror wrap, non-power-of-2 repeat / mirror, linear and nearest mip;
 - min LOD > max LOD, and levels outside RAM;
-- subtract, logic ops, destination alpha, fog, EFB RGB565;
-- every copy format (0-12 and the invalid ones), box filter, gamma, y scale, z source, intensity.
+- logic ops, destination alpha, fog, EFB RGB565;
+- every copy format (and the invalid ones of z), box filter, gamma, y scale, z source, y and red.
 
 It found bugs that the vectors could not: the clamp order when min LOD > max LOD, and in `setup.cpp` a NaN texture
 coordinate that became the largest value instead of 0 and an overflow when the q of a triangle differ by more than about

@@ -4,7 +4,7 @@
 //  0-7 regs prev c0 c1 c2 : word 2r = r | g << 16 , 2r + 1 = b | a << 16 (s16 each)
 //  8-11 konst 0-3 : r | g << 8 | b << 16 | a << 24
 //  12 swap tables : table i comp c at bits (4i + c) * 2
-//  13-30 ind matrices [m][row][col] (s32) , 31-33 their exponent - 17
+//  13-30 ind matrices [m][row][col] (s32) , 31-33 their exponent (5 bits) - 20
 //  34 stages | ind stages << 8 , 35 alpha test , 36 z bias , 37 z format | op << 2
 //  38 ind stage k : map | coord << 3 at bits 8k ; 39 ind stage k : s scale | t scale << 4 at bits 8k
 #include "wg.h"
@@ -44,7 +44,7 @@ void wg_tev_state(const gx_snap* st, u32* aux)
 			aux[13 + m * 6 + 3 + c] = (u32)sext11(v >> 11);
 			e |= ((v >> 22) & 3) << (c * 2);
 		}
-		aux[31 + m] = (u32)((s32)e - 17);
+		aux[31 + m] = (u32)((s32)(e & 31) - 20);
 	}
 	u32 nind = (bp[BP_GENMODE] >> 16) & 7;
 	aux[34] = (((bp[BP_GENMODE] >> 10) & 15) + 1) | (nind > 4 ? 4 : nind) << 8;

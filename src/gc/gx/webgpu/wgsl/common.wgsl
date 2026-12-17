@@ -79,12 +79,14 @@ struct Quad {
 	y: i32,
 	mask: u32,
 	z: array<u32, 4>,
+	zf: array<u32, 6>,//z for the fog (setup/fog.h gx_fz_set) , set w/ fog only
 	clr: array<array<vec4<i32>, 4>, 2>,//[chan][pixel]
 	tc: array<array<vec2<i32>, 4>, 8>,//[coord][pixel] s17.7
 }
 struct QuadOut {
 	c: array<vec4<u32>, 4>,
 	z: array<u32, 4>,
+	zf: u32,
 	mask: u32,
 }
 var<private> q: Quad;
@@ -175,44 +177,4 @@ fn l_bits(a: vec2<u32>) -> u32 {
 		return 1u + firstLeadingBit(a.x);
 	}
 	return 0u;
-}
-//(u1:u0) / v , u1 < v , -> (quotient , remainder) , long division in 16 bit digits
-fn divlu(u1: u32, u0: u32, v0: u32) -> vec2<u32> {
-	let s = 31u - firstLeadingBit(v0);
-	let v = v0 << s;
-	let vn1 = v >> 16u;
-	let vn0 = v & 0xFFFFu;
-	var un32 = u1 << s;
-	if (s != 0u) {
-		un32 = un32 | (u0 >> (32u - s));
-	}
-	let un10 = u0 << s;
-	let un1 = un10 >> 16u;
-	let un0 = un10 & 0xFFFFu;
-	var q1 = un32 / vn1;
-	var rh = un32 - q1 * vn1;
-	loop {
-		if (q1 >= 0x10000u || q1 * vn0 > ((rh << 16u) | un1)) {
-			q1 = q1 - 1u;
-			rh = rh + vn1;
-			if (rh < 0x10000u) {
-				continue;
-			}
-		}
-		break;
-	}
-	let un21 = (un32 << 16u) + un1 - q1 * v;
-	var q0 = un21 / vn1;
-	rh = un21 - q0 * vn1;
-	loop {
-		if (q0 >= 0x10000u || q0 * vn0 > ((rh << 16u) | un0)) {
-			q0 = q0 - 1u;
-			rh = rh + vn1;
-			if (rh < 0x10000u) {
-				continue;
-			}
-		}
-		break;
-	}
-	return vec2<u32>((q1 << 16u) | q0, ((un21 << 16u) + un0 - q0 * v) >> s);
 }

@@ -123,6 +123,40 @@ static void fill(u32 pa, u32 n)
 		g_w32(pa + i, rnd());
 }
 
+//fog : sloped small triangles over each other , a ramp over all of z , range adjust on and off . the fog's z is one a
+//quad of the prim's covered pixels : early and late z , pixels a later prim of the batch hides , z textures , kills
+static void fog()
+{
+	st_default();
+	for (u32 k = 0; k < 12; k++)
+	{
+		u32 m = k % 6;//0 early , 1 late but in the isp , 2 blend , 3 alpha test , 4 z texture , early , 5 late
+		bp(BP_PE_CTRL, (k & 1 ? 1 : 0) | (m == 0 || m == 4 ? 1 << 6 : 0));
+		bp(BP_ZMODE, 1 | (k < 6 ? 3 : 6) << 1 | 1 << 4);
+		bp(BP_BLEND, 0x18 | (m == 2 ? 1 | 4 << 8 | 5 << 5 | 1 << 11 : 4));
+		bp(BP_ALPHA_TEST, m == 3 ? 0x80 | 4 << 16 | 7 << 19 : 7 << 16 | 7 << 19);
+		map(m == 3 || k == 10 ? TF_I8 : TF_RGB565, 16, 16, m == 3 || k == 10 ? CI : TEX, false, 0x80000);
+		bp(BP_ZTEX0, m >= 4 ? 0x1234 : 0);
+		bp(BP_ZTEX1, m >= 4 ? (k > 6 ? 1 : 2) << 2 | 2 : 0);
+		bp(BP_FOG0, 127 << 11 | 0x155);
+		bp(BP_FOG0 + 3, 123 << 11 | 1 << 20 | (1 + k % 7) << 21);
+		bp(BP_FOG_COLOR, 0xFF2060);
+		bp(BP_FOG_RANGE, (342 + 500) | (k & 1) << 10);
+		for (u32 i = 0; i < 5; i++)
+			bp(BP_FOG_RANGE_K + i, 0x120110 + i * 0x18010);
+		gx_tri t[24];
+		for (u32 i = 0; i < 24; i++)
+		{
+			f64 x = 400 + rnd() % 200, y = 384 + rnd() % 100;
+			for (u32 j = 0; j < 3; j++)
+				t[i].v[j] = V(x + rnd() % 4096 / 128.0, y + rnd() % 4096 / 128.0, (f32)(rnd() % 64) / 64, (f32)(rnd() % 64) / 64, (f32)(rnd() & 0xFFFFFF));
+			t[i].flags = 0;
+		}
+		gx_be_sw.draw(&S, t, 24);
+	}
+	st_default();
+}
+
 static int t_golden()
 {
 	fails = 0;
@@ -234,6 +268,7 @@ static int t_golden()
 	rect(250, 400, 350, 470, 0.2f * 0xFFFFFF);
 	bp(BP_BLEND, 0x18);
 	bp(BP_PE_CTRL, 1 << 6);
+	fog();
 	//copy + clear w/ z , a rect off the tile edges : the tiles partly inside it store their z (ZDEAD only for the
 	//tiles fully inside)
 	rect(20, 20, 200, 130, 0.7f * 0xFFFFFF);

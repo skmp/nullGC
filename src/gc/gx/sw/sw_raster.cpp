@@ -55,7 +55,7 @@ void sw_raster_term()
 }
 
 //attributes of the 4 pixels of the quad
-static void quad_attr(const gx_prim* p, gx_quad* q)
+static void quad_attr(const gx_prim* p, bool fog, gx_quad* q)
 {
 	u32 ncol = (p->flags >> GX_PF_NCOL_SH) & 3, ntex = p->flags & GX_PF_NTEX;
 	for (u32 i = 0; i < 4; i++)
@@ -68,6 +68,8 @@ static void quad_attr(const gx_prim* p, gx_quad* q)
 		for (u32 t = 0; t < ntex; t++)
 			gx_px_tc(p, t, x, y, q->tc[t][i]);
 	}
+	if (fog)
+		gx_px_zf(p, q->x, q->y, q->zf);
 }
 
 //the draw's fast path inputs (state set up)
@@ -113,11 +115,13 @@ static void fp_prim(const sw_ds* s, const gx_prim* p, sw_fp* f)
 	f->zv = gx_z_clamp(gx_s64(p->z.k));
 	f->kind = FP_QUAD;
 	f->z = s->zq;
+	f->zf = s->pe.fog.type != 0;
 	if (!s->flat || f->col)
 		return;
 	//constant shading : the colors a stage reads are constant (ones past ncol are 0 , like the quads')
 	f->kind = s->span && (f->zc || !s->zc) ? FP_SPAN : FP_CST;
 	f->z = s->zc;
+	f->zf = f->zf && d_dep.zop != 2;
 	memcpy(f->k.clr, f->cv, sizeof(f->cv));
 	f->k.ok = false;
 	f->k.zrep = d_dep.zop == 2;
@@ -210,6 +214,8 @@ static void at_setup(const gx_prim* p, const sw_fp* f, s32 qx, s32 qy, gx_quad* 
 		a->z.o[i] = gx_pl_ofs(sx, sy, GX_PL_Z, i);
 		q->z[i] = f->z ? f->zv : 0;
 	}
+	if (f->zf)
+		gx_fz_set(q->zf, a->z.v, a->z.o);
 	a->nc = a->nt = 0;
 	if (f->kind != FP_QUAD)
 		return;
@@ -278,6 +284,8 @@ static INLINE void quad_attr_fp(const fp_at* a, const sw_fp* f, gx_quad* q)
 	if (f->z && !f->zc)
 		for (u32 i = 0; i < 4; i++)
 			q->z[i] = gx_z_clamp(addw(a->z.v, a->z.o[i]));
+	if (f->zf && !f->zc)
+		gx_fz_set(q->zf, a->z.v, a->z.o);
 	for (u32 k = 0; k < a->nc; k++)
 	{
 		const fp_pl<s32>* p = &a->col[k].p;
@@ -411,6 +419,8 @@ static void tile_spans(const sw_ds* s, const gx_prim* p, const sw_fp* f, sw_cst*
 		tile_quads(s, p, f, k, x0, y0, x1, y1);
 		return;
 	}
+	//a constant plane , every quad's the same
+	u32 zf = gx_z_clamp(addw(gx_s64(p->z.k), (s64)0x4000));
 	for (s32 qy = y0 & ~1; qy <= y1; qy += 2)
 	{
 		s32 l[2], r[2];
@@ -447,7 +457,7 @@ static void tile_spans(const sw_ds* s, const gx_prim* p, const sw_fp* f, sw_cst*
 			sw_cst_tev(s, k);
 		for (u32 i = 0; i < 2; i++)
 			if (l[i] <= r[i])
-				sw_pe_span_c(s, qy + (s32)i, l[i], r[i], f->zv, k);
+				sw_pe_span_c(s, qy + (s32)i, l[i], r[i], f->zv, zf, k);
 	}
 }
 
@@ -491,7 +501,7 @@ static void tri_tile(const sw_ds* s, const gx_prim* p, s32 tx0, s32 ty0, s32 tx1
 			q.x = qx;
 			q.y = qy;
 			q.mask = mask;
-			quad_attr(p, &q);
+			quad_attr(p, s->pe.fog.type != 0, &q);
 			if (sw_trc)
 				sw_trc_quad(&q);
 			else

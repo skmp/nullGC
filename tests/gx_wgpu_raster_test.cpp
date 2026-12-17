@@ -1,8 +1,8 @@
 //gx webgpu raster + pe module vs the sw golden model (NGC_GX_WEBGPU builds w/ an adapter , skipped otherwise) :
-//  fog : pe.wgsl's 2^-2^-j table against setup/'s , its fog factor (entry pe_fog_probe) against setup/'s
+//  fog : pe.wgsl's 2^-x table against setup/'s , its fog factor (entry pe_fog_probe) against setup/'s
 //    gx_fog_factor , random fog states (every type , ortho/perspective , range adjust , a/b/c from the useful
 //    ranges , c matched to a , fully random) , random x/z incl. the perspective denominator's zero crossing
-//  efb : random triangles through both backends w/ random pe state : blend factors , subtract , logic ops ,
+//  efb : random triangles through both backends w/ random pe state : blend factors , subtract (no effect) , logic ops ,
 //    dst alpha , dither , fog , efb formats , z modes , early z , field masks , update masks , scissor +
 //    offset (tev : 1 stage passing color 0 + its alpha , alpha test always) , the whole efb must match
 #include "unit.h"
@@ -12,6 +12,7 @@
 #include "gc/gx/gx_cp.h"
 #include "gc/gx/sw/sw_int.h"
 #include "gc/gx/setup/setup.h"
+#include "gc/gx/setup/fog.h"
 #include "platform/plat.h"
 #ifdef NGC_GX_WEBGPU
 #include "gc/gx/webgpu/wg.h"
@@ -54,12 +55,12 @@ static void rfog(u32 t)
 	{
 	case 0:
 	case 1:
-		ae = ortho ? 127 - (s32)bsh + (s32)(rnd() % 20) - 10 : 100 + (s32)(rnd() % 50);
+		ae = ortho ? 127 + (s32)(rnd() % 20) - 10 : 100 + (s32)(rnd() % 50);
 		ce = 105 + (s32)(rnd() % 30);
 		break;
 	case 2:
 		ae = (s32)(rnd() % 256);
-		ce = ae + (ortho ? (s32)bsh : 24 - (s32)(bmag ? 32 - __builtin_clz(bmag) : 0)) + (s32)(rnd() % 7) - 3;
+		ce = ae + (ortho ? 0 : 24 - (s32)(bmag ? 32 - __builtin_clz(bmag) : 0)) + (s32)(rnd() % 7) - 3;
 		break;
 	default:
 		ae = (s32)(rnd() & 255);
@@ -112,7 +113,7 @@ static void t_fog()
 			break;
 		case 1:
 			//around den = 0
-			z = (u32)(((s64)f->bmag << f->bsh) + (s32)(rnd() % 64) - 32 + ((s32)(rnd() % 3) - 1) * (1 << f->bsh)) & 0xFFFFFF;
+			z = (u32)(((s64)f->b << f->bsh) + (s32)(rnd() % 64) - 32 + ((s32)(rnd() % 3) - 1) * (1 << f->bsh)) & 0xFFFFFF;
 			break;
 		case 2:
 			z = (rnd() & 1) ? 0xFFFFFF : rnd() % 4;
@@ -128,15 +129,14 @@ static void t_fog()
 	gx_be_webgpu.sync();
 	wg_write(WG_B_ST, 0, sl, NS * WG_ST_WORDS * 4);
 	wg_write(WG_B_TILE, WG_TL_IDX * 4, pb, NP * 12);
-	//pe.wgsl's copy of the 2^-2^-j table
+	//pe.wgsl's copy of the 2^-x table , 4 a word
 	WGPUComputePipeline pt = wg_pipeline("pe_fog_table");
 	CHECK(pt != 0);
 	if (pt)
 	{
 		wg_run(pt, 0, 0, 1, 1, 1);
-		wg_read(WG_B_OUT, 0, out, sizeof(gx_fog_t));
-		for (u32 j = 0; j < 21; j++)
-			CHECK_EQ(out[j], gx_fog_t[j]);
+		wg_read(WG_B_OUT, 0, out, sizeof(gx_fog_exp));
+		CHECK(memcmp(out, gx_fog_exp, sizeof(gx_fog_exp)) == 0);
 	}
 	WGPUComputePipeline pp = wg_pipeline("pe_fog_probe");
 	CHECK(pp != 0);

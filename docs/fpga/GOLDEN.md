@@ -56,7 +56,7 @@ Header, 8 words:
 | Word | Value |
 |---|---|
 | 0 | GV_MAGIC 0x56474E4E ("NNGV" in file byte order) |
-| 1 | GV_VERSION, 3 (1 had the older primitive record, 2 texture coordinates before the divide was measured) |
+| 1 | GV_VERSION, 4 (1 had the older primitive record; 2 had neither the measured texture divide nor the EARLY bit in the ISP word, and treated blend bit 11 as subtract; 3 was never released) |
 | 2 | guest RAM bytes (24 MB) |
 | 3, 4 | EFB width, height (640, 528) |
 | 5 | tile size (32) |

@@ -108,7 +108,7 @@ static s32 rtc()
 
 #define NQ 1024
 #define NS 64
-#define QW 104
+#define QW 108
 
 static void t_probe()
 {
@@ -148,6 +148,8 @@ static void t_probe()
 					for (u32 j = 0; j < 4; j++)
 						q->clr[c][p][j] = rnd() & 7 ? (s32)(rnd() & 255) : (s32)(rnd() % 400) - 72;
 			}
+			for (u32 p = 0; p < 6; p++)
+				q->zf[p] = rnd() & 0xFFFFFF;
 			//texcoords : per coord a base , pixels near it (lod like quads) or random
 			for (u32 c = 0; c < 8; c++)
 			{
@@ -165,6 +167,7 @@ static void t_probe()
 			memcpy(w + 2, q->z, 16);
 			memcpy(w + 6, q->clr, 128);
 			memcpy(w + 38, q->tc, 256);
+			memcpy(w + 102, q->zf, 24);
 		}
 		salt = rnd() | 1;
 		u32 prm[2] = { NQ, salt };
@@ -183,18 +186,19 @@ static void t_probe()
 			}
 			gx_quad_out o;
 			tev_shade(t, 0, &qs[i], &o);
-			u32 want[9];
+			u32 want[10];
 			for (u32 p = 0; p < 4; p++)
 			{
 				want[p] = o.c[p][0] | o.c[p][1] << 8 | o.c[p][2] << 16 | (u32)o.c[p][3] << 24;
 				want[4 + p] = o.z[p];
 			}
 			want[8] = o.mask;
+			want[9] = o.zf;
 			nmask += o.mask != qs[i].mask;
 			nztex += (sn[s].bp[BP_ZTEX1] >> 2 & 3) != 0;
 			const u32* g = out + i * 16;
 			if (memcmp(g, want, sizeof(want)) != 0 && bad++ < 8)
-				for (u32 j = 0; j < 9; j++)
+				for (u32 j = 0; j < 10; j++)
 					if (g[j] != want[j])
 						printf("FAIL tev_probe round %u quad %u (state %u , %u stages , %u ind) word %u : gpu 0x%08X sw 0x%08X\n", round, i,
 						       s, ((sn[s].bp[BP_GENMODE] >> 10) & 15) + 1, (sn[s].bp[BP_GENMODE] >> 16) & 7, j, g[j], want[j]);
@@ -248,6 +252,13 @@ static void t_efb()
 		s.bp[BP_SCISSOR_OFS] = 171 | 171 << 10;
 		s.bp[BP_SCISSOR_TL] = 342 | 342 << 12;
 		s.bp[BP_SCISSOR_BR] = (342 + 527) | (342 + 639) << 12;
+		if (rnd() & 1)
+		{
+			//fog , its z from the z texture's texels when there is one
+			s.bp[BP_FOG0] = (rnd() & 0x7FF) | (125 + rnd() % 5) << 11;
+			s.bp[BP_FOG0 + 3] = (rnd() & 0x7FF) | (120 + rnd() % 7) << 11 | 1 << 20 | (1 + rnd() % 7) << 21;
+			s.bp[BP_FOG_COLOR] = rnd() & 0xFFFFFF;
+		}
 		s.seq = round + 1;
 		gx_tri t[16];
 		u32 n = 1 + rnd() % 16;

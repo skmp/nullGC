@@ -50,15 +50,32 @@ fn rs_pl(i: u32, n: vec2<i32>, ms: u32, mo: i32) -> RsPl {
 }
 const RS_OM = vec2<u32>(0xFFFFC000u, 0xFFFFFFFFu);//~0x3FFF
 
-//z of the 4 pixels , gx_pl_ofs + gx_z_clamp
+//gx_z_clamp
+fn rs_zclamp(v: vec2<u32>) -> u32 {
+	let z = select((v.x >> 15u) | (v.y << 17u), 0xFFFFFFu, v.y >= 0x80u);
+	return select(z, 0u, l_isneg(v));
+}
+//gx_fz_clamp , 48 bits
+fn rs_fzclamp(v: vec2<u32>) -> u32 {
+	return rs_zclamp(vec2<u32>(v.x, bitcast<u32>(bitcast<i32>(v.y << 16u) >> 16u)));
+}
+//z of the 4 pixels , gx_pl_ofs + gx_z_clamp , and the fog's (gx_fz_set)
 fn rs_z(p: u32, n: vec2<i32>) {
 	let l = rs_pl(p + PW_Z, n, 0xFFFFFC00u, 6);
+	let fog = aux_pe(0u) != 0u;
+	let half = vec2<u32>(0x4000u, 0u);
 	for (var i = 0u; i < 4u; i++) {
 		let ox = select(l_neg(l.ox), l.ox, (i & 1u) != 0u);
 		let oy = select(l_neg(l.oy), l.oy, (i & 2u) != 0u);
 		let v = l_add(l.v, l_add(ox, oy) & RS_OM);
-		let z = select((v.x >> 15u) | (v.y << 17u), 0xFFFFFFu, v.y >= 0x80u);
-		q.z[i] = select(z, 0u, l_isneg(v));
+		q.z[i] = rs_zclamp(v);
+		if (fog) {
+			q.zf[i] = rs_fzclamp(l_add(v, half));
+		}
+	}
+	if (fog) {
+		q.zf[4] = rs_fzclamp(l_add(l.v, half));
+		q.zf[5] = rs_fzclamp(l.v);
 	}
 }
 

@@ -20,7 +20,6 @@ const CP_CB = 9u;
 const CP_Z = 10u;
 //xfb
 const CP_S = 11u;
-const CP_GAM = 12u;
 const CP_PW = 13u;
 const CP_H = 14u;
 const CP_R0 = 15u;//xfb line / texture block row of outb line 0
@@ -38,7 +37,8 @@ const CP_CV = 11u;
 const CP_WM = 12u;
 const CP_ZW = 13u;
 const CP_ZV = 14u;
-const CP_PRM = 20u;
+const CP_GAM = 20u;//table (1 1.7 , 2 2.2) , 0 none
+const CP_PRM = 21u;
 
 //gamma 1.7 , 2.2 : round (255 (i / 255) ^ (1 / g)) , 4 per word (sw_copy.cpp's tables)
 var<private> cp_gam: array<u32, 128> = array<u32, 128>(
@@ -103,7 +103,7 @@ fn cp_filt(x: i32, y: i32) -> vec4<u32> {
 	let p = cp_src(x, yp);
 	let c = cp_src(x, y);
 	let n = cp_src(x, yn);
-	let v = min((p * prm_w(CP_WP) + c * prm_w(CP_WC) + n * prm_w(CP_WN)) >> vec4<u32>(6u), vec4<u32>(255u));
+	let v = min(((p * prm_w(CP_WP) + c * prm_w(CP_WC) + n * prm_w(CP_WN)) >> vec4<u32>(6u)) & vec4<u32>(511u), vec4<u32>(255u));
 	return vec4<u32>(v.xyz, c.w);
 }
 
@@ -120,6 +120,22 @@ fn cp_g(t: u32, v: u32) -> u32 {
 	let i = t * 64u + (v >> 2u);
 	return (cp_gam[i] >> ((v & 3u) * 8u)) & 255u;
 }
+fn cp_gamma(c: vec4<u32>) -> vec4<u32> {
+	let gm = prm_w(CP_GAM);
+	if (gm == 0u) {
+		return c;
+	}
+	return vec4<u32>(cp_g(gm - 1u, c.x), cp_g(gm - 1u, c.y), cp_g(gm - 1u, c.z), c.w);
+}
+
+//y0 u y1 v of the pixel pair at column x (even) , efb line y
+fn cp_pair(x: u32, y: i32) -> vec4<u32> {
+	let x0 = bitcast<i32>(prm_w(CP_X0)) + i32(x);
+	let l = cp_yuv(cp_gamma(cp_filt(x0 - select(0, 1, x != 0u), y)));
+	let a = cp_yuv(cp_gamma(cp_filt(x0, y)));
+	let b = cp_yuv(cp_gamma(cp_filt(x0 + 1, y)));
+	return vec4<u32>(a.x, (l.y + 2u * a.y + b.y) >> 2u, b.x, (l.z + 2u * a.z + b.z) >> 2u);
+}
 
 @compute @workgroup_size(64)
 fn copy_xfb(@builtin(global_invocation_id) g: vec3<u32>) {
@@ -128,20 +144,28 @@ fn copy_xfb(@builtin(global_invocation_id) g: vec3<u32>) {
 		return;
 	}
 	let h = prm_w(CP_H);
-	let sl = ((prm_w(CP_R0) + g.y) * prm_w(CP_S)) >> 8u;
-	let sy = bitcast<i32>(prm_w(CP_Y0)) + i32(min(sl, h - 1u));
-	let gm = prm_w(CP_GAM);
-	var yv: array<vec3<u32>, 2>;
-	for (var k = 0u; k < 2u; k++) {
-		var c = cp_filt(bitcast<i32>(prm_w(CP_X0)) + i32(g.x * 2u + k), sy);
-		if (gm != 0u) {
-			c = vec4<u32>(cp_g(gm - 1u, c.x), cp_g(gm - 1u, c.y), cp_g(gm - 1u, c.z), c.w);
-		}
-		yv[k] = cp_yuv(c);
+	let t = (prm_w(CP_R0) + g.y) * prm_w(CP_S);
+	let y0 = bitcast<i32>(prm_w(CP_Y0));
+	let f = t & 255u;
+	var o = cp_pair(g.x * 2u, y0 + i32(min(t >> 8u, h - 1u)));
+	if (f != 0u) {
+		let n = cp_pair(g.x * 2u, y0 + i32(min((t >> 8u) + 1u, h - 1u)));
+		o = (o * (256u - f) + n * f + vec4<u32>(128u)) >> vec4<u32>(8u);
 	}
-	let u = (yv[0].y + yv[1].y + 1u) >> 1u;
-	let v = (yv[0].z + yv[1].z + 1u) >> 1u;
-	outb[g.y * np + g.x] = yv[0].x | (u << 8u) | (yv[1].x << 16u) | (v << 24u);
+	outb[g.y * np + g.x] = o.x | (o.y << 8u) | (o.z << 16u) | (o.w << 24u);
+}
+
+//a color pixel as a texture stores it : filter , gamma , y in r (z : as is)
+fn cp_tc(x: i32, y: i32) -> vec4<u32> {
+	var c = cp_filt(x, y);
+	if (prm_w(CP_Z) != 0u) {
+		return c;
+	}
+	c = cp_gamma(c);
+	if (prm_w(CP_INT) != 0u) {
+		c.x = cp_yuv(c).x;
+	}
+	return c;
 }
 
 //output pixel (ox , oy) of a texture copy
@@ -149,7 +173,7 @@ fn cp_tpx(ox: u32, oy: u32) -> vec4<u32> {
 	let x0 = bitcast<i32>(prm_w(CP_X0));
 	let y0 = bitcast<i32>(prm_w(CP_Y0));
 	if (prm_w(CP_HALF) == 0u) {
-		return cp_filt(x0 + i32(ox), y0 + i32(oy));
+		return cp_tc(x0 + i32(ox), y0 + i32(oy));
 	}
 	let x = x0 + i32(ox) * 2;
 	let y = y0 + i32(oy) * 2;
@@ -157,7 +181,7 @@ fn cp_tpx(ox: u32, oy: u32) -> vec4<u32> {
 		let z = (fb[EFB_PIX + cp_px(x, y)] + fb[EFB_PIX + cp_px(x + 1, y)] + fb[EFB_PIX + cp_px(x, y + 1)] + fb[EFB_PIX + cp_px(x + 1, y + 1)] + 2u) >> 2u;
 		return cp_zc(z);
 	}
-	return (cp_filt(x, y) + cp_filt(x + 1, y) + cp_filt(x, y + 1) + cp_filt(x + 1, y + 1) + vec4<u32>(2u)) >> vec4<u32>(2u);
+	return (cp_tc(x, y) + cp_tc(x + 1, y) + cp_tc(x, y + 1) + cp_tc(x + 1, y + 1)) >> vec4<u32>(2u);
 }
 
 var<private> cp_blk: array<u32, 16>;
@@ -172,7 +196,6 @@ fn copy_tex(@builtin(global_invocation_id) g: vec3<u32>) {
 		return;
 	}
 	let tf = prm_w(CP_TF);
-	let inten = prm_w(CP_INT) != 0u;
 	let bw = prm_w(CP_BW);
 	let bh = prm_w(CP_BH);
 	let by = prm_w(CP_R0) + g.y;
@@ -183,10 +206,7 @@ fn copy_tex(@builtin(global_invocation_id) g: vec3<u32>) {
 	for (var py = 0u; py < bh; py++) {
 		for (var px = 0u; px < bw; px++) {
 			let c = cp_tpx(g.x * bw + px, by * bh + py);
-			var x = c.x;
-			if (inten) {
-				x = cp_yuv(c).x;
-			}
+			let x = c.x;
 			let i = py * bw + px;
 			switch (tf) {
 				case 0u: {

@@ -1,5 +1,5 @@
 //tsp : a span -> its quads -> attributes of all 4 pixels (mdl_att_*) -> tev (tev_shade , the reference combiner ,
-//its texture samples go to the model's texture unit) -> pe : late z (PEZ prims) , fog , blend / subtract / logic ,
+//its texture samples go to the model's texture unit) -> pe : late z (PEZ prims) , fog , blend / logic ,
 //dst alpha , dither , format encode , write mask merge into the tile buffer (sw_pe.cpp's pixel() , COMMANDS.md 6.6)
 #include "mdl.h"
 
@@ -54,7 +54,6 @@ void mdl_pe_setup(mdl_state* s, const gx_snap* st)
 	s->dither = ((bm >> 2) & 1) && (s->fmt == 1 || s->fmt == 2);
 	s->df = (bm >> 5) & 7;
 	s->sf = (bm >> 8) & 7;
-	s->sub = (bm >> 11) & 1;
 	s->lop = (bm >> 12) & 15;
 	s->dsta = (bp[BP_CONST_ALPHA] >> 8) & 1;
 	s->dsta_v = (u8)bp[BP_CONST_ALPHA];
@@ -174,29 +173,20 @@ static INLINE u32 logic(u32 op, u32 s, u32 d)
 	return r & 255;
 }
 
-//pe : one pixel (x , y efb) into the tile buffer
-void mdl_pe_px(mdl* m, const mdl_state* s, u32 x, u32 y, const u8* in, u32 z)
+//pe : one pixel (x , y efb) into the tile buffer , f the quad's fog factor (0 : no fog)
+void mdl_pe_px(mdl* m, const mdl_state* s, u32 x, u32 y, const u8* in, u32 f)
 {
 	u8 sc[4] = { in[0], in[1], in[2], in[3] };
-	if (s->fog.type)
-	{
-		u32 f = gx_fog_factor(&s->fog, (s32)x, s->ofs_x, z);
-		for (u32 c = 0; c < 3; c++)
-			sc[c] = (u8)((sc[c] * (256 - f) + s->fog.clr[c] * f + 128) >> 8);
-	}
+	for (u32 c = 0; c < 3; c++)
+		sc[c] = (u8)((sc[c] * (256 - f) + s->fog.clr[c] * f + 128) >> 8);
 	u32* e = &m->tb_c[(y & 31) * 32 + (x & 31)];
 	u8 d[4], o[4];
 	mdl_efb_dec(s->fmt, *e, d);
-	if (s->blend && s->sub)
-	{
-		for (u32 c = 0; c < 4; c++)
-			o[c] = (u8)(d[c] > sc[c] ? d[c] - sc[c] : 0);
-	}
-	else if (s->blend)
+	if (s->blend)
 	{
 		for (u32 c = 0; c < 4; c++)
 		{
-			u32 v = (sc[c] * bfac(s->sf, sc, d, c, true) + d[c] * bfac(s->df, sc, d, c, false) + 128) >> 8;
+			u32 v = (sc[c] * bfac(s->sf, sc, d, c, true) + d[c] * bfac(s->df, sc, d, c, false)) >> 8;
 			o[c] = (u8)(v > 255 ? 255 : v);
 		}
 	}
@@ -273,8 +263,7 @@ double mdl_tsp_span(mdl* m, const mdl_span* sp)
 			continue;
 		m->perf[P_QUADS]++;
 		u64* cv = m->cov;
-		cv[C_PE_BLEND] += s->blend && !s->sub;
-		cv[C_PE_SUB] += s->blend && s->sub;
+		cv[C_PE_BLEND] += s->blend;
 		cv[C_PE_LOGIC] += !s->blend && s->logic && s->lop != 3;
 		cv[C_PE_DITHER] += s->dither;
 		cv[C_PE_DSTA] += s->dsta;
@@ -293,17 +282,22 @@ double mdl_tsp_span(mdl* m, const mdl_span* sp)
 		memset(&q, 0, sizeof(q));
 		q.x = X0 + (s32)qx * 2;
 		q.y = Y0 + (s32)sp->row * 2;
-		q.mask = mask;
+		//the fog's z is from the prim's covered pixels of the quad , also the ones a later prim of the batch hid : w/ a
+		//z texture the tev needs their texels
+		u32 fm = (u32)(sp->fm >> (qx * 4)) & 15;
+		bool zt = s->zop == 1 || s->zop == 2;
+		q.mask = s->fog.type && zt ? fm : mask;
 		mdl_att_quad(&m->at, p, qx, sp->row, mask, &q);
 		//tev + texture unit
 		m->qreq.clear();
 		gx_quad_out o;
 		tev_shade(s->tev, (const tex_ctx*)(void*)m, &q, &o);
 		u32 pm = mask & o.mask;
+		u32 ff = s->fog.type ? gx_fog_factor(&s->fog, q.x, s->ofs_x, zt ? o.zf : gx_fog_z(q.zf, fm)) : 0;
 		if (m->hk)
 			for (u32 i = 0; i < 4; i++)
 				if (pm >> i & 1)
-					m->hk->pe_px(m, s, (u32)(q.x + GX_QUAD_PX(i)), (u32)(q.y + GX_QUAD_PY(i)), o.c[i], o.z[i], sp->pez);
+					m->hk->pe_px(m, s, (u32)(q.x + GX_QUAD_PX(i)), (u32)(q.y + GX_QUAD_PY(i)), o.c[i], o.z[i], ff, sp->pez);
 		//pe : late z on the alpha test survivors , then the writes , pixel order
 		if (sp->pez)
 		{
@@ -327,7 +321,7 @@ double mdl_tsp_span(mdl* m, const mdl_span* sp)
 		}
 		for (u32 i = 0; i < 4; i++)
 			if (pm >> i & 1)
-				mdl_pe_px(m, s, (u32)(q.x + GX_QUAD_PX(i)), (u32)(q.y + GX_QUAD_PY(i)), o.c[i], o.z[i]);
+				mdl_pe_px(m, s, (u32)(q.x + GX_QUAD_PX(i)), (u32)(q.y + GX_QUAD_PY(i)), o.c[i], ff);
 
 		//timing : front end (attributes , addresses) 1 quad a clock , the texture queue , the tev back end
 		double f = m->tsp_f + 1 > sp->t ? m->tsp_f + 1 : sp->t, fi;

@@ -13,6 +13,6 @@ if(EXISTS ${t_dol})
 	add_test(NAME gx_trace COMMAND sh -c "$2 \"$1\" --gx-inline --rtc 0 --halt-on-invalid --frame-crc --frames 31 --gx-trace \"$3\" --gx-trace-frames 20:2 \"$4\" && $2 \"$5\" \"$3\" --check" sh
 		$<TARGET_FILE:nullGC_headless> "${gxt_emu}" ${t_out} ${t_dol} $<TARGET_FILE:gxt_stat>)
 	set_tests_properties(gx_trace PROPERTIES LABELS "full;fpga" TIMEOUT 600
-		PASS_REGULAR_EXPRESSION "vi: field 29 crc 0xE473718A\n(.*\n)*vi: field 30 crc 0x253C7D79\n(.*\n)*  syncs : draw done [0-9]+ , token [0-9]+ , token \\+ irq [0-9]+ ; observed by the cpu [1-9][0-9]* [^\n]*\nframes 2 , check : 0 problems"
+		PASS_REGULAR_EXPRESSION "vi: field 29 crc 0xD08AD573\n(.*\n)*vi: field 30 crc 0x12CCB04D\n(.*\n)*  syncs : draw done [0-9]+ , token [0-9]+ , token \\+ irq [0-9]+ ; observed by the cpu [1-9][0-9]* [^\n]*\nframes 2 , check : 0 problems"
 		FAIL_REGULAR_EXPRESSION "not implemented")
 endif()

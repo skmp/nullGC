@@ -1,10 +1,11 @@
 //gx efb -> xfb copies , supervisor : rows of known colors drawn through the pipe , copied to the xfb in
 //ram (bp 0x49-0x52 , to xfb) and read back as yuyv words (uncached) : white , black , red , red/blue pairs
-//(the pair shares u/v) , the 2x y scale (bp 0x4E = 128 , line i from source line i/2) , clear on copy
+//(the pair shares u/v) , the 2x y scale (bp 0x4E = 128 , the odd lines half way) , clear on copy
 //(clear color + z , z update set) , nothing past the copied lines
 //no oracle (gc hardware) ; register layouts from public gx copy register descriptions (yagcd) , expected
 //values : bt.601 studio range rgb -> ycbcr (white 235/128/128 , black 16/128/128 , red 82/90/240 , blue
-//41/240/110) ; the pair's u v the rounded mean (165 175) is nullGC's choice , see sw/sw_copy.cpp
+//41/240/110) ; u v (left + 2 even + odd) >> 2 , left the even pixel again for the first pair , the y scale lerps the
+//bytes : as measured on a wii , see sw/sw_copy.cpp
 //gx_copy_xfb_inline.S runs the same body w/ --gx-inline , this one w/ the threaded consumer
 //ngc-no-oracle
 #include "test.h"
@@ -44,20 +45,21 @@
 	R_RAM32 11, XFB + 28, 0xEB80EB80
 	R_RAM32 12, XFB + 32, 0x10801080
 	R_RAM32 13, XFB + 64, 0x525A52F0
-	R_RAM32 14, XFB + 96, 0x52A529AF
+	//u (3 * 90 + 240) >> 2 , v (3 * 240 + 110) >> 2 , the other pairs (2 * 90 + 2 * 240) >> 2 , (2 * 240 + 2 * 110) >> 2
+	R_RAM32 14, XFB + 96, 0x527F29CF
 	R_RAM32 15, XFB + 124, 0x52A529AF
 	R_RAM32 16, XFB + 128, 0
 
-	//y scale 256/128 : 7 lines , 0 0 1 1 2 2 3
+	//y scale 256/128 : 7 lines , 0 0.5 1 1.5 2 2.5 3 , (a + b + 1) >> 1 there
 	GX_BP 0x4E, 128
 	GX_EFB_COPY 0, 0, 16, 4, XFB2, 32, (1 << 14) | (1 << 10)
 	R_DONE
 	R_RAM32 20, XFB2 + 0 * 32, 0xEB80EB80
-	R_RAM32 21, XFB2 + 1 * 32, 0xEB80EB80
+	R_RAM32 21, XFB2 + 1 * 32, 0x7E807E80
 	R_RAM32 22, XFB2 + 2 * 32, 0x10801080
-	R_RAM32 23, XFB2 + 3 * 32, 0x10801080
+	R_RAM32 23, XFB2 + 3 * 32, 0x316D31B8
 	R_RAM32 24, XFB2 + 4 * 32, 0x525A52F0
-	R_RAM32 25, XFB2 + 6 * 32, 0x52A529AF
+	R_RAM32 25, XFB2 + 6 * 32, 0x527F29CF
 	R_RAM32 26, XFB2 + 7 * 32, 0
 
 	//clear on copy : color (a r / g b) 0x40 0x11 / 0x22 0x33 , z 0x654321 (z update on) , the rect only

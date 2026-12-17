@@ -1,10 +1,11 @@
 // crl_pe: the pixel engine's colour path for one pixel, combinational (docs/fpga/SIM.md; COMMANDS.md 6.6; the C model's
 // mdl_pe_px in fpga/model/mdl_tsp.cpp, which is bit exact with sw_pe.cpp's pixel()):
 //   fog       src = (src * (256 - f) + fog colour * f + 128) >> 8 on r, g, b; f (0..256) comes with the pixel (the TSP
-//             computes it: gx_fog_factor), 0 when fog is off, which leaves src unchanged
+//             computes it once a quad: gx_fog_factor, setup/fog.h), 0 when fog is off, which leaves src unchanged
 //   dst       the tile buffer word decoded by the EFB format (RGB8, RGBA6, RGB565; alpha 255 without one)
-//   blend     subtract: dst - src, 0 below; blend: (src * sf + dst * df + 128) >> 8, saturated, factors 0, 1 (256),
-//             the other colour, src alpha, dst alpha, each inverted by 255 - v, v + (v >> 7); logic op; else copy
+//   blend     blend: (src * sf + dst * df) >> 8, one sum, cut, saturated, factors 0, 1 (256), the other colour, src
+//             alpha, dst alpha, each inverted by 255 - v, v + (v >> 7); logic op; else copy. BP_BLEND bit 11 (subtract
+//             in the docs) does nothing, as measured on a Wii
 //   dst alpha alpha = the constant (BP_CONST_ALPHA bit 8)
 //   dither    RGBA6 / RGB565 only: v + (bayer << (k - 2)) - (v >> (8 - k)), k = the bits dropped (2 or 3)
 //   encode    by the EFB format; the write mask is applied by the caller (crl_tpe)
@@ -59,7 +60,7 @@ module crl_pe (
     endcase
   endfunction
 
-  logic       blend, lop_en, sub, dith;
+  logic       blend, lop_en, dith;
   logic [2:0] sf, df;
   logic [3:0] lop;
   assign blend  = bm[0];
@@ -67,7 +68,6 @@ module crl_pe (
   assign dith   = bm[2] && (fmt == 3'd1 || fmt == 3'd2);
   assign df     = bm[7:5];
   assign sf     = bm[10:8];
-  assign sub    = bm[11];
   assign lop    = bm[15:12];
 
   logic [7:0]  s [4];
@@ -112,14 +112,13 @@ module crl_pe (
         d[3] = 8'hFF;
       end
     endcase
-    // blend / subtract / logic
+    // blend / logic
     for (int c = 0; c < 4; c++) begin
       acc = 18'd0;
       bv  = 10'd0;
-      if (blend && sub) o[c] = d[c] > s[c] ? d[c] - s[c] : 8'd0;
-      else if (blend) begin
+      if (blend) begin
         acc = {10'd0, s[c]} * {9'd0, bfac(sf, s[c], d[c], s[3], d[3], 1'b1)}
-            + {10'd0, d[c]} * {9'd0, bfac(df, s[c], d[c], s[3], d[3], 1'b0)} + 18'd128;
+            + {10'd0, d[c]} * {9'd0, bfac(df, s[c], d[c], s[3], d[3], 1'b0)};
         bv  = acc[17:8];
         o[c] = bv > 10'd255 ? 8'hFF : bv[7:0];
       end else if (lop_en) o[c] = lop8(lop, s[c], d[c]);

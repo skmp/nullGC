@@ -1,5 +1,6 @@
 //triangle setup , tile binning , the per pixel fixed point model (the spec is in setup.h)
 #include "setup.h"
+#include "fog.h"
 #include "gc/gx/gx_regs.h"
 #include "gc/gx/xf/xf_fp.h"
 #include <stddef.h>
@@ -461,6 +462,14 @@ u32 gx_px_z(const gx_prim* p, s32 px, s32 py)
 	return gx_z_clamp(addw(pl_at(&p->z, PL_QX(p, px), PL_QY(p, py)), o));
 }
 
+void gx_px_zf(const gx_prim* p, s32 px, s32 py, u32 zf[6])
+{
+	s64 o[4];
+	for (u32 i = 0; i < 4; i++)
+		o[i] = gx_pl_ofs(gx_s64(p->z.sx), gx_s64(p->z.sy), GX_PL_Z, i);
+	gx_fz_set(zf, pl_at(&p->z, PL_QX(p, px), PL_QY(p, py)), o);
+}
+
 s32 gx_px_color(const gx_prim* p, u32 c, u32 j, s32 px, s32 py)
 {
 	const gx_plc* l = &p->c[c][j];
@@ -488,138 +497,4 @@ void gx_px_tc(const gx_prim* p, u32 t, s32 px, s32 py, s32 out[2])
 		u32 k = p->tk[j] >> (t * 4) & 15;
 		out[j] = aff ? gx_tc_aff(v[j], k) : gx_tc_mul(v[j], v[2] < 0, r, e, k);
 	}
-}
-
-//fog
-const u32 gx_fog_t[21] = {
-	0,
-	0x5A82799A,
-	0x6BA27E65,
-	0x75606374,
-	0x7A92BE8B,
-	0x7D41D96E,
-	0x7E9F0606,
-	0x7F4F08AE,
-	0x7FA765AD,
-	0x7FD3AB29,
-	0x7FE9D3A9,
-	0x7FF4E959,
-	0x7FFA748E,
-	0x7FFD3A3F,
-	0x7FFE9D1E,
-	0x7FFF4E8E,
-	0x7FFFA747,
-	0x7FFFD3A4,
-	0x7FFFE9D2,
-	0x7FFFF4E9,
-	0x7FFFFA74,
-};
-
-#define ZE_LIM ((s64)1 << 48)
-
-//min(v 2^k , 2^48) , k < 0 : v >> -k
-static s64 shl_sat(u64 v, s32 k)
-{
-	if (k < 0)
-		return k <= -64 ? 0 : (s64)(v >> -k);
-	if (!v)
-		return 0;
-	if (k > 48 || v > ((u64)ZE_LIM >> k))
-		return ZE_LIM;
-	return (s64)(v << k);
-}
-
-void gx_fog_setup(gx_fog* f, const gx_snap* st)
-{
-	const u32* bp = st->bp;
-	u32 a = bp[BP_FOG0], c = bp[BP_FOG0 + 3];
-	f->type = (c >> 21) & 7;
-	if (f->type == 1 || f->type == 3)
-		f->type = 0;
-	f->ortho = (c >> 20) & 1;
-	f->as = (a >> 19) & 1;
-	f->ae = (a >> 11) & 0xFF;
-	f->am = f->ae ? 2048 + (a & 0x7FF) : 0;
-	u32 ce = (c >> 11) & 0xFF;
-	s64 cv = ce ? shl_sat(2048 + (c & 0x7FF), (s32)ce - 118) : 0;
-	f->c = ((c >> 19) & 1) ? -cv : cv;
-	f->bmag = (s32)(bp[BP_FOG0 + 1] & 0xFFFFFF);
-	f->bsh = bp[BP_FOG0 + 2] & 31;
-	f->range = (bp[BP_FOG_RANGE] >> 10) & 1;
-	f->center = (s32)(bp[BP_FOG_RANGE] & 0x3FF);
-	for (u32 i = 0; i < 10; i++)
-		f->k[i] = (bp[BP_FOG_RANGE_K + i / 2] >> ((i & 1) * 12)) & 0xFFF;
-	u32 fc = bp[BP_FOG_COLOR];
-	f->clr[0] = (fc >> 16) & 255;
-	f->clr[1] = (fc >> 8) & 255;
-	f->clr[2] = fc & 255;
-}
-
-//2^(-x / 2^20) in 1.31
-static u32 exp2n(u32 x)
-{
-	u64 g = 1u << 31;
-	for (u32 j = 1; j <= 20; j++)
-		if ((x >> (20 - j)) & 1)
-			g = (g * gx_fog_t[j]) >> 31;
-	return (u32)(g >> (x >> 20));
-}
-
-u32 gx_fog_factor(const gx_fog* f, s32 x, s32 ofs_x, u32 z)
-{
-	s64 ze;
-	bool inf = false;
-	if (f->ortho)
-		ze = shl_sat((u64)f->am * z, (s32)(f->ae + f->bsh) - 142);
-	else
-	{
-		s32 den = f->bmag - (s32)(z >> f->bsh);
-		s32 k = (s32)f->ae - 94;
-		if (den <= 0)
-		{
-			ze = ZE_LIM;
-			inf = true;
-		}
-		else if (k < 0)
-			ze = shl_sat(f->am / (u32)den, k);
-		else
-		{
-			s32 kk = k < 40 ? k : 40;
-			ze = shl_sat(((u64)f->am << kk) / (u32)den, k - kk);
-		}
-	}
-	if (f->as && !inf)
-		ze = -ze;
-	if (f->range)
-	{
-		s32 d = x + ofs_x - f->center;
-		d = d < 0 ? -d : d;
-		u32 i = (u32)d >> 5;
-		ze = (ze * (s64)f->k[i > 9 ? 9 : i]) >> 8;
-	}
-	s64 fv = ze - f->c;
-	u32 fr = fv<0 ? 0 : fv>(1 << 20) ? 1 << 20
-	                                 : (u32)fv;
-	u32 inv = (1 << 20) - fr, xx;
-	switch (f->type)
-	{
-	case 2:
-		return (fr * 256 + (1 << 19)) >> 20;
-	case 4:
-		xx = fr * 8;
-		break;
-	case 5:
-		xx = (u32)(((u64)fr * fr) >> 20) * 8;
-		break;
-	case 6:
-		xx = inv * 8;
-		break;
-	case 7:
-		xx = (u32)(((u64)inv * inv) >> 20) * 8;
-		break;
-	default:
-		return 0;
-	}
-	u32 r = (exp2n(xx) + (1 << 22)) >> 23;
-	return f->type < 6 ? 256 - r : r;
 }

@@ -2,10 +2,10 @@
 //tev stage -> pe -> efb) , read back through the cpu efb aperture (color + z) :
 //top left fill rule (edges through pixel centers , the quad's diagonal once) , scissor , scissor offset ,
 //z lequal w/ and w/o update , early vs late z around a failing alpha test , blend src alpha / inv src alpha ,
-//subtract , logic xor , rgba6 + dst alpha + the pe alpha read modes , linear fog
+//subtract (does nothing) , logic xor , rgba6 + dst alpha + the pe alpha read modes , linear fog
 //no oracle (gc hardware) ; register layouts from public gx register descriptions (yagcd) , expected values
-//worked out by hand : the documented blend (s * a + d * (1 - a) , rounded) , subtract (d - s) , fog
-//(linear , ortho : the fraction is the window z) , early z updates z before the alpha test (sdk docs)
+//worked out by hand : the blend (s * a + d * (1 - a) , cut) , subtract (measured on a
+//wii : the bit does nothing) , fog (linear , ortho : the fraction is the window z) , early z updates z before the alpha test (sdk docs)
 //ngc-no-oracle
 //ngc-args: --gx-inline
 #include "test.h"
@@ -115,19 +115,19 @@
 	R_PIX 44, 215, 105, 0
 	R_Z 45, 215, 105, 0x100001
 
-	//blend over (100 150 200) : (200 100 50 a 64) src alpha / inv src alpha -> 125 138 163 (200/4 + 300/4 ,
-	//25 + 112.5 , 12.5 + 150 rounded) , subtract -> d - s = 0 50 150 , logic xor -> 172 242 250
+	//blend over (100 150 200) : (200 100 50 a 64) src alpha / inv src alpha -> 125 137 162 (200/4 + 300/4 ,
+	//25 + 112.5 , 12.5 + 150 cut) , subtract w/ factors one one -> the sum 255 250 250 , logic xor -> 172 242 250
 	R_RECT 300.0, 100.0, 330.0, 110.0, -1.0, 0x6496C8FF
 	GX_BP 0x41, 0x18 | 1 | (4 << 8) | (5 << 5)
 	R_RECT 300.0, 100.0, 310.0, 110.0, -1.0, 0xC8643240
-	GX_BP 0x41, 0x18 | 1 | (1 << 11)
+	GX_BP 0x41, 0x18 | 1 | (1 << 11) | (1 << 8) | (1 << 5)
 	R_RECT 310.0, 100.0, 320.0, 110.0, -1.0, 0xC8643240
 	GX_BP 0x41, 0x18 | 2 | (6 << 12)
 	R_RECT 320.0, 100.0, 330.0, 110.0, -1.0, 0xC8643240
 	GX_BP 0x41, 0x18
 	R_DONE
-	R_PIX 46, 305, 105, 0x7D8AA3
-	R_PIX 47, 315, 105, 0x003296
+	R_PIX 46, 305, 105, 0x7D89A2
+	R_PIX 47, 315, 105, 0xFFFAFA
 	R_PIX 48, 325, 105, 0xACF2FA
 
 	//rgba6_z24 , dst alpha 0xC0 : a 48 (6 bit) , r 63 , g 32 , b 0 ; peeks widen 6 -> 8 bits by bit
@@ -146,7 +146,7 @@
 	GX_BP 0x43, 0
 
 	//linear fog , orthographic : a = 1.0 (0x3F800 , the top of the single) , c = 0 , shift 0 : the fog fraction
-	//is z / 2^24 = 0.5 at 0x800000 , black + fog color (200 100 0) / 2 -> 100 50 0
+	//is z / 2^24 = 0.5 at 0x800000 , F 128 is used as 129 / 256 , black + fog color (200 100 0) -> 101 50 0
 	GX_BP 0xEE, 0x3F800
 	GX_BP 0xEF, 0
 	GX_BP 0xF0, 0
@@ -155,6 +155,6 @@
 	R_RECT 500.0, 100.0, 510.0, 110.0, -8388608.0, 0x000000FF
 	GX_BP 0xF1, 0
 	R_DONE
-	R_PIX 52, 505, 105, 0x643200
+	R_PIX 52, 505, 105, 0x653200
 
 	TEST_END

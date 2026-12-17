@@ -1,6 +1,6 @@
 # The GX rasterizer, as measured
 
-From the vertex to pixels: the transform unit's arithmetic, lighting, texture coordinate generation, clipping, the triangle setup, the per pixel values and the texture filter. `src/gc/gx/xf`, `src/gc/gx/setup` and `src/gc/gx/tex` implement what is described here, and every renderer uses them or the same integers.
+From the vertex to the copied image: the transform unit's arithmetic, lighting, texture coordinate generation, clipping, the triangle setup, the per pixel values, the texture filter, the TEV, fog, blending and the EFB copies. `src/gc/gx/xf`, `setup`, `tex`, `tev` and `sw` implement what is described here, and every renderer uses them or the same integers. The exact steps and tables are in [GX_PIXEL.md](GX_PIXEL.md).
 
 **Measured on one Wii. No GameCube has confirmed any of it.** The rules come from captures of our own test scenes only.
 
@@ -131,6 +131,70 @@ Given the s17.7 texel coordinates of a 2x2 quad:
 
 Only RGBA8 textures in RAM were measured.
 
+## TEV
+
+a, b and c are the low 8 bits of their source, d is the whole signed 11 bit value.
+
+- `l = a (256 - c9) + b c9`, `c9 = c + (c >> 7)`.
+- Scale 1, 2, 4 (n = 0, 1, 2): `((d + bias) << n) + (((+-l << n) + 128) >> 8)`. The rounding comes after the sign.
+- Scale 1/2: `(d + bias +- (l >> 8)) >> 1`. Nothing is rounded.
+- The last stage leaves the unit as its **low 8 bits**. An unclamped result wraps, also for the alpha test.
+- The constants 7/8, 6/8 and 5/8 are 223, 191 and 159. The others are 32 k (8/8 is 255).
+- Compares add c or 0 to d.
+
+Indirect texturing:
+
+- The offset is the **high** bits of the texel for the 5, 4 and 3 bit formats (`v >> 3, 4, 5`). The bump alpha is the rest, shifted to the top of 8 bits. The 8 bit format uses `v & 0xF8`.
+- A matrix gives `(m0 s + m1 t + m2 u) 2^(e - 20)` in 1/128 texels, floored. Only 5 bits of e work.
+- The dynamic matrices first cut the coordinate to 11 bits, s8.2 texels.
+- The wrap is applied to the coordinate, then the offset and the previous stage's result are added.
+
+## Fog
+
+The fog has one factor for a whole 2x2 quad. Numbers are 12 bit mantissas and products are cut to 12 bits. `src/gc/gx/setup/fog.h` has every step.
+
+- z: if the triangle covers all 4 pixels, the plane at the quad's center. Otherwise the plane at one of the covered pixels, by a fixed table. Both add 1/2 and floor. Covered means after the scissor and after early z. Pixels killed by the alpha test or late z count.
+- With a z texture: the smallest texel of the covered pixels. In add mode the floor of the center's z is added to it.
+- Perspective: `den = (b - (z >> shift)) & 0xFFFFFF`. It **wraps** when z is past b. Then a times `round(2^23 / den)`, from den's top 12 bits. An exact divide does not match.
+- Orthographic: `a z`, with z's top 12 bits. The shift is not used.
+- Range adjust: K is interpolated between the registers, which are 32 pixels apart. It is 1 at the center. K = 0 acts as 1/16.
+- Types 1, 2 and 3 are all linear. The exponential ones use a 256 entry table.
+- The 8 bit factor F blends as `F9 = F + (F >> 7)`, `(c (256 - F9) + fog F9 + 128) >> 8`, on r, g and b.
+
+## Blend and dither
+
+- `min(255, (s fs + d fd) >> 8)`, one sum, **not rounded**. A factor f is used as `f + (f >> 7)`.
+- The subtract bit (BP 0x41 bit 11) **does nothing**, with any factors, blending on or off. This is a surprise, because public register lists call it subtract. Two independent checks on the console agree, and nullGC follows them. A game that uses the bit has not been tried.
+- Dither for RGBA6: `(v + m - (v >> 6)) >> 2`, m = 0 2 / 3 1.
+
+## EFB copies
+
+In this order:
+
+1. Vertical filter on r, g, b: `((p (c0 + c1) + t (c2 + c3 + c4) + n (c5 + c6)) >> 6) & 511`, then at most 255. Without the clamp bits the lines above and below are the EFB's, outside the rectangle.
+2. Gamma, for texture copies too. Selection 3 is 2.2, the same as 2.
+3. y, u, v.
+4. Texture: the 2x2 box averages the stored bytes, cut. XFB: u and v are `(left + 2 even + odd) >> 2`, and the first pair uses its even pixel as left.
+5. XFB y scale: output line i is at `t = i s` and lerps the bytes of source lines `t >> 8` and the next one. There are `(h - 1) 256 / s + 1` lines.
+
+Bits 4-6 of BP 0x52 are the texture format. In the first four (I4, I8, IA4, IA8) bit 3 stores red instead of y. Bits 15 and 16 do nothing.
+
+| Pixel unit | nullGC against the captures |
+|---|---|
+| TEV, held out | 0 of 1,351,648 px |
+| blend, logic ops, dither, held out | 0 of 2,027,472 px |
+| TEV lerp and alpha blend, every combination of inputs | 0 of 12,164,832 px |
+| TEV and blend, the scenes the rules were made with | 0 of 7,434,064 px, without two scenes that read undefined color channels |
+| fog, held out (h2) | 0 of 3,717,032 px |
+| fog, the other scenes | 0 of 14,294,704 px, without f15 and scenes with readbacks in another format |
+| fog f15, register corner cases | 1,280 of 208,640 px: one triangle, a sum past the exponent range |
+| a second, independent set of scenes (TEV, blend, fog) | 0 of 7,434,064 px |
+| copies, held out | 0 of 968,484 bytes, 25 of 280 copies read a line outside the EFB and are left out |
+| copies, the independent set's 720 | 0 of 2,478,893 values |
+| indirect, held out | 72 of 2,703,296 px, all at texel boundaries of the texture coordinate |
+
+The software renderer, its generic path, 4 threads and the WebGPU backend give the same 86,425,120 values on these scenes.
+
 ## Unknown
 
 Not measured, so nullGC's behavior is a choice:
@@ -140,13 +204,16 @@ Not measured, so nullGC's behavior is a choice:
 - 1 - 2^-24 on s and t for a vertex with a matrix index or with lit colors from registers, one texture coordinate and one texgen. nullGC leaves them as they are.
 - light factors outside the range of a 32 bit float.
 - when the transform unit reads its memory. On the Wii a state write right after a draw can still change the last vertices in flight; nullGC draws them with the old state.
-- alpha of the efb, the second color channel, 16 bit z and antialiasing.
+- the second color channel, 16 bit z and antialiasing.
+- copies and blending of RGB565, copies of z, copies with an odd rectangle, y scale above 256, and the field mode bits. nullGC uses the RGB8 copy steps for RGB565 and keeps its older format table for z.
+- fog with the field mask, with a z texture's bias, with a = 0 and a denominator of 0 (seen once), or with a sum past the exponent range (one case gave 0, nullGC gives the maximum).
 - mip levels past the 1x1 one. nullGC stays at the last level.
 - w = 0, infinities, NaN and denormals.
 - what the hardware does past its own internal widths.
 
 Known and not modeled:
 
+- A bump alpha source in TEV stage 0 misplaces quads on the console. nullGC draws them in place.
 - Other sample positions are **partly measured**: BP 1-4 move the sample, and captures x3, x4 and a2 show where axis-aligned edges fall then. Sloped edges and some ties are unexplained, attributes were not measured. nullGC always samples the center.
 - The scissor limit in the table. A guess is a 14 bit limit, 12 x 1365 = 16380. The usual 342 offset never gets there.
 - One line, (7911, 8214) to (7805, 8292) in 1/12 pixel, width 8, aspect bit on. The Wii drops one of its two triangles.

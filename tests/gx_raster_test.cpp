@@ -1,6 +1,6 @@
 //gx sw renderer , raster + pe : fill rule (shared edges hit once , both windings) , scissor + offset ,
 //tile binning , perspective correct attributes , z compare modes / update / early vs late , blend factors ,
-//subtract , logic ops , update masks , dst alpha , efb formats , dither , fog types + range adjust
+//subtract (does nothing) , logic ops , update masks , dst alpha , efb formats , dither , fog types + range adjust
 //the backend is driven directly w/ hand made su triangles and a test shader (sw_shade_hook : color 0 , z ,
 //alpha below a threshold killed) , expected values worked out by hand from the register descriptions
 //(see sw/*.cpp headers for the documented choices)
@@ -10,6 +10,7 @@
 #include "gc/gx/gx.h"
 #include "gc/gx/gx_cp.h"
 #include "gc/gx/sw/sw_int.h"
+#include "gc/gx/setup/fog.h"
 #include <math.h>
 
 static int fails;
@@ -30,6 +31,7 @@ static void bp(u32 r, u32 v)
 static void shade(const gx_quad* in, gx_quad_out* o)
 {
 	o->mask = in->mask;
+	o->zf = gx_fog_z(in->zf, in->mask);
 	for (u32 i = 0; i < 4; i++)
 	{
 		for (u32 c = 0; c < 4; c++)
@@ -346,30 +348,31 @@ static void fill(u32 v)
 
 static void t_blend()
 {
-	//src alpha / inv src alpha : (200 100 50 a 64) over (100 150 200) -> 125 138 163 (the exact mix rounded)
+	//src alpha / inv src alpha : (200 100 50 a 64) over (100 150 200) -> 125 137 162 : the factors 64 and 191 + 1 ,
+	//one sum , cut
 	st_default();
 	fill(100 << 16 | 150 << 8 | 200);
 	bp(BP_BLEND, 0x18 | 1 | 4 << 8 | 5 << 5);
 	rect(0, 0, 4, 4, 0xC8643240);
-	CHECK_EQ(px(1, 1), 125u << 16 | 138 << 8 | 163);
-	//dst color * src (multiply) : 200 * 100 / 255 = 78.4 -> 78 , 100 * 150 -> 58.8 -> 59 , 50 * 200 -> 39.2 -> 39
+	CHECK_EQ(px(1, 1), 125u << 16 | 137 << 8 | 162);
+	//dst color * src (multiply) : 200 * 100 / 255 = 78.4 -> 78 , 100 * 150 -> 58.98 -> 58 , 50 * 200 -> 39.2 -> 39
 	st_default();
 	fill(100 << 16 | 150 << 8 | 200);
 	bp(BP_BLEND, 0x18 | 1 | 2 << 8 | 0 << 5);
 	rect(0, 0, 4, 4, 0xC8643240);
-	CHECK_EQ(px(1, 1), 78u << 16 | 59 << 8 | 39);
+	CHECK_EQ(px(1, 1), 78u << 16 | 58 << 8 | 39);
 	//one / one saturates
 	st_default();
 	fill(100 << 16 | 150 << 8 | 200);
 	bp(BP_BLEND, BLEND_ADD);
 	rect(0, 0, 4, 4, 0xC8643240);
 	CHECK_EQ(px(1, 1), 255u << 16 | 250 << 8 | 250);
-	//subtract : d - s clamped , wins over the factors
+	//subtract : does nothing , the same as one / one (two checks on a wii)
 	st_default();
 	fill(100 << 16 | 150 << 8 | 200);
 	bp(BP_BLEND, 0x18 | 1 | 1 << 11 | 1 << 8 | 1 << 5);
 	rect(0, 0, 4, 4, 0xC8643240);
-	CHECK_EQ(px(1, 1), 0u << 16 | 50 << 8 | 150);
+	CHECK_EQ(px(1, 1), 255u << 16 | 250 << 8 | 250);
 	//logic ops (blend off)
 	for (u32 op = 0; op < 16; op++)
 	{
@@ -454,7 +457,7 @@ static void t_blend()
 	bp(BP_CONST_ALPHA, 0);
 	bp(BP_BLEND, 0x18 | 1 | 6 << 8 | 0 << 5);
 	rect(0, 0, 4, 4, 0xFCFCFCFC);
-	//252 * 131 + 128 >> 8 = 129 -> 32 (6 bit)
+	//252 * 131 >> 8 = 128 -> 32 (6 bit)
 	CHECK_EQ(px(1, 1), 32u << 18 | 32 << 12 | 32 << 6 | 32);
 	//rgb8 has no alpha , dst alpha reads 255 : inv dst alpha is 0
 	st_default();
@@ -524,11 +527,10 @@ static u32 fogf(f32 f)
 static void t_fog()
 {
 	//ortho , a 1 , c 0 , shift 0 : fog = z / 2^24 , 0x800000 -> 0.5
-	const u32 want[8] = { 0, 0, 100, 0, 188, 150, 13, 50 };
-	for (u32 type = 2; type < 8; type++)
+	//200 * f >> 8 rounded , f 129 129 129 241 193 15 63 (gx_setup_test)
+	const u32 want[8] = { 0, 101, 101, 101, 188, 151, 12, 49 };
+	for (u32 type = 1; type < 8; type++)
 	{
-		if (type == 3)
-			continue;
 		st_default();
 		bp(BP_FOG0, fogf(1.0f));
 		bp(BP_FOG0 + 1, 0);
@@ -544,18 +546,19 @@ static void t_fog()
 	bp(BP_FOG0 + 3, 1 << 20 | 2 << 21);
 	bp(BP_FOG_COLOR, 200 << 16 | 100 << 8 | 0);
 	rect(0, 0, 4, 4, 0x000000FF, (f32)0x800000);
-	CHECK_EQ(px(1, 1), 100u << 16 | 50 << 8);
+	CHECK_EQ(px(1, 1), 101u << 16 | 50 << 8);
 	//c shifts it : f = 0.5 - 0.25
 	bp(BP_FOG0 + 3, fogf(0.25f) | 1 << 20 | 2 << 21);
 	rect(0, 0, 4, 4, 0x000000FF, (f32)0x800000);
 	CHECK_EQ(px(1, 1) >> 16, 50);
-	//ortho b shift : a 0.25 * 2^2 * 0.5 = 0.5
+	//the shift does nothing in ortho : a 0.25 * 0.5 = 0.125 , f 32
 	bp(BP_FOG0, fogf(0.25f));
 	bp(BP_FOG0 + 2, 2);
 	bp(BP_FOG0 + 3, 1 << 20 | 2 << 21);
 	rect(0, 0, 4, 4, 0x000000FF, (f32)0x800000);
-	CHECK_EQ(px(1, 1) >> 16, 100);
-	//range adjust : center 100 , k[0] 1.0 , k[1] 2.0 , z 0.25 : 0.25 at x 100 , 0.5 at x 140
+	CHECK_EQ(px(1, 1) >> 16, 25);
+	//range adjust : center 100 , K 1 at 32 pixels , 2 at 64 , z 0.25 : 0.25 at x 100 , 41 pixels off (quad 140 , 141)
+	//K = (256 * 23 + 512 * 9 + 16) >> 5 = 328 , f = 656 >> 3 = 82
 	st_default();
 	bp(BP_FOG0, fogf(1.0f));
 	bp(BP_FOG0 + 3, 1 << 20 | 2 << 21);
@@ -566,7 +569,8 @@ static void t_fog()
 		bp(BP_FOG_RANGE_K + i, 256 | 256 << 12);
 	rect(96, 0, 144, 4, 0x000000FF, (f32)0x400000);
 	CHECK_EQ(px(100, 1) >> 16, 50);
-	CHECK_EQ(px(140, 1) >> 16, 100);
+	CHECK_EQ(px(140, 1) >> 16, 64);
+	CHECK_EQ(px(141, 0) >> 16, 64);
 	//perspective , the sdk's parameters for near 1 far 100 , fog 10 .. 50 , eye depth 30 -> 0.5
 	f64 n = 1, f = 100, s = 10, e = 50;
 	f64 a = f * n / ((f - n) * (e - s)), b = f / (f - n), c = s / (e - s);
@@ -593,6 +597,33 @@ static void t_fog()
 	rect(0, 0, 4, 4, 0x000000FF, (f32)floor(zs * 16777216 + 0.5));
 	u32 r = px(1, 1) >> 16;
 	CHECK(r >= 99 && r <= 101);
+	//one z a quad : z = 2^18 x + 2^15 , f = 4 x + 1/2 : the center's x for all 4 pixels , a quad cut by the scissor :
+	//its pixel's x
+	st_default();
+	bp(BP_FOG0, fogf(1.0f));
+	bp(BP_FOG0 + 3, 1 << 20 | 2 << 21);
+	bp(BP_FOG_COLOR, 255 << 16);
+	bp(BP_SCISSOR_TL, 342 | (342 + 3) << 12);
+	tri(V(0, 0, 0xFF, 32768), V(64, 0, 0xFF, 16777216.0f + 32768), V(0, 64, 0xFF, 32768));
+	CHECK_EQ(px(2, 0), 0);
+	//x 3.5 : 14 , the center 5 : 20
+	CHECK_EQ(px(3, 0) >> 16, 14);
+	CHECK_EQ(px(3, 1) >> 16, 14);
+	CHECK_EQ(px(4, 0) >> 16, 20);
+	CHECK_EQ(px(5, 0) >> 16, 20);
+	CHECK_EQ(px(4, 1) >> 16, 20);
+	//killed pixels still count
+	kill_below = 128;
+	st_default();
+	kill_below = 128;
+	bp(BP_FOG0, fogf(1.0f));
+	bp(BP_FOG0 + 3, 1 << 20 | 2 << 21);
+	bp(BP_FOG_COLOR, 255 << 16);
+	tri(V(0, 0, 0xFF, 32768), V(64, 0, 0x00, 16777216.0f + 32768), V(0, 64, 0xFF, 32768));
+	CHECK_EQ(px(32, 0), 0);
+	CHECK_EQ(px(31, 0) >> 16, 124);
+	CHECK_EQ(px(30, 0) >> 16, 124);
+	kill_below = 0;
 }
 
 static int gx_raster_tests()
