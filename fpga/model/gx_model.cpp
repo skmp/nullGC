@@ -18,7 +18,7 @@ static void bad(const char* what)
 
 static void usage()
 {
-	printf("usage: gx_model --fuzz n [--seed n] [-v] : setup , planes , the texture unit , pe and copy unit vs the sw renderer\n");
+	printf("usage: gx_model --fuzz n [--seed n] [-v] : setup , planes , tev , fog , the texture unit , pe and copy unit vs the sw renderer\n");
 	printf("usage: gx_model --mults : multipliers of the setup unit , the isp and the tsp\n");
 	printf("usage: gx_model file.ngv [-q] [-v] [--perf] [--cov] [--frames] [--tex-kb n] [--tex-ways n] [--tex-q n] [--tex-out n]\n"
 	       "       [--ddr-lat n] [--sdram-bpc x] [--tev-par n] [--batch-max n] [--spanq n] [--state-slots n] [--mhz x]\n");

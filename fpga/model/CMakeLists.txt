@@ -1,6 +1,6 @@
 #c model of the tile engine (docs/fpga/MODEL.md) : gx_model runs golden vectors (fpga/common , GOLDEN.md) through it
-#and compares every expected output . it links the reference tev combiner and the setup per pixel functions from
-#ngc_core (COMMANDS.md 13) , nothing else of the emulator
+#and compares every expected output . it links the register decode of tev and fog and the reciprocal tables from
+#ngc_core (COMMANDS.md 13) , the fuzz the functions it compares with , nothing else of the emulator
 add_library(fpga_model STATIC mdl.h mdl_num.h mdl_cmd.cpp mdl_pl.cpp mdl_su.cpp mdl_isp.cpp mdl_tsp.cpp mdl_tev.cpp mdl_fog.cpp mdl_tex.cpp mdl_copy.cpp mdl_fuzz.cpp)
 target_link_libraries(fpga_model PUBLIC gold_read ngc_core)
 add_executable(gx_model gx_model.cpp)

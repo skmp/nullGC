@@ -1,8 +1,8 @@
 #pragma once
 #include "types.h"
 
-//multipliers as the fpga has them (cyclone v : a block is one 27x27 or two 18x18) , every product of the setup unit ,
-//the isp walker and the tsp attribute unit goes through mul() , which counts it and checks that the operands fit their
+//multipliers as the fpga has them (cyclone v : a block is one 27x27 or two 18x18) , every product of
+//the units goes through mul() , which counts it and checks that the operands fit their
 //ports . a port width : n signed bits , -n unsigned . adders , shifts and products by constants aren't counted
 enum
 {

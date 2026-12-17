@@ -1,6 +1,6 @@
 //differential fuzz (gx_model --fuzz n) : the model's setup unit and plane evaluation against setup.cpp on random
-//triangles (slivers , lines , extreme depths and coordinates) , its tev against tev.cpp , fog factor against fog.cpp , its texture unit , pe and copy unit against the sw renderer's
-//functions (tex_sample , sw_pe_quad , sw_copy) on random state , the parts homebrew programs leave out (every
+//triangles (slivers , lines , extreme depths and coordinates) , its tev , fog , texture unit , pe and copy unit against
+//tev_shade , gx_fog_factor , tex_sample , sw_pe_quad , sw_copy on random state , the parts homebrew programs leave out (every
 //texture format , tlut format , wrap / filter / mip mode , level outside ram , blend / subtract / logic , dither ,
 //dst alpha , fog , efb formats , every copy format , box filter , gamma , y scale , z source , intensity , clears
 //w/ pending tiles) . needs the emulator's guest ram and sw backend (gc_init) for the sw side
@@ -57,7 +57,7 @@ static void fuzz_tex(mdl* m, tex_ctx* tx, u32 iters)
 			u32 m0 = rn(4) | rn(4) << 2 | rn(2) << 4 | rn(8) << 5 | rn(2) << 8 | (bias & 0xFF) << 9;
 			u32 lo = rn(4) ? 0 : rn(160), hi = rn(3) ? rn(176) : 0xFF;
 			if (full && rn(2))
-				lo = 0, hi = 160, m0 = (m0 & ~0xE0u) | (rn(2) ? 6 : 5) << 5;
+				lo = 0, hi = 160, m0 = (m0 & ~0xE0u) | (rn(2) ? 6 : 5) << 5, m0 = rn(2) ? (m0 & ~0x1FE00u) | 0x80 << 9 : m0;//bias -128
 			u32 m1 = lo | hi << 8;
 			u32 tm = rn(3) == 0;
 			u32 pa = rn(8) ? rn(rsz) & ~31u : rsz - (rn(64) << 5);
@@ -82,7 +82,7 @@ static void fuzz_tex(mdl* m, tex_ctx* tx, u32 iters)
 			s32 bs = (s32)rn(1 << 17) - (1 << 16), bt = (s32)rn(1 << 17) - (1 << 16);
 			if (!rn(8))
 				bs *= 128, bt *= 128;
-			u32 ext = rn(16);//0 : anywhere , 1 : the lod's end , steps of up to 1024 texels
+			u32 ext = rn(16);//3 : rho 2^20 .. 2^21 ; 0 : anywhere , 1 : the lod's end , steps of up to 1024 texels
 			if (ext == 1)
 				sc = (s32)(1024u << GX_TC_FRAC >> rn(3)) - (s32)rn(3), bs = (s32)rn(1 << 17), bt = (s32)rn(1 << 17);
 			for (u32 i = 0; i < 4; i++)
@@ -91,6 +91,8 @@ static void fuzz_tex(mdl* m, tex_ctx* tx, u32 iters)
 				c[i][1] = bt + (s32)(i >> 1) * sc + (s32)rn(1 + sc / 4);
 				if (ext == 1)
 					c[i][0] = bs + (s32)(i & 1) * sc, c[i][1] = bt;
+				else if (ext == 3)
+					c[i][0] = (bs >> 4) + (s32)(i & 1) * ((1 << 20) + (sc & 0xFFFFF)), c[i][1] = bt;
 				else if (ext == 2)//from one end to the other
 					c[i][0] = i == 1 ? (1 << 24) - 1 : -(1 << 24), c[i][1] = bt;
 				else if (!ext)
@@ -224,6 +226,30 @@ static void rthin(gx_tri* t, gx_rs* rs)
 		for (u32 k = 0; k < 3; k++)
 			x[k] = w[k * 2], y[k] = w[k * 2 + 1];
 	}
+	//half of a widened line , up to 255 outside : the same attributes along each end
+	u32 end[3] = { 0, 1, 2 };
+	if (!rn(6))
+	{
+		bool far = rn(2);
+		s32 ax = far ? (s32)rn(2) : (s32)rn(GX_SU_MAX + 1), ay = far ? (s32)rn(2) : (s32)rn(GX_SU_MAX + 1);
+		s32 bx = far ? GX_SU_MAX - (s32)rn(2) : (s32)rn(GX_SU_MAX + 1), by = far ? GX_SU_MAX - (s32)rn(2) : (s32)rn(GX_SU_MAX + 1);
+		s32 w = rn(2) ? 1 + (s32)rn(255) : (1 << rn(8)) + 1;
+		bool wy = abs(bx - ax) > abs(by - ay);
+		u32 h = rn(2);
+		for (u32 k = 0; k < 3; k++)
+		{
+			//a- a+ b+ , a- b+ b-
+			bool b = k + h > 1, p = h ? k == 1 : k > 0;
+			x[k] = (b ? bx : ax) + (wy ? 0 : p ? w
+			                                   : -w);
+			y[k] = (b ? by : ay) + (!wy ? 0 : p ? w
+			                                    : -w);
+			end[k] = b;
+		}
+		end[1] = end[1] == end[0] ? 0 : 1;
+		end[2] = end[2] == end[0] ? 0 : end[2] == end[1] ? 1
+		                                                 : 2;
+	}
 	//a window on one of the vertices or between two
 	u32 a = rn(3), b = rn(3);
 	s32 f = (s32)rn(5), cx = (x[a] * f + x[b] * (4 - f)) / 48, cy = (y[a] * f + y[b] * (4 - f)) / 48;
@@ -254,6 +280,13 @@ static void rthin(gx_tri* t, gx_rs* rs)
 	if (big)
 		for (u32 i = 0; i < 16; i++)
 			rs->tcs[i >> 1][i & 1] = 1024;
+	for (u32 k = 1; k < 3; k++)
+		if (end[k] != k)
+		{
+			s32 vx = t->v[k].x, vy = t->v[k].y;
+			t->v[k] = t->v[end[k]];
+			t->v[k].x = vx, t->v[k].y = vy;
+		}
 }
 
 static u32 su_px, su_tri;
@@ -381,9 +414,9 @@ static void fuzz_su(u32 iters)
 //the products of one triangle , one prim in a tile , one pixel , by what it has
 void mdl_mults()
 {
-	static const char* nm[] = { "no attributes", "1 color", "1 texcoord , w 1", "1 texcoord , divide" };
+	static const char* nm[] = { "no attributes", "1 color", "1 texcoord , w 1", "1 texcoord , divide", "2 texcoords , w 1", "2 texcoords , divide" };
 	printf("products (18x18 + 27x27) : setup unit , isp start a tile , tsp start a tile , a textured pixel's divide\n");
-	for (u32 i = 0; i < 4; i++)
+	for (u32 i = 0; i < 6; i++)
 	{
 		gx_tri t;
 		gx_rs rs;
@@ -391,16 +424,19 @@ void mdl_mults()
 		memset(&rs, 0, sizeof(rs));
 		rs.sc_x1 = rs.sc_y1 = 31;
 		rs.ncol = i == 1;
-		rs.ntex = i >= 2;
-		rs.tcs[0][0] = rs.tcs[0][1] = 64;
+		rs.ntex = i / 2;
+		rs.tcs[0][0] = rs.tcs[0][1] = rs.tcs[1][0] = rs.tcs[1][1] = 64;
 		for (u32 k = 0; k < 3; k++)
 		{
 			t.v[k].x = k == 1 ? 384 : 0;
 			t.v[k].y = k == 2 ? 384 : 0;
-			t.v[k].w = i == 3 ? (f32)(1 + k) : 1;
-			t.v[k].tex[0][0] = (f32)(k + 1) * 0.3f;
-			t.v[k].tex[0][1] = (f32)(k + 1) * 0.7f;
-			t.v[k].tex[0][2] = 1;
+			t.v[k].w = i & 1 ? (f32)(1 + k) : 1;
+			for (u32 c = 0; c < 2; c++)
+			{
+				t.v[k].tex[c][0] = (f32)(k + 1) * 0.3f;
+				t.v[k].tex[c][1] = (f32)(k + 1) * 0.7f;
+				t.v[k].tex[c][2] = 1;
+			}
 		}
 		memset(&mdl_ms, 0, sizeof(mdl_ms));
 		gx_prim p;
@@ -593,6 +629,9 @@ static void fuzz_tev(u32 iters)
 		if (!rn(3))//exponents games use
 			for (u32 i = 0; i < 9; i++)
 				st.bp[BP_IND_MTX + i] = (st.bp[BP_IND_MTX + i] & 0x3FFFFF) | (i % 3 == 2 ? 1u : rn(4)) << 22;
+		if (!rn(4))//the largest sums
+			for (u32 i = 0; i < 9; i++)
+				st.bp[BP_IND_MTX + i] = (st.bp[BP_IND_MTX + i] & 0xC00000) | (rn(8) ? 0x3FF : 0x400) | (rn(2) ? 0x3FF : 0x400) << 11;
 		for (u32 i = 0; i < 16; i++)
 			st.tevreg[i >> 3][i & 7] = (rnd() ^ rnd() << 12) & 0xFFFFFF;
 		st.seq = it + 1;
@@ -676,6 +715,9 @@ static void fuzz_copy(mdl* m, u32 iters)
 		memset(&st, 0, sizeof(st));
 		u32 x0 = rn(8) ? rn(640) : rn(1024), y0 = rn(8) ? rn(528) : rn(1024);
 		u32 w = rn(4) ? 1 + rn(64) : 1 + rn(rn(2) ? 640 : 1024), h = rn(4) ? 1 + rn(64) : 1 + rn(rn(2) ? 528 : 1024);
+		bool tall = !rn(16);//the line position's last bit
+		if (tall)
+			w = 1 + rn(16), h = 1024;
 		u32 dst = rn(8) ? rn(rsz) & ~31u : rsz - (rn(256) << 5);
 		st.bp[BP_COPY_SRC] = x0 | y0 << 10;
 		st.bp[BP_COPY_SIZE] = (w - 1) | (h - 1) << 10;
@@ -699,6 +741,11 @@ static void fuzz_copy(mdl* m, u32 iters)
 		st.bp[BP_BLEND] = rnd() & 0x18;
 		st.bp[BP_ZMODE] = rnd() & 0x10;
 		st.bp[BP_COPY] = rnd() & 0x1CFFB;
+		if (tall)
+		{
+			st.bp[BP_COPY_YSCALE] = rn(2) ? 256 : 256 - rn(8);
+			st.bp[BP_COPY] = (st.bp[BP_COPY] & ~0x800u) | 0x4400;
+		}
 		sw_copy(&st);
 		mdl_copy(m, &st);
 		//guest ram around the destination , the efb
