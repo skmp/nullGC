@@ -441,8 +441,8 @@ static void run_segment(mdl* m, const u32* w, u32 n)
 			//attributes are fetched only for prims w/ pixels through the isp
 			if (m->perf[P_ISP_PX] > a0)
 			{
-				m->perf[P_PRIM_BYTES] += (12 * ncol + 9 * ntex) * 4;
-				m->perf[P_DDR_RD] += (12 * ncol + 9 * ntex) * 4;
+				m->perf[P_PRIM_BYTES] += (12 * ncol + 18 * ntex) * 4;
+				m->perf[P_DDR_RD] += (12 * ncol + 18 * ntex) * 4;
 			}
 			m->perf[P_DDR_RD] += 21 * 4;
 		}

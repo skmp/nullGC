@@ -3,6 +3,7 @@
 file(GLOB NGC_UNIT_SRC CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/*.cpp ${CMAKE_CURRENT_SOURCE_DIR}/*.h)
 add_executable(ngc_unit ${NGC_UNIT_SRC})
 target_link_libraries(ngc_unit ngc_core gold_read)
+target_compile_definitions(ngc_unit PRIVATE NGC_TEST_DATA="${CMAKE_CURRENT_SOURCE_DIR}/data")
 add_test(NAME ngc_unit COMMAND ngc_unit)
 set_tests_properties(ngc_unit PROPERTIES LABELS unit)
 #the dynarec (src/gc/jit) : nir core , the op / sequence / program differential fuzz (interpreter vs lift + irint) of the
@@ -22,6 +23,6 @@ if(NGC_JIT_X64)
 endif()
 if(NGC_GX_WEBGPU)
 	#the webgpu backend's unit tests alone (skip w/o an adapter) , for the webgpu label
-	add_test(NAME ngc_unit_webgpu COMMAND ngc_unit gx_webgpu gx_wgpu_raster gx_wgpu_tev gx_wgpu_tex gx_wgpu_copy)
+	add_test(NAME ngc_unit_webgpu COMMAND ngc_unit gx_webgpu gx_wgpu_raster gx_wgpu_tev gx_wgpu_tex gx_wgpu_copy gx_wii)
 	set_tests_properties(ngc_unit_webgpu PROPERTIES LABELS webgpu SKIP_REGULAR_EXPRESSION "no adapter , skipped")
 endif()

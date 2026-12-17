@@ -9,7 +9,7 @@
 //readers skip types they don't know
 
 #define GV_MAGIC 0x56474E4E//"NNGV"
-#define GV_VERSION 1
+#define GV_VERSION 2//2 : plane prim records
 
 enum
 {

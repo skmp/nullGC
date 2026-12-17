@@ -1,5 +1,5 @@
 //gx efb -> texture copies , supervisor : an 8x8 efb area in 4 quadrants (red , green / blue , white) drawn
-//through the pipe at z 0x123456 , copied to ram (bp 0x52 , texture) and read back (uncached) in the gx
+//through the pipe at z 0x123457 , copied to ram (bp 0x52 , texture) and read back (uncached) in the gx
 //texture block layouts : rgba8 (4x4 , a r then g b) , rgb565 , rgb5a3 , i8 (intensity) , ia8 (intensity) ,
 //the 2x box downscale , z copies (pe format z24) as z24x8 , z16 , z8m
 //no oracle (gc hardware) ; texture formats + tiling from public gx texture descriptions (yagcd) , the copy
@@ -24,7 +24,7 @@
 	T_EE_OFF
 	GX_FIFO_INIT FIFO, FIFO_SIZE
 	R_SETUP
-	//z always + update , z 0x123456 (vertex z 0x123456 - 2^24)
+	//z always + update , vertex z 0x123456 - 2^24 -> z 0x123457 (gx_raster.inc)
 	GX_BP 0x40, 1 | (7 << 1) | (1 << 4)
 	R_RECT 0.0, 0.0, 4.0, 4.0, -15584170.0, 0xFF0000FF
 	R_RECT 4.0, 0.0, 8.0, 4.0, -15584170.0, 0x00FF00FF
@@ -33,7 +33,7 @@
 	GX_BP 0x40, 0
 	R_DONE
 	CHECK 1, r3, 1
-	R_Z 2, 7, 7, 0x123456
+	R_Z 2, 7, 7, 0x123457
 
 	//rgba8 : 2 blocks a row (128 bytes) , block = 16 a r pairs then 16 g b pairs
 	GX_EFB_COPY 0, 0, 8, 8, TEX, 128, TF(6)
@@ -90,7 +90,7 @@
 	GX_EFB_COPY 0, 0, 8, 8, TEX, 128, TF(6)
 	R_DONE
 	R_RAM16 50, TEX, 0xFF12
-	R_RAM16 51, TEX + 32, 0x3456
+	R_RAM16 51, TEX + 32, 0x3457
 	GX_EFB_COPY 0, 0, 8, 8, TEX, 64, TF(3)
 	R_DONE
 	R_RAM16 52, TEX, 0x1234

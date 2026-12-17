@@ -7,7 +7,8 @@
 //  xf (xf/) : gx_vtx -> transform , lighting , texgen -> primitive assembly , clip , cull -> gx_tri (su space)
 //  backend (backend.h , null / sw/) : gx_tri + gx_snap , efb copies , tmem loads , peek/poke
 //  sw backend : raster (sw/) -> gx_quad -> tev (tev/ , samples through tex/) -> gx_quad_out -> pe/efb (sw/)
-//all float math is plain ieee single (no fma contraction , -ffp-contract=off) so every host gets the same bits
+//all float math is plain ieee single (no fma contraction , -ffp-contract=off) , or the xf's truncating 24 bit floats
+//(xf/xf_fp.h , integers inside) , so every host gets the same bits
 
 //canonical vertex , what the vertex loader produces for one vertex
 //attributes the vcd doesn't have are left as documented in vtx/vtx.h (the xf reads XF_INVTXSPEC for what's there)
@@ -25,18 +26,20 @@ struct gx_vtx
 };
 
 //screen space vertex , what the xf hands to the rasterizer
-//su space : the setup unit's coordinates , the +342 bias of the viewport/scissor regs included ,
-//GX_SU_FRAC fraction bits (12.4) , pixel (px , py) covers [px , px+1) , its center is px + 0.5
-//efb pixel = su - 342 + ... : the rasterizer applies the scissor offset (BP_SCISSOR_OFS) , see sw/
-#define GX_SU_FRAC 4
-#define GX_SU_ONE (1 << GX_SU_FRAC)
+//su space : the setup unit's coordinates , 1/12 px , the +342 bias of the viewport/scissor regs included , pixel px
+//covers [12 px , 12 px + 12) , its sample is at 12 px + 6 . the xf clamps to 0 .. GX_SU_MAX (14 bits) , only the
+//corners of a widened line / point can be up to 255 outside
+//efb pixel = su - 342 + ... : the rasterizer applies the scissor offset (BP_SCISSOR_OFS) , see setup/
+#define GX_SU_ONE 12
+#define GX_SU_HALF 6
+#define GX_SU_MAX 16383
 #define GX_SU_BIAS 342
 struct gx_svtx
 {
-	s32 x, y;//su space , 12.4
-	f32 z;//window z , 0 .. 0xFFFFFF (24 bit units , not clamped , not perspective corrected)
-	f32 w;//clip space w (> 0 after clipping) , attributes are interpolated perspective correct w/ 1/w
-	f32 clr[2][4];//lit colors r g b a , 0-255
+	s32 x, y;//su space , 1/12 px
+	f32 z;//window z , 24 bit units , setup takes floor(z) clamped to 0 .. 0xFFFFFF
+	f32 w;//clip space w (> 0 after clipping) , only the texcoords are perspective correct (1/w)
+	f32 clr[2][4];//lit colors r g b a , setup takes floor(c) clamped to 0-255
 	f32 tex[8][3];//s , t , q after texgen / post transform , not divided by q , not scaled to texels
 };
 

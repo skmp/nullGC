@@ -1,5 +1,6 @@
 #pragma once
 #include "gold_read.h"
+#include "mdl_num.h"
 #include "gc/gx/gx_types.h"
 #include "gc/gx/gx_regs.h"
 #include "gc/gx/setup/setup.h"
@@ -10,11 +11,14 @@
 //c model of the clipper-rtl-lite tile engine (docs/fpga/MODEL.md) : consumes the COMMANDS.md stream (golden
 //vectors , gold_read) , bit exact vs the sw renderer , cycle approximate . structured like the rtl :
 //  mdl_cmd.cpp  command processor , segment / tile sequencer , tile buffers , lazy clears , aperture
+//  mdl_pl.cpp   plane evaluation : the isp's edge / z walker , the tsp's attributes and texcoord divide , w/ the port
+//               widths and the multipliers they take (mdl_num.h)
 //  mdl_isp.cpp  isp : coverage , depth , batch tag buffer , cutter -> span queue (pixel credits) , late z drain
 //  mdl_tsp.cpp  tsp : span -> quads , attributes , tev (the linked reference combiner) ; pe : late z , fog ,
 //               blend / logic , dst alpha , dither , format , write mask -> tile buffer
 //  mdl_tex.cpp  texture unit : map state , lod , wrap , texel addresses , line cache (data) , decode , queue timing
 //  mdl_copy.cpp copy unit : efb -> xfb / texture , clears
+//  mdl_su.cpp   a triangle setup unit , not in the command stream (the arm does the setup) : fuzzed and counted only
 //functional and timing are kept apart : every unit computes its bits in order , and a clock for when it
 //would have them (the timing never changes a bit)
 
@@ -225,6 +229,26 @@ struct mdl_span
 	double t;//emitted
 };
 
+//a plane at a quad of the tile being run (mdl_pl.cpp) : value , steps per quad , the 4 pixels' offsets , 2^-15 units
+struct mdl_pi
+{
+	u64 v, dx, dy, o[4];
+};
+#define MDL_ZW 48//bits of a z plane
+//isp : edges and z of a pixel row , lanes x = 0 .. 31 of the tile
+struct mdl_walk
+{
+	u32 e[3], dx[3], dy[3];
+	mdl_pi z;
+	s32 y;
+};
+//tsp : a prim's attributes at the tile's first quad
+struct mdl_att
+{
+	u32 ncol, ntex;
+	mdl_pi z, c[2][4], t[8][3];
+};
+
 //a prim reference of the tile being run
 struct mdl_prim
 {
@@ -270,6 +294,8 @@ struct mdl
 	std::vector<u32> batch;//prim indices of the open batch
 	u32 bkey_fmt, bkey_wm;
 	std::vector<mdl_prim> prims;
+	mdl_att at;//the prim the tsp is at
+	u32 at_prim;//~0 : none
 	//state slots
 	std::vector<mdl_state> st;
 	u64 st_use;
@@ -313,6 +339,17 @@ void mdl_tile_flush(mdl* m, u32 t);//materialize pending state into sdram
 void mdl_tile_get(const mdl* m, u32 t, u32* c, u32* z);//32x32 w/ pending applied
 void mdl_tile_set(mdl* m, u32 t, const u32* c, const u32* z);//resync (inexact segments)
 
+//mdl_pl.cpp
+void mdl_walk_start(mdl_walk* w, const gx_prim* p, s32 X0, s32 y);//tile left edge , first row
+u32 mdl_walk_row(const mdl_walk* w, const gx_prim* p, u32 z[32]);//the lanes inside the 3 edges (bbox not applied) , their z
+void mdl_walk_next(mdl_walk* w);
+void mdl_att_start(mdl_att* a, const gx_prim* p, s32 X0, s32 Y0);
+void mdl_att_quad(const mdl_att* a, const gx_prim* p, u32 qx, u32 qy, u32 mask, gx_quad* q);//q->z , clr , tc
+u32 mdl_rcp21(u32 q);//floor(2^41 / q) , q 21 bits
+
+//mdl_su.cpp : gx_prim_setup's bits (z planes : the low 48 , sign extended)
+bool mdl_su_prim(const gx_rs* rs, const gx_tri* t, gx_prim* p);
+
 //mdl_isp.cpp
 void mdl_isp_tile_begin(mdl* m);
 void mdl_isp_prim(mdl* m, u32 pi);
@@ -330,6 +367,7 @@ void mdl_pe_px(mdl* m, const mdl_state* s, u32 x, u32 y, const u8* in, u32 z);
 //mdl_fuzz.cpp : differential fuzz of the texture unit , pe and copy unit vs the sw renderer's functions , the
 //features the homebrew vectors don't reach . returns the failures
 u32 mdl_fuzz(u32 iters, u32 seed, bool verbose);
+void mdl_mults();//prints the products a triangle , a prim in a tile and a pixel take
 
 //mdl_tex.cpp
 void mdl_tex_setup(mdl_map* mp, const gx_snap* st, u32 n, const mdl* m);

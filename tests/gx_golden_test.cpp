@@ -49,8 +49,8 @@ static gx_svtx V(f64 x, f64 y, f32 s, f32 t, f32 z)
 {
 	gx_svtx v;
 	memset(&v, 0, sizeof(v));
-	v.x = (s32)floor((x + 342) * 16 + 0.5);
-	v.y = (s32)floor((y + 342) * 16 + 0.5);
+	v.x = (s32)floor((x + 342) * 12 + 0.5);
+	v.y = (s32)floor((y + 342) * 12 + 0.5);
 	v.z = z;
 	v.w = 1;
 	for (u32 c = 0; c < 4; c++)

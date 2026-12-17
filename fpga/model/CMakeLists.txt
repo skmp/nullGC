@@ -1,7 +1,7 @@
 #c model of the tile engine (docs/fpga/MODEL.md) : gx_model runs golden vectors (fpga/common , GOLDEN.md) through it
 #and compares every expected output . it links the reference tev combiner and the setup per pixel functions from
 #ngc_core (COMMANDS.md 13) , nothing else of the emulator
-add_library(fpga_model STATIC mdl.h mdl_cmd.cpp mdl_isp.cpp mdl_tsp.cpp mdl_tex.cpp mdl_copy.cpp mdl_fuzz.cpp)
+add_library(fpga_model STATIC mdl.h mdl_num.h mdl_cmd.cpp mdl_pl.cpp mdl_su.cpp mdl_isp.cpp mdl_tsp.cpp mdl_tex.cpp mdl_copy.cpp mdl_fuzz.cpp)
 target_link_libraries(fpga_model PUBLIC gold_read ngc_core)
 add_executable(gx_model gx_model.cpp)
 target_link_libraries(gx_model fpga_model)
@@ -40,7 +40,14 @@ add_test(NAME model_unit COMMAND sh -c "NGC_GOLD_OUT=\"$3\" $2 \"$1\" gx_golden 
 set_tests_properties(model_unit PROPERTIES LABELS "unit;fpga" TIMEOUT 300
 	PASS_REGULAR_EXPRESSION "gx_model: .* : 0 mismatches" FAIL_REGULAR_EXPRESSION "gx_model: [^\n]* : [1-9][0-9]* mismatches")
 
-#differential fuzz of the texture unit , pe and copy unit vs the sw renderer (every format and mode , the parts the
-#homebrew vectors don't reach)
+#the scenes captured on a wii (tests/gx_wii_test.cpp : clipped and tiny triangles , slivers , lines , perspective texture
+#coordinates , mips) through the model
+add_test(NAME model_wii COMMAND sh -c "NGC_GOLD_WII=\"$3\" $2 \"$1\" gx_wii > /dev/null && $2 \"$4\" \"$3\" ; r=$? ; rm -f \"$3\" ; exit $r" sh
+	$<TARGET_FILE:ngc_unit> "${mdl_emu}" ${CMAKE_CURRENT_BINARY_DIR}/model_wii.ngv $<TARGET_FILE:gx_model>)
+set_tests_properties(model_wii PROPERTIES LABELS "unit;fpga" TIMEOUT 300
+	PASS_REGULAR_EXPRESSION "gx_model: .* : 0 mismatches" FAIL_REGULAR_EXPRESSION "gx_model: [^\n]* : [1-9][0-9]* mismatches")
+
+#differential fuzz of the setup unit and the planes vs setup.cpp , the texture unit , pe and copy unit vs the sw renderer
+#(every format and mode , the parts the homebrew vectors don't reach)
 add_test(NAME model_fuzz COMMAND ${CMAKE_CROSSCOMPILING_EMULATOR} $<TARGET_FILE:gx_model> --fuzz 400)
 set_tests_properties(model_fuzz PROPERTIES LABELS "unit;fpga" TIMEOUT 600 PASS_REGULAR_EXPRESSION "gx_model fuzz: .* : 0 failures")

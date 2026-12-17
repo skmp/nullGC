@@ -5,44 +5,63 @@
 //triangle setup , 32x32 tile binning and the per pixel fixed point model (module setup/ , gx thread) ,
 //shared by every renderer : the sw backend runs the per pixel functions below , the webgpu backend
 //uploads the gx_prim records + tile lists and its wgsl does the same integer math (gx/webgpu/wgsl/raster.wgsl) ,
-//the fpga will too . setup (per triangle) may use floats (plain ieee , no fma) , every per pixel step is
-//integer and only needs 32 bit ops + 64 bit add/sub/shift/compare , 32x32->64 multiplies and 64/32 divides
-//(two 32 bit limbs on the gpu) , so all renderers give the same bits
+//the fpga will too . everything here is integer (the vertex floats are taken apart bit by bit) : per triangle 32x32->64
+//multiplies , per pixel adders (+ shifts , clamps) and for a texcoord w/ a perspective divide one reciprocal and two
+//products , so all renderers give the same bits
+//
+//the model is what a wii does , measured (docs/hw/GX_RASTER.md : what is exact on held out data , what isn't , no
+//gamecube has confirmed it) : coverage , z , colors bit exact , texcoords exact when w is equal , w/ a divide close .
+//marked (*) : not measured , our choice
 //
 //reads : snapshot bp : BP_SCISSOR_TL/BR/OFS , BP_GENMODE (texgens , colors) , BP_TC_SCALE ; fog : BP_FOG* ,
 //BP_FOG_RANGE*
 //
-//coordinates : efb pixels , efb = su pixel - scissor offset (2 * BP_SCISSOR_OFS , x bits 0-9 , y 10-19) ,
-//scissor BP_SCISSOR_TL/BR (su pixels , +342 bias , inclusive) , compared before the offset
+//coordinates : su (gx_types.h) , 1/12 px . efb pixel = su pixel - scissor offset (2 * BP_SCISSOR_OFS , x bits 0-9 , y
+//10-19 , so always even : su and efb quads are the same) , scissor BP_SCISSOR_TL/BR (su pixels , +342 bias , inclusive) ,
+//compared before the offset
 //
-//edges : e_k = (b - a) x (p - a) for the edge a -> b opposite vertex k , p the pixel center (px * 16 + 8 ,
-//12.4) , counter clockwise after setup (a clockwise triangle swaps v1 , v2) . a pixel is in when every
-//e_k + bias_k >= 0 (bias -1 unless top/left : top left fill rule) . the vertices are inside the guard band
-//(xf , 0-2047 su pixels + line widths) , so for any pixel of the bbox +- 1 |e_k| < 2^31 and the area
-//A = e0 + e1 + e2 < 2^31 : an edge value is e_ref + dx * (px - x0) + dy * (py - y0) in 32 bit two's
-//complement (intermediate wrap is harmless , the result fits)
+//coverage : the sample is the pixel center , 12 px + 6 . e_k = (b - a) x (p - a) for the edge a -> b opposite vertex k
+//(v1 , v2 swapped when the area is negative) , a pixel is in when every e_k + bias_k >= 0 (bias -1 unless top/left : top
+//left fill rule) . for any pixel of the bbox +- 1 |e_k| < 2^31 : an edge value is e_ref + dx (px - x0) + dy (py - y0) in
+//32 bit two's complement (intermediate wrap is harmless , the result fits)
 //
-//attributes (pixel p , edge values e_k) :
-//  z (linear in screen space) : Z_k = window z * 16 rounded (clamped +-2^26) , Nz = sum e_k Z_k (s64) ,
-//    z = clamp((divs(Nz , A , 2^30) + 8) >> 4 , 0 , 0xFFFFFF)
-//  perspective weights : b_k = e_k n_k (s64) , n_k = round(2^30 wmin / w_k) (1 .. 2^30 , all 1 when some
-//    w <= 0 : linear) ; s = max(0 , bits(max |b_k|) - 29) , bn_k = b_k >> s (arithmetic) , D = sum bn_k ;
-//    D <= 0 (outside the triangle) : the same w/ b_k = e_k , still <= 0 : bn = (1 , 0 , 0)
-//  colors : C_k = round(clamp(color , 0 , 255) * 256) , c = clamp((divs(sum bn_k C_k , D , 2^30) + 128) >> 8 ,
-//    0 , 255)
-//  texcoords (s/q , t/q in texels , BP_TC_SCALE folded in) : per triangle and coordinate one exponent Es puts
-//    max |s_k scale_s| , |t_k scale_t| , |q_k| in [2^29 , 2^30) , q gets Eq = Es + dsh , dsh = min(the shift
-//    that puts max |q_k| in [2^29 , 2^30) - Es , 15) (q all 0 : 0) ; S_k = round(s_k scale_s 2^Es) , T_k alike ,
-//    Q_k = round(q_k 2^Eq) ; Ns = sum bn_k S_k , Nq = sum bn_k Q_k (s64) ; Nq = 0 -> 0 ; else (signs so Nq > 0)
-//    sh = max(0 , bits(Nq) - 31) , d = Nq >> sh , n = Ns 2^dsh >> sh (sh < dsh : Ns clamped to +-2^47 first) ;
-//    n >= d 2^17 -> 2^24 - 1 , n < -d 2^17 -> -2^24 ,
-//    else clamp((floor(n 2^13 / d) + 1) >> 6 , -2^24 , 2^24 - 1) : s17.7 texels (GX_TC_FRAC) , the + 1 at 13
-//    fraction bits makes values the truncations left a hair below a 1/128 step land on it . q's own exponent
-//    keeps projective coordinates far from 0 accurate (s/q ~R texels : error ~R^2 2^-45 texel , one shared
-//    exponent gave ~R^2 2^-31) ; a power of 2 q gives the same bits as one shared exponent
-//  precision : extreme w ratios over a triangle (~1e6 and up : the n_k >= 1 clamp , the 29 bit weights drop
-//    low bits of the small terms) cost up to ~10/128 texel on rare pixels , far below anything visible
-//  divs(n , d , lim) = clamp(floor(n / d) , -lim , lim) , d > 0 ; bits(v) = 0 for 0 , else floor(log2 v) + 1
+//planes : v0 is the triangle's first vertex (the original order , not swapped) , (xk , yk) su 1/12 px
+//  A = (x1 - x0)(y2 - y0) - (x2 - x0)(y1 - y0) , ex = floor(log2 |A|) , m = sign(A) gx_rcp_su(|A| as 1.24 , lower bits
+//  dropped) , w(n) = (n m) >> 15 (2^-(ex + 10)) , d1 = q1 - q0 , d2 = q2 - q0 ,
+//  nx = d1 w(y2 - y0) + d2 w(y0 - y1) , ny = d1 w(x0 - x2) + d2 w(x1 - x0) ,
+//  slopes Sx = nx >> (ex - 5) , Sy alike : 2^-15 q a 1/12 px (>> : floor , a negative count shifts left)
+//  constant b (1/2 q) = 2 q0 + ((-Sx x0 - Sy y0) >> 14) , colors use 2^-31 slopes : ((-nx >> (ex - 21)) x0 ..) >> 30
+//  z , colors , at su pixel (X , Y) , from the center of its quad :
+//    v = (b + o) / 2 + Sx 12 (X | 1) + Sy 12 (Y | 1) , o = (+-6 (Sx >> c) +-6 (Sy >> c)) >> (14 - c) , + for odd X / Y ,
+//    c = 10 for z , 11 for colors ; the value is floor(v) clamped to 0 .. 0xFFFFFF , 0-255
+//    q : floor(window z) clamped , floor(color) clamped , 8 bits . colors are linear in screen space
+//  texcoords , at the center of the quad's even pixel :
+//    v = (b + o) / 2 + Sx (12 (X & ~1) + 6) + Sy (12 (Y & ~1) + 6) , o = (12 (X & 1) (Sx >> 3) + 12 (Y & 1) (Sy >> 3)) >> 11
+//a gx_pl / gx_plc is a plane in 2^-15 units at the bbox's first quad : k (the value w/o o) , Sx , Sy , so for quad (i , j) from
+//there v = k + 24 i Sx + 24 j Sy + (o << 14) , all mod 2^64 (mod 2^32 for colors) , >> 15 at the end . (o << 14) is
+//(+-6 (Sx & ~(2^c - 1)) +-6 ..) & ~0x3FFF
+//widths : su 14 bits , deltas 15 + sign , |A| 29 , m 25 + sign , w 25 + sign , nx 52 , slopes up to 2^54 (z , texcoords :
+//an area of 1/144 px2) , 2^37 (colors : stored mod 2^32) . at covered pixels |v| < 2^47 for z and texcoords (the weights'
+//cut can put a sliver's plane 2^31 z units off) , < 2^31 for colors (2^16 levels off at most) , so z needs 48 bit adders ,
+//colors 32 ; texcoords of uncovered pixels (lod) can need 60 on such slivers (64 here) . what the hw does past its own
+//widths isn't known
+//
+//texcoords (s/q , t/q in texels , the BP_TC_SCALE size n folded in) , plane integers per coordinate (s , t apart) :
+//  no divide (GX_PF_TCA : w the same at the 3 vertices and q too) : q 1 : exact on the wii . else s rcp(q) for s (*)
+//    T = trunc(|s| 2^20) , only the top 24 bits from |s| = 16 up , u = the weight of its last bit there (1 below) ,
+//    P = T n for s >= 0 , -(T + u) n for s < 0 (0 for T = 0) , 18 integer bits of it stay : s wraps to +-131072 texels ,
+//    K = 14 - max(0 , floor(log2(max |s n| , wrapped)) - 9) fraction bits (7 at least) , hi = min(15 , K + 2) ,
+//    S = (P >> (20 - hi)) - (P > 0) , then >> (hi - K)
+//    s17.7 texels = plane >> (K + 8) , when the largest wrapped |s n| is 65536 or more >> (K + 9) , so half the
+//    coordinate : tk has K + 1 then , the pixels do nothing special
+//  else W_k = rcp(w_k) , Q_k = W_k q_k (q != 1 : (*) , s t q first scaled by a power of 2 , the largest |q| in (0.5 , 1]) ,
+//    W , Q scaled by one power of 2 so that the largest |Q| is in (0.5 , 1] ,
+//    s' = T , (T + u) for s < 0 , times W cut to 24 bits , to 2^-28 , K from max |s n W| , hi = K + 6 (19 max) ,
+//    S = the same floor / - 1 from 2^-28 (P = 0 : -1) ; the q plane is trunc(Q 2^24) . the wrap and the half of 65536
+//    texels up are only measured w/o a divide , here they go by s n W (*)
+//    per pixel : qm = |q| cut to 21 bits , r = floor(2^41 / qm) , s17.7 = floor((s >> 14) r 2^..) (gx_px_tc) , q = 0 : 0
+//    approximate : 0.07% of the wii's pixels differ by a rounding step (held out , docs/hw/GX_RASTER.md)
+//  s17.7 results saturate to +-2^24 (*)
 //every pixel of a covered 2x2 quad gets the 4 pixels' attributes (outside ones extrapolated , tex lod)
 
 #define GX_TILE 32
@@ -66,39 +85,45 @@ static INLINE bool gx_rs_empty(const gx_rs* rs)
 	return rs->sc_x0 > rs->sc_x1 || rs->sc_y0 > rs->sc_y1;
 }
 
+//planes , 2^-15 units , k at the bbox's first quad (x0 & ~1 , y0 & ~1) , slopes a 1/12 px
+struct gx_pl
+{
+	u32 k[2], sx[2], sy[2];//64 bits , lo hi
+};
+struct gx_plc
+{
+	s32 k, sx, sy;
+};
+
 //one triangle , all integers (u32 words , the gpu reads them as is , GX_PRIM_W_* offsets)
 #define GX_PF_NTEX 0x0F//flags bits 0-3 : texcoords
 #define GX_PF_NCOL_SH 4//4-5 : colors
-#define GX_PF_LINEAR 0x40//no usable w : linear weights
 #define GX_PF_TC0 0x100//bit 8 + t : texcoord t is 0 everywhere
+#define GX_PF_TCA 0x10000//bit 16 + t : texcoord t has no divide (its q plane is 0)
 struct gx_prim
 {
-	s32 x0, y0, x1, y1;//pixel bbox , efb , scissored , inclusive ; (x0 , y0) is the reference pixel
+	s32 x0, y0, x1, y1;//pixel bbox , efb , scissored , inclusive ; (x0 , y0) is the edges' reference pixel
 	s32 e[3];//edge k at the reference pixel's center
 	s32 dx[3], dy[3];//edge k step per pixel
 	u32 bias;//bit k : edge k is not top/left (needs e_k >= 1)
-	u32 area;//e0 + e1 + e2 > 0
 	u32 st;//backend's state index (webgpu : the snapshot slot)
 	u32 flags;
-	u32 n[3];//perspective weights
-	s32 z[3];
-	s32 c[2][4][3];//[chan][r g b a][vertex]
-	s32 t[8][3][3];//[coord][s t q][vertex]
-	u32 tsh;//bits t * 4 + 0-3 : texcoord t's q exponent - its s , t exponent (0-15)
+	gx_pl z;
+	gx_plc c[2][4];//[chan][r g b a]
+	u32 tk[2];//K (+ 1 : halved) , 4 bits : texcoord t's s at bit t * 4 of tk[0] , t of tk[1]
+	gx_pl t[8][3];//[coord][s t q]
 };
 #define GX_PRIM_WORDS (sizeof(gx_prim) / 4)
 #define GX_PRIM_W_E 4
 #define GX_PRIM_W_DX 7
 #define GX_PRIM_W_DY 10
 #define GX_PRIM_W_BIAS 13
-#define GX_PRIM_W_AREA 14
-#define GX_PRIM_W_ST 15
-#define GX_PRIM_W_FLAGS 16
-#define GX_PRIM_W_N 17
-#define GX_PRIM_W_Z 20
-#define GX_PRIM_W_C 23
-#define GX_PRIM_W_T 47
-#define GX_PRIM_W_TSH 119
+#define GX_PRIM_W_ST 14
+#define GX_PRIM_W_FLAGS 15
+#define GX_PRIM_W_Z 16
+#define GX_PRIM_W_C 22
+#define GX_PRIM_W_TK 46
+#define GX_PRIM_W_T 48
 
 //false : nothing to draw (degenerate , outside the scissor)
 bool gx_prim_setup(const gx_rs* rs, const gx_tri* t, gx_prim* p);
@@ -116,20 +141,85 @@ void gx_bins_free(gx_bins* b);
 //bins prims p[0 .. n)
 bool gx_bin(gx_bins* b, const gx_prim* p, u32 n);
 
-//per pixel (the reference model of the gpu code)
+//per pixel (the reference model of the gpu code) , efb pixels
 void gx_px_edges(const gx_prim* p, s32 px, s32 py, s32 e[3]);
 static INLINE bool gx_px_in(const gx_prim* p, const s32 e[3])
 {
 	return e[0] >= (s32)(p->bias & 1) && e[1] >= (s32)(p->bias >> 1 & 1) && e[2] >= (s32)(p->bias >> 2 & 1);
 }
-u32 gx_px_z(const gx_prim* p, const s32 e[3]);
-//normalized perspective weights , returns D
-s32 gx_px_weights(const gx_prim* p, const s32 e[3], s32 bn[3]);
-s32 gx_px_color(const s32 c[3], const s32 bn[3], s32 d);
-void gx_px_tc(const s32 t[3][3], const s32 bn[3], u32 dsh, s32 out[2]);
+u32 gx_px_z(const gx_prim* p, s32 px, s32 py);
+//channel c component j
+s32 gx_px_color(const gx_prim* p, u32 c, u32 j, s32 px, s32 py);
+//texcoord t , s17.7
+void gx_px_tc(const gx_prim* p, u32 t, s32 px, s32 py, s32 out[2]);
 
-s32 gx_divs(s64 n, s32 d, s32 lim);
-u32 gx_bits64(u64 v);
+static INLINE s64 gx_s64(const u32 v[2])
+{
+	return (s64)((u64)v[1] << 32 | v[0]);
+}
+
+//the offsets (o << 14) of a quad's pixels , c : the slope bits dropped
+static INLINE s64 gx_pl_ofs(s64 sx, s64 sy, u32 c, u32 i)
+{
+	u64 m = ~(((u64)1 << c) - 1);
+	u64 x = ((u64)sx & m) * 6, y = ((u64)sy & m) * 6;
+	return (s64)(((i & 1 ? x : 0 - x) + (i & 2 ? y : 0 - y)) & ~(u64)0x3FFF);
+}
+#define GX_PL_Z 10
+#define GX_PL_C 11
+//texcoords
+static INLINE s64 gx_pl_ofs_t(s64 sx, s64 sy, u32 i)
+{
+	u64 x = ((u64)sx & ~(u64)7) * 12, y = ((u64)sy & ~(u64)7) * 12;
+	return (s64)(((i & 1 ? x : 0) + (i & 2 ? y : 0)) & ~(u64)0x3FFF);
+}
+
+static INLINE u32 gx_z_clamp(s64 v)
+{
+	v >>= 15;
+	return v < 0 ? 0 : v > 0xFFFFFF ? 0xFFFFFF
+	                                : (u32)v;
+}
+static INLINE s32 gx_c_clamp(s32 v)
+{
+	v >>= 15;
+	return v < 0 ? 0 : v > 255 ? 255
+	                           : v;
+}
+
+//plane values -> s17.7 , no divide
+static INLINE s32 gx_tc_sat(s64 v)
+{
+	const s64 l = 1 << 24;
+	return (s32)(v < -l ? -l : v > l - 1 ? l - 1
+	                                     : v);
+}
+static INLINE s32 gx_tc_aff(s64 v, u32 k)
+{
+	return gx_tc_sat(v >> (k + 8));
+}
+//the divide : q's reciprocal (*e : its exponent , q != 0) , 21 bits (2^21 for a q of 2^n)
+static INLINE u32 gx_tc_rcp(s64 q, u32* e)
+{
+	u64 a = q < 0 ? 0 - (u64)q : (u64)q;
+	u32 n = 64 - (u32)__builtin_clzll(a);
+	*e = n;
+	//2^41 / qm , qm 21 bits : a quotient is never closer than 2^-21 under an integer , f64 gets every floor right
+	return (u32)(2199023255552.0 / (f64)(u32)(n > 21 ? a >> (n - 21) : a << (21 - n)));
+}
+//s / q : s a plane value w/ k fraction bits , r , e from gx_tc_rcp
+static INLINE s32 gx_tc_mul(s64 s, bool qneg, u32 r, u32 e, u32 k)
+{
+	const s64 l = (s64)1 << 40;
+	s >>= 14;
+	s = s < -l ? -l : s > l ? l
+	                        : s;
+	s = (qneg ? -s : s) * (s64)r;
+	s32 sh = (s32)(k + e) - 25;
+	if (sh >= 0)
+		return gx_tc_sat(s >> (sh > 63 ? 63 : sh));
+	return gx_tc_sat((s64)((u64)(s64)gx_tc_sat(s) << -sh));
+}
 
 //fog (pe , per pixel) :
 //  a , c (BP_FOG0 , +3) : sign 19 , exponent 11-18 , mantissa 0-10 : (-1)^s (2048 + m) 2^(e - 138) , e = 0 : 0

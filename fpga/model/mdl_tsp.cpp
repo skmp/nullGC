@@ -1,4 +1,4 @@
-//tsp : a span -> its quads -> attributes of all 4 pixels (gx_px_*) -> tev (tev_shade , the reference combiner ,
+//tsp : a span -> its quads -> attributes of all 4 pixels (mdl_att_*) -> tev (tev_shade , the reference combiner ,
 //its texture samples go to the model's texture unit) -> pe : late z (PEZ prims) , fog , blend / subtract / logic ,
 //dst alpha , dither , format encode , write mask merge into the tile buffer (sw_pe.cpp's pixel() , COMMANDS.md 6.6)
 #include "mdl.h"
@@ -257,10 +257,14 @@ double mdl_tsp_span(mdl* m, const mdl_span* sp)
 	const mdl_state* s = pr->s;
 	cur_st = s;
 	s32 X0 = (s32)(m->tile % MDL_TX) * MDL_TS, Y0 = (s32)(m->tile / MDL_TX) * MDL_TS;
-	u32 ncol = (p->flags >> GX_PF_NCOL_SH) & 3, ntex = p->flags & GX_PF_NTEX;
 	u32 bc = (s->nstages + m->c.tev_par - 1) / m->c.tev_par;
 	double done = sp->t;
 	m->perf[P_SPANS]++;
+	if (m->at_prim != sp->prim)
+	{
+		mdl_att_start(&m->at, p, X0, Y0);
+		m->at_prim = sp->prim;
+	}
 	for (u32 qx = 0; qx < 16; qx++)
 	{
 		u32 lo = (u32)(sp->mask >> (qx * 2)) & 3, hi = (u32)(sp->mask >> (32 + qx * 2)) & 3;
@@ -290,23 +294,7 @@ double mdl_tsp_span(mdl* m, const mdl_span* sp)
 		q.x = X0 + (s32)qx * 2;
 		q.y = Y0 + (s32)sp->row * 2;
 		q.mask = mask;
-		for (u32 i = 0; i < 4; i++)
-		{
-			s32 e[3], bn[3];
-			gx_px_edges(p, q.x + GX_QUAD_PX(i), q.y + GX_QUAD_PY(i), e);
-			q.z[i] = gx_px_z(p, e);
-			s32 d = gx_px_weights(p, e, bn);
-			for (u32 c = 0; c < ncol; c++)
-				for (u32 j = 0; j < 4; j++)
-					q.clr[c][i][j] = gx_px_color(p->c[c][j], bn, d);
-			for (u32 t = 0; t < ntex; t++)
-			{
-				if (p->flags & (GX_PF_TC0 << t))
-					q.tc[t][i][0] = q.tc[t][i][1] = 0;
-				else
-					gx_px_tc(p->t[t], bn, p->tsh >> (t * 4) & 15, q.tc[t][i]);
-			}
-		}
+		mdl_att_quad(&m->at, p, qx, sp->row, mask, &q);
 		//tev + texture unit
 		m->qreq.clear();
 		gx_quad_out o;

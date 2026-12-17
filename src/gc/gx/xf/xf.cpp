@@ -1,9 +1,12 @@
 //transform unit (module xf/) : position/normal transform , projection , lighting , texgen , post transform
 //register layouts from the public xf register descriptions (yagcd) , the lighting/texgen model as the gx
 //api documents it (channel ctrl , attenuation , diffuse fn , texgen kinds) . our own choices are marked
-//math : ieee single in a fixed order (-ffp-contract=off) , only sqrtf from libm , same bits on every host
+//math : positions (matrix , projection , viewport , clipper) in the hw's truncating 24 bit arithmetic (xf_fp.h , as
+//measured on a wii) ; lighting , normals and texgen weren't measured and are ieee single in a fixed order
+//(-ffp-contract=off) , only sqrtf from libm . same bits on every host
 #include "xf.h"
 #include "xf_int.h"
+#include "xf_fp.h"
 #include "gc/gx/gx_cp.h"
 #include <math.h>
 #include <stdlib.h>
@@ -143,6 +146,12 @@ static INLINE f32 row4(u32 a, const f32* v)
 	return xmem(a) * v[0] + xmem(a + 1) * v[1] + xmem(a + 2) * v[2] + xmem(a + 3) * v[3];
 }
 
+//the same for a position (w = 1) , the hw's arithmetic and order
+static INLINE f32 row_pos(u32 a, const f32* v)
+{
+	return xf_add(xf_add(xf_mul(v[0], xmem(a)), xf_mul(v[1], xmem(a + 1))), xf_add(xf_mul(v[2], xmem(a + 2)), xmem(a + 3)));
+}
+
 //3x3 normal matrix at a times v
 static void nrm_xf(u32 a, const f32* v, f32* o)
 {
@@ -272,8 +281,8 @@ static void texgen(const gx_vtx* v, const f32* pe, const f32* bt, const f32* tt,
 		if (ty == 2 || ty == 3)
 		{
 			const f32* c = &o->a[XV_C + (ty - 2) * 4];
-			t[0] = c[0] / 255.0f;
-			t[1] = c[1] / 255.0f;
+			t[0] = c[0] / 256.0f;
+			t[1] = c[1] / 256.0f;
 			t[2] = 1.0f;
 			continue;
 		}
@@ -330,27 +339,25 @@ static void xf_vertex(const gx_vtx* v, xf_vert* o)
 {
 	u32 pn = VCD_PNMTXIDX(d.vcd_lo) ? v->pnmtx & 63 : d.midx_a & 63;
 	u32 pm = XF_POS_MTX + pn * 4;
-	f32 p[4] = { v->pos[0], v->pos[1], v->pos[2], 1.0f };
 	f32 pe[3];
 	for (u32 r = 0; r < 3; r++)
-		pe[r] = row4(pm + r * 4, p);
+		pe[r] = row_pos(pm + r * 4, v->pos);
 	//projection , clip space z is -w (near) .. 0 (far)
 	f32* c = &o->a[XV_P];
 	const f32* pj = d.proj;
 	if (d.ortho)
 	{
-		c[0] = pj[0] * pe[0] + pj[1];
-		c[1] = pj[2] * pe[1] + pj[3];
-		c[2] = pj[4] * pe[2] + pj[5];
+		c[0] = xf_add(xf_mul(pj[0], pe[0]), pj[1]);
+		c[1] = xf_add(xf_mul(pj[2], pe[1]), pj[3]);
 		c[3] = 1.0f;
 	}
 	else
 	{
-		c[0] = pj[0] * pe[0] + pj[1] * pe[2];
-		c[1] = pj[2] * pe[1] + pj[3] * pe[2];
-		c[2] = pj[4] * pe[2] + pj[5];
+		c[0] = xf_add(xf_mul(pj[0], pe[0]), xf_mul(pj[1], pe[2]));
+		c[1] = xf_add(xf_mul(pj[2], pe[1]), xf_mul(pj[3], pe[2]));
 		c[3] = -pe[2];
 	}
+	c[2] = xf_add(xf_mul(pj[4], pe[2]), pj[5]);
 	//normal (+ binormal/tangent) to eye space , normal matrix (pn & 31)
 	u32 nm = XF_NRM_MTX + (pn & 31) * 3;
 	f32 n[3], bt[3], tt[3];
@@ -369,13 +376,14 @@ static void xf_vertex(const gx_vtx* v, xf_vert* o)
 		}
 		f32 vc[4], r[4];
 		for (u32 k = 0; k < 4; k++)
-			vc[k] = (f32)v->clr[ch][k] / 255.0f;
+			vc[k] = xf_mul((f32)v->clr[ch][k], 1.0f / 255.0f);
 		light(d.cctl[ch][0], ch, vc, pe, n, 0, 3, r);
 		light(d.cctl[ch][1], ch, vc, pe, n, 3, 4, r);
 		for (u32 k = 0; k < 4; k++)
-			oc[k] = r[k] * 255.0f;
+			oc[k] = r[k] * 256.0f;
 	}
 	texgen(v, pe, bt, tt, o);
+	xf_codes(o);
 }
 
 bool xf_init()

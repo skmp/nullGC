@@ -4,7 +4,7 @@
 //states : every efb format , z off / modes / update / early , blending , subtract , logic ops , dither , dst alpha ,
 //update masks , field masks , fog , scissor + offset , 0-2 colors / texcoords , 1-3 tev stages (random inputs ,
 //ops , konst , swaps , regs) w/ 1x1 / 4x4 / bad maps , z texture , alpha test , sometimes an indirect stage
-//prims : constant colors / z or not (the constant shading spans and quads , the no divide attributes) , big
+//prims : constant colors / z or not (the constant shading spans and quads) , big
 //rects (full tiles , diagonal tiles) , small and thin triangles , both windings , perspective w
 //copies : xfb (y scale , gamma , filter , clamps) , every texture format , half size , intensity , z source , clear
 //then the texture cache the fast paths leave (t_stale) , the deferred parallel rasterization (--gx-sw-threads)
@@ -241,8 +241,8 @@ static gx_svtx V(f64 x, f64 y)
 {
 	gx_svtx v;
 	memset(&v, 0, sizeof(v));
-	v.x = (s32)((x + 342) * 16);
-	v.y = (s32)((y + 342) * 16);
+	v.x = (s32)((x + 342) * 12);
+	v.y = (s32)((y + 342) * 12);
 	v.z = rf(-1000, 16778000);
 	v.w = 1;
 	for (u32 c = 0; c < 2; c++)

@@ -33,7 +33,7 @@ struct gxs_draw
 	uint32_t flags;//GXT_S_*
 	uint32_t ntev, zfunc;
 	uint32_t state;//trace state id
-	uint32_t prim_b;//command stream bytes of a prim record w/ its attributes (COMMANDS.md : 21 words + 12 a colour + 9 a texcoord)
+	uint32_t prim_b;//command stream bytes of a prim record w/ its attributes (COMMANDS.md : 21 words + 12 a colour + 18 a texcoord)
 	bool ovw;//overwrite only (gxt_state_overwrite)
 	std::vector<gxs_tl> tl;
 	int tlx[340];//tile -> index into tl , -1

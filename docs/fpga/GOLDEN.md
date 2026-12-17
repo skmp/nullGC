@@ -56,7 +56,7 @@ Header, 8 words:
 | Word | Value |
 |---|---|
 | 0 | GV_MAGIC 0x56474E4E ("NNGV" in file byte order) |
-| 1 | GV_VERSION, 1 |
+| 1 | GV_VERSION, 2 (1 had the older primitive record) |
 | 2 | guest RAM bytes (24 MB) |
 | 3, 4 | EFB width, height (640, 528) |
 | 5 | tile size (32) |
@@ -156,11 +156,11 @@ running next to the sw renderer. Its choices, which a C model may rely on in the
 |---|---|---|---|---|---|---|
 | cube_tex | 14.3 MB | 2 | 1,744 | 600 | 942 | 7 fences per frame on empty segments |
 | fbo | 28.5 MB | 6 | 4,152 | 1,800 | 2,146 | 3 segments per frame (copy to texture) |
-| gl2gears | 22.6 MB | 263 | 2,998 | 1,328 | 1,670 | about 560 syncs per frame, so about 130 one-draw segments per frame |
-| 3D_Light1 | 18.1 MB | 2 | 20,612 | 175 | 1,117 | |
+| gl2gears | 22.6 MB | 263 | 2,994 | 1,327 | 1,669 | about 560 syncs per frame, so about 130 one-draw segments per frame |
+| 3D_Light1 | 18.6 MB | 2 | 20,650 | 175 | 1,117 | |
 | 3D_sample3 | 19.5 MB | 2 | 19,002 | 343 | 1,286 | |
 | 240p menu | 14.4 MB | 66 | 800 | 400 | 1,062 | |
-| Swiss | 19.3 MB | 2 | 4,264 | 600 | 1,544 | 2 TLUT_LOAD, 92 TEX_INVAL (hoisted) |
+| Swiss | 19.3 MB | 2 | 4,212 | 600 | 1,544 | 2 TLUT_LOAD, 92 TEX_INVAL (hoisted) |
 | unlimited3d (390:2) | 22.7 MB | 4 | 1,730 | 696 | 1,640 | |
 
 All 14 3D demos, 240p and Swiss replay with 0 mismatches and no INEXACT segments. The files are byte-identical

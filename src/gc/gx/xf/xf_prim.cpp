@@ -1,34 +1,44 @@
 //primitive assembly , clipping , culling , setup (module xf/)
 //
-//assembly : quads (and 0x88) split (0 1 2) (0 2 3) , strips flip every odd triangle to keep the winding ,
-//fans (0 i-1 i) , line strips , leftover vertices are dropped
-//clipping (homogeneous clip space , before the divide) : w >= XF_W_MIN , near (z >= -w) , far (z <= 0) , and a
-//guard band : window x/y (the +342 bias included) in [XF_GB_MIN , XF_GB_MAX] = [0 , 2047] , the range of
-//the 11 bit scissor regs , so everything a scissor can reach is drawn whole and nothing outside it reaches the
-//rasterizer . the hw clips to a guard band too , its exact size isn't documented : this one is our choice .
-//sutherland-hodgman , an edge is always interpolated from its inside end so shared edges clip the same way
-//setup : window x/y = x/w * scale + offset , rounded to the nearest 1/16 (GX_SU_FRAC) , window z = z/w * scale +
-//offset as a float . culling (BP_GENMODE bits 14-15 : 1 back , 2 front , 3 all triangles) on the su area :
-//front facing = clockwise on screen (y down) as the gx api defines it . zero area triangles are dropped
-//lines/points (BP_LINE_PT) : width/size in 1/6 pixel units , a line is widened across its minor axis (x major :
-//in y) , a point is a square around the vertex . the field aspect bit (22) halves the vertical extent .
-//texcoord offsets (1/16 .. 1 , in normalized coordinates , times q since s t q aren't divided yet) go to the
-//far side across a line , to the right (s) / bottom (t) corners of a point , for coords w/ the enable bit in
-//their BP_TC_SCALE reg (18 lines , 19 points) ; bits 16 (range bias) and 17 (cylindrical wrap) aren't
-//implemented (sw_raster.cpp)
+//measured on a wii (docs/hw/GX_RASTER.md , not confirmed on a gamecube) but where marked (*) , our choices
+//
+//assembly : quads (and 0x88) split (0 1 2) (0 2 3) , odd triangles of a strip are (i-1 i-2 i) , fans (0 i-1 i) , line
+//strips , leftover vertices are dropped . a triangle's first vertex is the anchor of its planes (setup/) , so the order
+//matters
+//view volume : a triangle w/ all 3 vertices beyond one side (x > w , x < -w , y alike , z >= 0 , z < -w) is dropped ,
+//tested again after the near plane and at the end
+//clipping (homogeneous , before the divide , xf_fp.h's arithmetic) : 6 passes , far (z < 0 is inside) , near (z >= -w) ,
+//guard band x >= -2w , x <= 2w , y >= -2w , y <= 2w , whatever the viewport is .
+//  before a pass : done if no vertex is outside of any plane . a pass that cuts starts its list at the crossing that
+//  comes back in , one that doesn't moves the last vertex to the front . the polygon is drawn as a fan from its first
+//  a new vertex goes from the outside vertex a to the inside one b : t = da rcp(da - db) , p = a (1 - t) + b t .
+//  colors are perspective correct and go back to 8 bits after every plane :
+//    c = floor(((ca wa) (1 - t) + (cb wb) t) rcp(w)) , 0-255 , then expanded again (c * 256 * (1 / 255))
+//  texcoords of new vertices : s t q interpolated like x (*)
+//window : ((x rcp(w)) scale) + offset , su = floor(12 window) clamped to 0 .. GX_SU_MAX , z floored by setup
+//culling (BP_GENMODE bits 14-15 : 1 back , 2 front , 3 all triangles) on the su area : front facing = clockwise on
+//screen (y down) as the gx api defines it . zero area triangles are dropped . lines and points aren't culled (*)
+//lines (BP_LINE_PT bits 0-7 width , 1/6 px) : clipped by the same planes w/o the view volume test , both ends snapped ,
+//then widened across the minor axis by +- width su : in y if |dx| > |dy| ; w/ the field aspect bit (22) if |dx| > 2|dy| ,
+//by width >> 1 . attributes are constant across . drawn as the quad 012 023 from the first end's - side (+ side when the
+//line runs to lower major coordinates)
+//points (bits 8-15 size) : a square +- size su around the vertex (the aspect bit does nothing) , dropped when the vertex
+//is clipped
+//texcoord offsets (1/16 .. 1 , in normalized coordinates , times q since s t q aren't divided yet) go to the + side across
+//a line , to the right (s) / bottom (t) corners of a point , for coords w/ the enable bit in their BP_TC_SCALE reg (18
+//lines , 19 points) (*) ; bits 16 (range bias) and 17 (cylindrical wrap) aren't implemented (sw_raster.cpp)
 #include "xf.h"
 #include "xf_int.h"
+#include "xf_fp.h"
 #include "gc/gx/gx_cp.h"
-#include <math.h>
 
 #define XF_CLIP_MAX 16//3 + one per plane
 
 //clip planes , in the order they're applied
 enum
 {
-	CP_W,
-	CP_NEAR,
 	CP_FAR,
+	CP_NEAR,
 	CP_LEFT,
 	CP_RIGHT,
 	CP_TOP,
@@ -36,159 +46,179 @@ enum
 	CP_N
 };
 
-//signed distance , inside >= 0 (a nan is outside)
-static INLINE f32 pdist(const f32* a, u32 p)
+//signed distance , inside >= 0 (far : > 0)
+static f32 pdist(const f32* a, u32 p)
 {
-	const f32* vp = xf_st.vp;
+	f64 w2 = 2 * (f64)a[3];
 	switch (p)
 	{
-	case CP_W:
-		return a[3] - XF_W_MIN;
-	case CP_NEAR:
-		return a[2] + a[3];
 	case CP_FAR:
 		return -a[2];
+	case CP_NEAR:
+		return xf_add(a[3], a[2]);
 	case CP_LEFT:
-		return a[0] * vp[0] + (vp[3] - XF_GB_MIN) * a[3];
+		return xf_addd(w2, a[0]);
 	case CP_RIGHT:
-		return (XF_GB_MAX - vp[3]) * a[3] - a[0] * vp[0];
+		return xf_addd(w2, -a[0]);
 	case CP_TOP:
-		return a[1] * vp[1] + (vp[4] - XF_GB_MIN) * a[3];
+		return xf_addd(w2, a[1]);
 	default:
-		return (XF_GB_MAX - vp[4]) * a[3] - a[1] * vp[1];
+		return xf_addd(w2, -a[1]);
 	}
 }
 
-static u32 outcode(const xf_vert* v)
+static INLINE s32 su(f32 v)
 {
-	u32 m = 0;
-	for (u32 p = 0; p < CP_N; p++)
-		if (!(pdist(v->a, p) >= 0))
-			m |= 1 << p;
-	return m;
+	f64 t = 12 * (f64)v;
+	return t >= GX_SU_MAX ? GX_SU_MAX : t > 0 ? (s32)t
+	                                          : 0;
 }
 
-static u32 nattr()
-{
-	return XV_T + xf_st.ntex * 3;
-}
-
-static void lerp(const xf_vert* a, const xf_vert* b, f32 t, xf_vert* o)
-{
-	u32 n = nattr();
-	for (u32 k = 0; k < n; k++)
-		o->a[k] = a->a[k] + t * (b->a[k] - a->a[k]);
-	for (u32 k = n; k < XV_N; k++)
-		o->a[k] = 0;
-}
-
-static s32 su(f32 v)
-{
-	if (!(v > -4096.0f))
-		v = -4096.0f;
-	if (v > 8192.0f)
-		v = 8192.0f;
-	return (s32)floorf(v * (f32)GX_SU_ONE + 0.5f);
-}
-
-void xf_setup_vtx(const xf_vert* v, gx_svtx* o)
+static void window(xf_vert* v)
 {
 	const f32* a = v->a;
 	const f32* vp = xf_st.vp;
-	f32 iw = 1.0f / a[3];
-	o->x = su(a[0] * iw * vp[0] + vp[3]);
-	o->y = su(a[1] * iw * vp[1] + vp[4]);
-	o->z = a[2] * iw * vp[2] + vp[5];
-	o->w = a[3];
-	memcpy(o->clr, &a[XV_C], sizeof(o->clr));
-	memcpy(o->tex, &a[XV_T], sizeof(o->tex));
+	f32 iw = xf_rcp(a[3]);
+	v->x = su(xf_add(xf_mul(xf_mul(a[0], iw), vp[0]), vp[3]));
+	v->y = su(xf_add(xf_mul(xf_mul(a[1], iw), vp[1]), vp[4]));
+	v->z = xf_add(xf_mul(xf_mul(a[2], iw), vp[2]), vp[5]);
 }
 
-static void tri_out(const gx_svtx* a, const gx_svtx* b, const gx_svtx* c, u32 flags)
+//the plane tests are plain compares : the distances' cuts can't change their signs (a sum that close to 0 has nothing
+//cut) . a nan is outside of every plane , beyond no side
+void xf_codes(xf_vert* v)
 {
-	s64 area = (s64)(b->x - a->x) * (c->y - a->y) - (s64)(c->x - a->x) * (b->y - a->y);
-	if (!area)
-		return;
-	if (!flags)
+	f64 x = v->a[0], y = v->a[1], z = v->a[2], w = v->a[3];
+	v->oc = (u8)(!(z < 0) << CP_FAR | !(z >= -w) << CP_NEAR | !(x >= -2 * w) << CP_LEFT | !(x <= 2 * w) << CP_RIGHT | !(y >= -2 * w) << CP_TOP | !(y <= 2 * w) << CP_BOTTOM);
+	v->rj = (u8)((x > w) | (x < -w) << 1 | (y > w) << 2 | (y < -w) << 3 | (z >= 0) << 4 | (z < -w) << 5);
+	if (!v->oc)
+		window(v);
+}
+
+//the new vertex between a (outside of plane p) and b (inside)
+static void cross(const xf_vert* a, const xf_vert* b, u32 p, xf_vert* o)
+{
+	f32 da = pdist(a->a, p), db = pdist(b->a, p);
+	f32 t = xf_mul(da, xf_rcp(xf_add(da, -db))), u = xf_add(1.0f, -t);
+	u32 n = XV_T + xf_st.ntex * 3;
+	for (u32 k = 0; k < n; k++)
+		if (k < XV_C || k >= XV_T)
+			o->a[k] = xf_add(xf_mul(a->a[k], u), xf_mul(b->a[k], t));
+	f32 wa = a->a[3], wb = b->a[3], iw = xf_rcp(o->a[3]);
+	for (u32 k = XV_C; k < XV_T; k++)
 	{
-		if (area < 0)
-		{
-			if (xf_st.cull == 1)
-				return;
-			flags = GX_TRI_BACK;
-		}
-		else if (xf_st.cull == 2)
-			return;
+		f32 c = xf_mul(xf_add(xf_mul(xf_mul(a->a[k], wa), u), xf_mul(xf_mul(b->a[k], wb), t)), iw);
+		o->a[k] = xf_mul(c >= 255 ? 255.0f : c > 0 ? (f32)(s32)c
+		                                           : 0.0f,
+		                 1.0f / 255.0f) *
+		          256;
 	}
+	for (u32 k = n; k < XV_N; k++)
+		o->a[k] = 0;
+	xf_codes(o);
+	//it can sit a rounding step outside (or on z = 0)
+	if (o->oc)
+		window(o);
+}
+
+static INLINE void svtx(const xf_vert* v, gx_svtx* o)
+{
+	o->x = v->x;
+	o->y = v->y;
+	o->z = v->z;
+	o->w = v->a[3];
+	for (u32 k = 0; k < 8; k++)
+	{
+		f32 c = v->a[XV_C + k];
+		o->clr[k >> 2][k & 3] = c >= 255 ? 255.0f : c > 0 ? (f32)(s32)c
+		                                                  : 0.0f;
+	}
+	memcpy(o->tex, &v->a[XV_T], sizeof(o->tex));
+}
+
+static void tri_out(const xf_vert* a, const xf_vert* b, const xf_vert* c)
+{
+	s32 area = (b->x - a->x) * (c->y - a->y) - (c->x - a->x) * (b->y - a->y);
+	if (!area || xf_st.cull == (area < 0 ? 1u : 2u))
+		return;
 	gx_tri* t = gx_tri_new();
-	t->v[0] = *a;
-	t->v[1] = *b;
-	t->v[2] = *c;
-	t->flags = flags;
+	svtx(a, &t->v[0]);
+	svtx(b, &t->v[1]);
+	svtx(c, &t->v[2]);
+	t->flags = area < 0 ? GX_TRI_BACK : 0;
+}
+
+//all of them beyond one side of the view volume
+static bool beyond(const xf_vert** l, u32 n)
+{
+	u32 rj = 63;
+	for (u32 i = 0; i < n; i++)
+		rj &= l[i]->rj;
+	return rj != 0;
+}
+
+//clips the polygon l[0 .. n) , returns the new count (0 : nothing left) , new vertices from pool
+static u32 clip(const xf_vert** l, u32 n, xf_vert* pool)
+{
+	const xf_vert* o[XF_CLIP_MAX];
+	u32 pn = 0;
+	for (u32 p = 0; p < CP_N; p++)
+	{
+		u32 oc = 0;
+		for (u32 i = 0; i < n; i++)
+			oc |= l[i]->oc;
+		if (!oc)
+			break;
+		u32 m = 0, k = 0;
+		if (!(oc >> p & 1))
+		{
+			k = n - 1;
+			m = n;
+			memcpy(o, l, n * sizeof(l[0]));
+		}
+		else
+			for (u32 i = 0; i < n; i++)
+			{
+				const xf_vert *a = l[i], *b = l[i + 1 == n ? 0 : i + 1];
+				bool ia = !(a->oc >> p & 1), ib = !(b->oc >> p & 1);
+				if (ia)
+					o[m++] = a;
+				if (ia == ib || pn == XF_CLIP_MAX || m == XF_CLIP_MAX)
+					continue;
+				if (ib)
+					k = m;
+				xf_vert* nv = &pool[pn++];
+				if (ib)
+					cross(a, b, p, nv);
+				else
+					cross(b, a, p, nv);
+				o[m++] = nv;
+			}
+		if (m < 3)
+			return 0;
+		n = m;
+		for (u32 i = 0; i < n; i++)
+			l[i] = o[i + k < n ? i + k : i + k - n];
+		if (p == CP_NEAR && beyond(l, n))
+			return 0;
+	}
+	return beyond(l, n) ? 0 : n;
 }
 
 static void tri(const xf_vert* a, const xf_vert* b, const xf_vert* c)
 {
-	if (xf_st.cull == 3)
+	if (xf_st.cull == 3 || (a->rj & b->rj & c->rj))
 		return;
-	u32 oa = outcode(a), ob = outcode(b), oc = outcode(c);
-	gx_svtx s[XF_CLIP_MAX];
-	if (oa & ob & oc)
-		return;
-	if (!(oa | ob | oc))
+	if (!(a->oc | b->oc | c->oc))
 	{
-		xf_setup_vtx(a, &s[0]);
-		xf_setup_vtx(b, &s[1]);
-		xf_setup_vtx(c, &s[2]);
-		tri_out(&s[0], &s[1], &s[2], 0);
+		tri_out(a, b, c);
 		return;
 	}
 	xf_vert pool[XF_CLIP_MAX];
-	u32 pn = 0;
-	const xf_vert* l0[XF_CLIP_MAX];
-	const xf_vert* l1[XF_CLIP_MAX];
-	const xf_vert** in = l0;
-	const xf_vert** out = l1;
-	in[0] = a;
-	in[1] = b;
-	in[2] = c;
-	u32 n = 3;
-	u32 planes = oa | ob | oc;
-	for (u32 p = 0; p < CP_N && n >= 3; p++)
-	{
-		if (!(planes & (1 << p)))
-			continue;
-		f32 dd[XF_CLIP_MAX];
-		for (u32 i = 0; i < n; i++)
-			dd[i] = pdist(in[i]->a, p);
-		u32 m = 0;
-		for (u32 i = 0; i < n; i++)
-		{
-			u32 j = i + 1 == n ? 0 : i + 1;
-			bool ii = dd[i] >= 0, ij = dd[j] >= 0;
-			if (ii)
-				out[m++] = in[i];
-			if (ii != ij && m < XF_CLIP_MAX && pn < XF_CLIP_MAX)
-			{
-				xf_vert* nv = &pool[pn++];
-				if (ii)
-					lerp(in[i], in[j], dd[i] / (dd[i] - dd[j]), nv);
-				else
-					lerp(in[j], in[i], dd[j] / (dd[j] - dd[i]), nv);
-				out[m++] = nv;
-			}
-		}
-		const xf_vert** t = in;
-		in = out;
-		out = t;
-		n = m;
-	}
-	if (n < 3)
-		return;
-	for (u32 i = 0; i < n; i++)
-		xf_setup_vtx(in[i], &s[i]);
+	const xf_vert* l[XF_CLIP_MAX] = { a, b, c };
+	u32 n = clip(l, 3, pool);
 	for (u32 i = 1; i + 1 < n; i++)
-		tri_out(&s[0], &s[i], &s[i + 1], 0);
+		tri_out(l[0], l[i], l[i + 1]);
 }
 
 //texcoord offset in 1/16 units : none , 1/16 , 1/8 , 1/4 , 1/2 , 1
@@ -208,109 +238,82 @@ static void tex_ofs(gx_svtx* v, u32 en, u32 k, f32 off)
 			v->tex[i][k] += off * v->tex[i][2];
 }
 
-//half a width in 1/6 pixel units as su units , rounded
-static s32 half_su(u32 w6, bool halve)
+//the quad p[f] p[f + 1] .. (f wraps at 4) as 2 triangles
+static void quad_out(const gx_svtx p[4], u32 f, u32 flags)
 {
-	u32 num = w6 * GX_SU_ONE;
-	u32 den = halve ? 24 : 12;
-	return (s32)((num * 2 + den) / (den * 2));
+	for (u32 i = 1; i < 3; i++)
+	{
+		const gx_svtx *a = &p[f], *b = &p[(f + i) & 3], *c = &p[(f + i + 1) & 3];
+		if ((b->x - a->x) * (c->y - a->y) == (c->x - a->x) * (b->y - a->y))
+			continue;
+		gx_tri* t = gx_tri_new();
+		t->v[0] = *a;
+		t->v[1] = *b;
+		t->v[2] = *c;
+		t->flags = flags;
+	}
 }
 
 static void line(const xf_vert* a, const xf_vert* b)
 {
-	u32 oa = outcode(a), ob = outcode(b);
-	if (oa & ob)
+	xf_vert na[2];
+	if (a->a[2] >= 0 && b->a[2] >= 0)
 		return;
-	xf_vert ca, cb;
-	if (oa | ob)
+	for (u32 p = 0; p < CP_N && (a->oc | b->oc); p++)
 	{
-		f32 t0 = 0, t1 = 1;
-		u32 planes = oa | ob;
-		for (u32 p = 0; p < CP_N; p++)
-		{
-			if (!(planes & (1 << p)))
-				continue;
-			f32 da = pdist(a->a, p), db = pdist(b->a, p);
-			if (!(da >= 0) && !(db >= 0))
-				return;
-			if (da != da || db != db)
-				return;
-			f32 t = da / (da - db);
-			if (da < 0)
-			{
-				if (t > t0)
-					t0 = t;
-			}
-			else if (db < 0)
-			{
-				if (t < t1)
-					t1 = t;
-			}
-		}
-		if (t0 > t1)
+		bool oa = a->oc >> p & 1, ob = b->oc >> p & 1;
+		if (oa && ob)
 			return;
-		lerp(a, b, t0, &ca);
-		lerp(a, b, t1, &cb);
-		if (t0 == 0)
-			ca = *a;
-		if (t1 == 1)
-			cb = *b;
-		a = &ca;
-		b = &cb;
+		if (oa == ob)
+			continue;
+		xf_vert nv;
+		cross(oa ? a : b, oa ? b : a, p, &nv);
+		na[ob] = nv;
+		(oa ? a : b) = &na[ob];
 	}
-	gx_svtx p[4];
-	xf_setup_vtx(a, &p[0]);
-	xf_setup_vtx(b, &p[3]);
-	p[1] = p[0];
-	p[2] = p[3];
+	s32 dx = b->x - a->x, dy = b->y - a->y;
+	s32 ax = dx < 0 ? -dx : dx, ay = dy < 0 ? -dy : dy;
 	u32 lp = xf_st.line_pt;
-	s32 dx = p[3].x - p[0].x, dy = p[3].y - p[0].y;
-	bool xmaj = (dx < 0 ? -dx : dx) >= (dy < 0 ? -dy : dy);
-	u32 w6 = lp & 0xFF;
-	s32 h = half_su(w6, xmaj && (lp >> 22 & 1));
-	f32 off = tc_off(lp >> 16);
-	//p0 p3 : the - side , p1 p2 : the + side
+	s32 w = lp & 0xFF;
+	bool asp = lp >> 22 & 1, xmaj = ax > (asp ? 2 * ay : ay);
+	if (xmaj && asp)
+		w >>= 1;
+	//p0 p1 : the - side , p3 p2 : the + side
+	gx_svtx p[4];
+	svtx(a, &p[0]);
+	svtx(b, &p[1]);
+	p[2] = p[1];
+	p[3] = p[0];
 	for (u32 i = 0; i < 4; i++)
-	{
-		s32 sg = (i == 1 || i == 2) ? h : -h;
-		if (xmaj)
-			p[i].y += sg;
-		else
-			p[i].x += sg;
-	}
-	tex_ofs(&p[1], xf_st.tc_ofs & 0xFF, xmaj ? 1 : 0, off);
+		(xmaj ? p[i].y : p[i].x) += i < 2 ? -w : w;
+	f32 off = tc_off(lp >> 16);
 	tex_ofs(&p[2], xf_st.tc_ofs & 0xFF, xmaj ? 1 : 0, off);
-	tri_out(&p[0], &p[1], &p[2], GX_TRI_LINE);
-	tri_out(&p[0], &p[2], &p[3], GX_TRI_LINE);
+	tex_ofs(&p[3], xf_st.tc_ofs & 0xFF, xmaj ? 1 : 0, off);
+	quad_out(p, (xmaj ? dx : dy) < 0 ? 3 : 0, GX_TRI_LINE);
 }
 
 static void point(const xf_vert* a)
 {
-	if (outcode(a))
+	if (a->oc)
 		return;
 	gx_svtx c[4];
-	xf_setup_vtx(a, &c[0]);
+	svtx(a, &c[0]);
 	c[1] = c[2] = c[3] = c[0];
 	u32 lp = xf_st.line_pt;
-	u32 s6 = (lp >> 8) & 0xFF;
-	s32 hx = half_su(s6, false), hy = half_su(s6, lp >> 22 & 1);
+	s32 h = (lp >> 8) & 0xFF;
 	f32 off = tc_off(lp >> 19);
 	u32 en = xf_st.tc_ofs >> 8;
 	//top left , top right , bottom right , bottom left
-	c[0].x -= hx;
-	c[0].y -= hy;
-	c[1].x += hx;
-	c[1].y -= hy;
-	c[2].x += hx;
-	c[2].y += hy;
-	c[3].x -= hx;
-	c[3].y += hy;
+	for (u32 i = 0; i < 4; i++)
+	{
+		c[i].x += i == 1 || i == 2 ? h : -h;
+		c[i].y += i & 2 ? h : -h;
+	}
 	tex_ofs(&c[1], en, 0, off);
 	tex_ofs(&c[2], en, 0, off);
 	tex_ofs(&c[2], en, 1, off);
 	tex_ofs(&c[3], en, 1, off);
-	tri_out(&c[0], &c[1], &c[2], GX_TRI_POINT);
-	tri_out(&c[0], &c[2], &c[3], GX_TRI_POINT);
+	quad_out(c, 0, GX_TRI_POINT);
 }
 
 void xf_assemble(u32 prim, const xf_vert* v, u32 n)

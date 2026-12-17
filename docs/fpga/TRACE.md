@@ -108,7 +108,7 @@ The fetch plan lists the `tex_sample` calls the TEV makes for every shaded quad,
 
 **3 TILE**: word 0 tile index (x = idx % 20, y = idx / 20, times 32), 1 triangles in this tile's list for this batch, 2 batch index within the draw.
 
-**4 PRIM**: word 0 triangle id within the draw (index among the triangles that survived setup), 1 bbox top left inside the tile (x bits 0-15, y bits 16-31), 2 bottom right (inclusive; x0 > x1 means the triangle's bbox misses the tile pixels), 3 doubled area in 12.4 edge units (`gx_prim.area`).
+**4 PRIM**: word 0 triangle id within the draw (index among the triangles that survived setup), 1 bbox top left inside the tile (x bits 0-15, y bits 16-31), 2 bottom right (inclusive; x0 > x1 means the triangle's bbox misses the tile pixels), 3 doubled area in edge units (1/144 pixel; the sum of the three edge values).
 
 **5 QUAD**: one 2x2 quad with at least one covered pixel. Pixel i is (x + (i & 1), y + (i >> 1)).
 

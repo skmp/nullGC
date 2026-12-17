@@ -59,7 +59,7 @@ static void rfog(u32 t)
 		break;
 	case 2:
 		ae = (s32)(rnd() % 256);
-		ce = ae + (ortho ? (s32)bsh : 24 - (s32)gx_bits64(bmag)) + (s32)(rnd() % 7) - 3;
+		ce = ae + (ortho ? (s32)bsh : 24 - (s32)(bmag ? 32 - __builtin_clz(bmag) : 0)) + (s32)(rnd() % 7) - 3;
 		break;
 	default:
 		ae = (s32)(rnd() & 255);
@@ -175,12 +175,12 @@ static void rtri(gx_tri* t, u32 kind, bool persp, bool flat)
 		gx_svtx* v = &t->v[k];
 		memset(v, 0, sizeof(*v));
 		f64 x = cx + frnd(-r, r), y = cy + frnd(-r, r);
-		x = x < 0 ? 0 : x > 2047 ? 2047
+		x = x < 0 ? 0 : x > 1365 ? 1365
 		                         : x;
-		y = y < 0 ? 0 : y > 2047 ? 2047
+		y = y < 0 ? 0 : y > 1365 ? 1365
 		                         : y;
-		v->x = (s32)(x * 16);
-		v->y = (s32)(y * 16);
+		v->x = (s32)(x * 12);
+		v->y = (s32)(y * 12);
 		v->z = (f32)frnd(-1000, 16777216 + 1000);
 		v->w = persp ? (f32)(w0 * frnd(0.2, 5)) : 1.0f;
 		for (u32 j = 0; j < 4; j++)

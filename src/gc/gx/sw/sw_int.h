@@ -101,7 +101,6 @@ struct sw_fp
 	u32 tc;//texcoords computed
 	bool z, zc;//z computed , the same at every vertex (zv)
 	u32 zv;
-	bool wts;//perspective weights needed
 	sw_cst k;
 };
 

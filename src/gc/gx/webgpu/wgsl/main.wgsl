@@ -71,21 +71,21 @@ fn rs_probe(@builtin(global_invocation_id) g: vec3<u32>) {
 	}
 	let p = tiles[TL_IDX + 2u * i] * PRIM_W;
 	let xy = tiles[TL_IDX + 2u * i + 1u];
-	q.x = (bitcast<i32>(xy) << 16u) >> 16u;
-	q.y = bitcast<i32>(xy) >> 16u;
-	let m = rs_cover(p, q.x, q.y, q.x, q.y);
-	for (var k = 1u; k < 4u; k++) {
-		rs_e[k] = rs_e[0];
-	}
+	let x = (bitcast<i32>(xy) << 16u) >> 16u;
+	let y = bitcast<i32>(xy) >> 16u;
+	q.x = x & ~1;
+	q.y = y & ~1;
+	let n = u32((x & 1) | ((y & 1) << 1u));
+	let m = rs_cover(p, x, y, x, y);
 	rs_attrs(p);
 	let o = i * 32u;
-	outb[o] = m & 1u;
-	outb[o + 1u] = q.z[0];
+	outb[o] = m >> n;
+	outb[o + 1u] = q.z[n];
 	for (var c = 0u; c < 8u; c++) {
-		outb[o + 2u + c] = bitcast<u32>(q.clr[c >> 2u][0][c & 3u]);
+		outb[o + 2u + c] = bitcast<u32>(q.clr[c >> 2u][n][c & 3u]);
 	}
 	for (var t = 0u; t < 8u; t++) {
-		outb[o + 10u + t * 2u] = bitcast<u32>(q.tc[t][0].x);
-		outb[o + 11u + t * 2u] = bitcast<u32>(q.tc[t][0].y);
+		outb[o + 10u + t * 2u] = bitcast<u32>(q.tc[t][n].x);
+		outb[o + 11u + t * 2u] = bitcast<u32>(q.tc[t][n].y);
 	}
 }
