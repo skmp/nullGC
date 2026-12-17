@@ -26,3 +26,13 @@ static INLINE u32 gx_rcp_su(u32 a)
 	u32 g = gx_rcp_guess(a);
 	return (u32)((g * ((((u64)1 << 40) - 1 - (u64)a * g) >> 13)) >> 16);
 }
+
+//the texcoord divide's , per pixel : a 32 segment table (13 bit guess) and one newton step , m : 21 bits (2^20 .. 2^21 - 1)
+//-> floor(2^41 / m) or 1 less (for 233669 of the 2^20) , 2^20 .. 2^21 - 1
+extern const u16 gx_rcp_px_tab[32][2];//base , slope
+static INLINE u32 gx_rcp_px(u32 m)
+{
+	const u16* s = gx_rcp_px_tab[m >> 15 & 31];
+	u32 g = (s[0] * 128u - s[1] * (m >> 8 & 127)) >> 7;
+	return (u32)((g * ((((u64)1 << 34) - 1 - (u64)m * g) >> 11)) >> 14);
+}

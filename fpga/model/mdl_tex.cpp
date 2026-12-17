@@ -6,6 +6,7 @@
 //bit exact w/ tex.cpp's tex_sample (the spec : COMMANDS.md 10) , but the data path is the hw's : a texel is read
 //out of its 32 byte line (guest order) and decoded on its own , nothing is decoded per image
 //ram lines are tagged by guest pa , tmem lines by tmem offset (space bit 31)
+//the widths are the fewest that keep every texel (COMMANDS.md 6.9)
 #include "mdl.h"
 
 //texture formats , tlut formats
@@ -269,8 +270,11 @@ static void fetch(mdl* m, const mdl_map* mp, u32 l, u32 x, u32 y, u8 o[4])
 		return;
 	}
 	u32 f = mp->fmt, wl = blk_wl(f), hl = blk_hl(f);
+	//x y 10 bits , 16 bit block index , 23 bit offset in the texture . a 2^n size needs a shift , no product
+	x = cutu(x, 10);
+	y = cutu(y, 10);
 	u32 bpr = (v->w + (1 << wl) - 1) >> wl;
-	u32 blk = (y >> hl) * bpr + (x >> wl);
+	u32 blk = cutu((bpr & (bpr - 1) ? (u32)mul(MU_TEX, y >> hl, -8, bpr, -9) : (y >> hl) * bpr) + (x >> wl), 16);
 	u32 bx = x & ((1 << wl) - 1), by = y & ((1 << hl) - 1);
 	u32 n = by << wl | bx;
 	u8 d[32], d2[32];
@@ -357,11 +361,13 @@ static void fetch(mdl* m, const mdl_map* mp, u32 l, u32 x, u32 y, u8 o[4])
 }
 
 //lod (tex.cpp quad_lod) , 1/32 , biased : the largest |ds| / |dt| , its leading one and the 5 bits under it (a priority
-//encoder and a shift , no multiplier)
+//encoder and a shift , no multiplier) . differences 26 bits signed , rho saturated at 2^21 (past every level w/ any bias) ,
+//the biased lod saturated to -1 .. 320 , 10 bits signed (a 0 rho is as a 1 : under 0 w/ any bias)
 static INLINE u32 rho1(s32 a, s32 b)
 {
-	s32 d = a - b;
-	return (u32)(d < 0 ? ~d : d);
+	s32 d = cuts(a - b, 26);
+	u32 r = (u32)(d < 0 ? ~d : d);
+	return r >> 21 ? 1 << 21 : r;
 }
 
 static s32 quad_lod(const mdl_map* mp, const s32 st[4][2])
@@ -373,47 +379,56 @@ static s32 quad_lod(const mdl_map* mp, const s32 st[4][2])
 		r = d0 > r ? d0 : r;
 		r = d1 > r ? d1 : r;
 	}
-	if (!r)
-		return -0x10000;
+	r = r ? r : 1;
 	s32 e = 31 - __builtin_clz(r);
-	return (e - GX_TC_FRAC - 1) * 32 + (s32)(((u64)r << 5) >> e) + mp->bias;
+	return mdl_clampi((e - GX_TC_FRAC - 1) * 32 + (s32)(((u64)r << 5) >> e) + mp->bias, -1, 320);
 }
 
+//a texel index , the second one's + 1 is in it already (it has to come before the saturation) . 11 bits : signed and
+//saturated to clamp , the low ones to repeat and mirror 2^n sizes . other sizes (our choice , not measured) : a modulo
 static INLINE u32 wrap(s32 i, u32 n, u32 mode)
 {
 	if (mode == 1 || mode == 2)
 	{
 		u32 p = mode == 2 ? n * 2 : n;
-		u32 r = (p & (p - 1)) ? (u32)(((s64)i % p + p) % p) : (u32)i & (p - 1);
+		u32 r = (p & (p - 1)) ? (u32)(((s64)i % p + p) % p) : cutu((u32)i, 11) & (p - 1);
 		return r < n ? r : p - 1 - r;
 	}
+	i = mdl_clampi(i, -1024, 1023);
 	return i < 0 ? 0 : (u32)i >= n ? n - 1
 	                               : (u32)i;
 }
 
-//linear : level 0 coordinate -> level l's first texel , 6 bit weight of the second ; the same at l + 1 blended w/ l
-//(mirrored halves : halved after the mirroring)
+//linear : level 0 coordinate (s17.6 , 24 bits signed , the filter doesn't see the lowest bit of s17.7) -> level l's first
+//texel , 6 bit weight of the second ; the same at l + 1 blended w/ l (mirrored halves : halved after the mirroring)
+#define TX_FRAC (GX_TC_FRAC - 1)
 static INLINE s32 lin_pos(s32 s, u32 l)
 {
-	return ((s >> l) - (1 << (GX_TC_FRAC - 1))) >> (GX_TC_FRAC - 6);
+	return (s >> l) - 32;
 }
 static INLINE s32 lin_next(s32 s, u32 l, u32 n, u32 mode)
 {
-	s32 i = s >> (l + GX_TC_FRAC);
+	s32 i = s >> (l + TX_FRAC);
 	//mirrored : wrap gives another texel than repeat over 2n
 	if (mode == 2 && wrap(i, n, 2) != wrap(i, n * 2, 1))
 		return -((32 - lin_pos(s, l)) >> 1);
 	return lin_pos(s, l + 1);
 }
 
-//one filtered texel at level l0 + k (s , t level 0 coords)
+//a + ((b - a) f >> n) , f n bits : one 9x6 product , 8 bit adder
+static INLINE u32 lerp(u32 a, u32 b, u32 f, u32 n)
+{
+	return cutu(a + (u32)(cuts((s32)mul(MU_TEX, (s32)(b - a), 9, f, -(s32)n), n + 8) >> n), 8);
+}
+
+//one filtered texel at level l0 + k (s , t level 0 coords , s17.6)
 static void texel(mdl* m, const mdl_map* mp, u32 l0, u32 k, s32 s, s32 t, bool lin, u32 out[4])
 {
 	u32 l = l0 + k, w = mp->l[l].w, h = mp->l[l].h;
 	u8 p[4][4];
 	if (!lin)
 	{
-		fetch(m, mp, l, wrap(s >> (l + GX_TC_FRAC), w, mp->wrap_s), wrap(t >> (l + GX_TC_FRAC), h, mp->wrap_t), p[0]);
+		fetch(m, mp, l, wrap(s >> (l + TX_FRAC), w, mp->wrap_s), wrap(t >> (l + TX_FRAC), h, mp->wrap_t), p[0]);
 		for (u32 c = 0; c < 4; c++)
 			out[c] = p[0][c];
 		return;
@@ -427,12 +442,8 @@ static void texel(mdl* m, const mdl_map* mp, u32 l0, u32 k, s32 s, s32 t, bool l
 	fetch(m, mp, l, x1, y0, p[1]);
 	fetch(m, mp, l, x0, y1, p[2]);
 	fetch(m, mp, l, x1, y1, p[3]);
-	//3 lerps of 8x6 bits , truncated
 	for (u32 c = 0; c < 4; c++)
-	{
-		u32 a = (p[0][c] * (64 - fu) + p[1][c] * fu) >> 6, b = (p[2][c] * (64 - fu) + p[3][c] * fu) >> 6;
-		out[c] = (a * (64 - fv) + b * fv) >> 6;
-	}
+		out[c] = lerp(lerp(p[0][c], p[1][c], fu, 6), lerp(p[2][c], p[3][c], fu, 6), fv, 6);
 }
 
 void mdl_tex_sample(mdl* m, const mdl_map* mp, const s32 st[4][2], u32 mask, u8 out[4][4])
@@ -494,13 +505,13 @@ void mdl_tex_sample(mdl* m, const mdl_map* mp, const s32 st[4][2], u32 mask, u8 
 		if (!(mask & (1 << i)))
 			continue;
 		u32 a[4];
-		texel(m, mp, l0, 0, st[i][0], st[i][1], lin, a);
+		texel(m, mp, l0, 0, st[i][0] >> 1, st[i][1] >> 1, lin, a);
 		if (f)
 		{
 			u32 b[4];
-			texel(m, mp, l0, 1, st[i][0], st[i][1], lin, b);
+			texel(m, mp, l0, 1, st[i][0] >> 1, st[i][1] >> 1, lin, b);
 			for (u32 c = 0; c < 4; c++)
-				a[c] = (a[c] * (32 - f) + b[c] * f) >> 5;
+				a[c] = lerp(a[c], b[c], f, 5);
 		}
 		for (u32 c = 0; c < 4; c++)
 			out[i][c] = (u8)a[c];

@@ -1,6 +1,7 @@
 #pragma once
 #include "types.h"
 #include "gc/gx/gx_types.h"
+#include "rcp.h"
 
 //triangle setup , 32x32 tile binning and the per pixel fixed point model (module setup/ , gx thread) ,
 //shared by every renderer : the sw backend runs the per pixel functions below , the webgpu backend
@@ -10,11 +11,9 @@
 //products , so all renderers give the same bits
 //
 //the model is what a wii does , measured (docs/hw/GX_RASTER.md : what is exact on held out data , what isn't , no
-//gamecube has confirmed it) : coverage , z , colors bit exact , texcoords exact when w is equal , w/ a divide close .
-//marked (*) : not measured , our choice
+//gamecube has confirmed it) : coverage , z , colors , texcoords bit exact . marked (*) : not measured , our choice
 //
-//reads : snapshot bp : BP_SCISSOR_TL/BR/OFS , BP_GENMODE (texgens , colors) , BP_TC_SCALE ; fog : BP_FOG* ,
-//BP_FOG_RANGE*
+//reads : snapshot bp : BP_SCISSOR_TL/BR/OFS , BP_GENMODE (texgens , colors) , BP_TC_SCALE . fog : fog.h
 //
 //coordinates : su (gx_types.h) , 1/12 px . efb pixel = su pixel - scissor offset (2 * BP_SCISSOR_OFS , x bits 0-9 , y
 //10-19 , so always even : su and efb quads are the same) , scissor BP_SCISSOR_TL/BR (su pixels , +342 bias , inclusive) ,
@@ -36,32 +35,29 @@
 //    c = 10 for z , 11 for colors ; the value is floor(v) clamped to 0 .. 0xFFFFFF , 0-255
 //    q : floor(window z) clamped , floor(color) clamped , 8 bits . colors are linear in screen space
 //  texcoords , at the center of the quad's even pixel :
-//    v = (b + o) / 2 + Sx (12 (X & ~1) + 6) + Sy (12 (Y & ~1) + 6) , o = (12 (X & 1) (Sx >> 3) + 12 (Y & 1) (Sy >> 3)) >> 11
+//    v = (b + o) / 2 + Sx (12 (X & ~1) + 6) + Sy (12 (Y & ~1) + 6) , o = (12 (X & 1) Sx + 12 (Y & 1) Sy) >> 14
 //a gx_pl / gx_plc is a plane in 2^-15 units at the bbox's first quad : k (the value w/o o) , Sx , Sy , so for quad (i , j) from
 //there v = k + 24 i Sx + 24 j Sy + (o << 14) , all mod 2^64 (mod 2^32 for colors) , >> 15 at the end . (o << 14) is
 //(+-6 (Sx & ~(2^c - 1)) +-6 ..) & ~0x3FFF
-//widths : su 14 bits , deltas 15 + sign , |A| 29 , m 25 + sign , w 25 + sign , nx 52 , slopes up to 2^54 (z , texcoords :
-//an area of 1/144 px2) , 2^37 (colors : stored mod 2^32) . at covered pixels |v| < 2^47 for z and texcoords (the weights'
-//cut can put a sliver's plane 2^31 z units off) , < 2^31 for colors (2^16 levels off at most) , so z needs 48 bit adders ,
-//colors 32 ; texcoords of uncovered pixels (lod) can need 60 on such slivers (64 here) . what the hw does past its own
-//widths isn't known
+//widths (the fewest that give these bits , proven , docs/fpga/COMMANDS.md 6.8 ; w/ the sign) : su 14 , deltas 15 (lines 16) ,
+//A 29 , m 26 , w 25 (lines 26) , nx 49 for z , 33 colors , 50 texcoords . planes at covered pixels : z 46 , colors 30 ,
+//texcoords 47 (the weights' cut can put a sliver's plane 2^29 z units off) ; texcoords of uncovered pixels (lod) 60 . stored
+//in 64 and 32 here . what the hw does past its own widths isn't known
 //
-//texcoords (s/q , t/q in texels , the BP_TC_SCALE size n folded in) , plane integers per coordinate (s , t apart) :
-//  no divide (GX_PF_TCA : w the same at the 3 vertices and q too) : q 1 : exact on the wii . else s rcp(q) for s (*)
-//    T = trunc(|s| 2^20) , only the top 24 bits from |s| = 16 up , u = the weight of its last bit there (1 below) ,
-//    P = T n for s >= 0 , -(T + u) n for s < 0 (0 for T = 0) , 18 integer bits of it stay : s wraps to +-131072 texels ,
-//    K = 14 - max(0 , floor(log2(max |s n| , wrapped)) - 9) fraction bits (7 at least) , hi = min(15 , K + 2) ,
-//    S = (P >> (20 - hi)) - (P > 0) , then >> (hi - K)
-//    s17.7 texels = plane >> (K + 8) , when the largest wrapped |s n| is 65536 or more >> (K + 9) , so half the
-//    coordinate : tk has K + 1 then , the pixels do nothing special
-//  else W_k = rcp(w_k) , Q_k = W_k q_k (q != 1 : (*) , s t q first scaled by a power of 2 , the largest |q| in (0.5 , 1]) ,
-//    W , Q scaled by one power of 2 so that the largest |Q| is in (0.5 , 1] ,
-//    s' = T , (T + u) for s < 0 , times W cut to 24 bits , to 2^-28 , K from max |s n W| , hi = K + 6 (19 max) ,
-//    S = the same floor / - 1 from 2^-28 (P = 0 : -1) ; the q plane is trunc(Q 2^24) . the wrap and the half of 65536
-//    texels up are only measured w/o a divide , here they go by s n W (*)
-//    per pixel : qm = |q| cut to 21 bits , r = floor(2^41 / qm) , s17.7 = floor((s >> 14) r 2^..) (gx_px_tc) , q = 0 : 0
-//    approximate : 0.07% of the wii's pixels differ by a rounding step (held out , docs/hw/GX_RASTER.md)
-//  s17.7 results saturate to +-2^24 (*)
+//texcoords (s/q , t/q in texels , the BP_TC_SCALE size n folded in) : planes of s W , t W and W , W = rcp(w) q (xf_fp.h ; the
+//xf has s t multiplied by rcp(q) already)
+//  the three W scaled by one power of 2 , by the largest exponent , to [0.5 , 1) . a negative float is the ones' complement
+//  of its 24 bit mantissa everywhere below , >> : floor
+//  the q plane is floor(W 2^24)
+//  s , t apart : T = floor(s 2^20) , 36 bits , wraps , 0 under |s| 2^-21
+//    B = T n , 38 bits , wraps (so s n wraps to +-131072 texels)
+//    K = 14 - max(0 , floor(log2(max |B| 2^-20)) - 9) , 7 at least , |B| : ~B for a negative one , hi = min(15 , K + 2) ,
+//    S = ((B >> (20 - hi)) floor(W 2^25)) >> (25 + hi - K)
+//  a pixel : p , q = plane >> 14 (1/2 units) , q < 0 : ~q and ~P below , e = bits of q , m its top 21 , R = gx_rcp_px(m) ,
+//    s17.7 texels = ((p R) >> 19) >> (K' + e - 30) , the low 25 bits , signed
+//    K' (tk) = K , for K = 7 (65536 texels up) 8 , so the pixels get half the coordinate . q = 0 (*) : as 1
+//  no divide (GX_PF_TCA) : the 3 W the same and 0xFFFFF8 .. 0xFFFFFF there (w 1 , 2 , 4 ..) : R = 2^20 everywhere , the
+//    above is s17.7 = plane >> (K' + 8)
 //every pixel of a covered 2x2 quad gets the 4 pixels' attributes (outside ones extrapolated , tex lod)
 
 #define GX_TILE 32
@@ -99,7 +95,7 @@ struct gx_plc
 #define GX_PF_NTEX 0x0F//flags bits 0-3 : texcoords
 #define GX_PF_NCOL_SH 4//4-5 : colors
 #define GX_PF_TC0 0x100//bit 8 + t : texcoord t is 0 everywhere
-#define GX_PF_TCA 0x10000//bit 16 + t : texcoord t has no divide (its q plane is 0)
+#define GX_PF_TCA 0x10000//bit 16 + t : texcoord t needs no divide (its q plane is 0 here)
 struct gx_prim
 {
 	s32 x0, y0, x1, y1;//pixel bbox , efb , scissored , inclusive ; (x0 , y0) is the edges' reference pixel
@@ -110,7 +106,7 @@ struct gx_prim
 	u32 flags;
 	gx_pl z;
 	gx_plc c[2][4];//[chan][r g b a]
-	u32 tk[2];//K (+ 1 : halved) , 4 bits : texcoord t's s at bit t * 4 of tk[0] , t of tk[1]
+	u32 tk[2];//K' (K , 8 for 7) , 4 bits : texcoord t's s at bit t * 4 of tk[0] , t of tk[1]
 	gx_pl t[8][3];//[coord][s t q]
 };
 #define GX_PRIM_WORDS (sizeof(gx_prim) / 4)
@@ -148,6 +144,8 @@ static INLINE bool gx_px_in(const gx_prim* p, const s32 e[3])
 	return e[0] >= (s32)(p->bias & 1) && e[1] >= (s32)(p->bias >> 1 & 1) && e[2] >= (s32)(p->bias >> 2 & 1);
 }
 u32 gx_px_z(const gx_prim* p, s32 px, s32 py);
+//the z values for the fog of the quad of (px , py) , fog.h
+void gx_px_zf(const gx_prim* p, s32 px, s32 py, u32 zf[6]);
 //channel c component j
 s32 gx_px_color(const gx_prim* p, u32 c, u32 j, s32 px, s32 py);
 //texcoord t , s17.7
@@ -170,7 +168,7 @@ static INLINE s64 gx_pl_ofs(s64 sx, s64 sy, u32 c, u32 i)
 //texcoords
 static INLINE s64 gx_pl_ofs_t(s64 sx, s64 sy, u32 i)
 {
-	u64 x = ((u64)sx & ~(u64)7) * 12, y = ((u64)sy & ~(u64)7) * 12;
+	u64 x = (u64)sx * 12, y = (u64)sy * 12;
 	return (s64)(((i & 1 ? x : 0) + (i & 2 ? y : 0)) & ~(u64)0x3FFF);
 }
 
@@ -187,65 +185,31 @@ static INLINE s32 gx_c_clamp(s32 v)
 	                           : v;
 }
 
-//plane values -> s17.7 , no divide
-static INLINE s32 gx_tc_sat(s64 v)
+//the low 25 bits , signed
+static INLINE s32 gx_tc_wrap(u64 v)
 {
-	const s64 l = 1 << 24;
-	return (s32)(v < -l ? -l : v > l - 1 ? l - 1
-	                                     : v);
+	return (s32)((u32)v << 7) >> 7;
 }
+//plane values -> s17.7 , no divide
 static INLINE s32 gx_tc_aff(s64 v, u32 k)
 {
-	return gx_tc_sat(v >> (k + 8));
+	return gx_tc_wrap((u64)(v >> (k + 8)));
 }
-//the divide : q's reciprocal (*e : its exponent , q != 0) , 21 bits (2^21 for a q of 2^n)
+//the divide : q's reciprocal , *e : its bits
 static INLINE u32 gx_tc_rcp(s64 q, u32* e)
 {
-	u64 a = q < 0 ? 0 - (u64)q : (u64)q;
+	u64 a = (u64)(q >> 14 ^ q >> 63) | (q >> 14 == 0 || q >> 14 == -1);
 	u32 n = 64 - (u32)__builtin_clzll(a);
 	*e = n;
-	//2^41 / qm , qm 21 bits : a quotient is never closer than 2^-21 under an integer , f64 gets every floor right
-	return (u32)(2199023255552.0 / (f64)(u32)(n > 21 ? a >> (n - 21) : a << (21 - n)));
+	return gx_rcp_px((u32)(n > 21 ? a >> (n - 21) : a << (21 - n)));
 }
 //s / q : s a plane value w/ k fraction bits , r , e from gx_tc_rcp
 static INLINE s32 gx_tc_mul(s64 s, bool qneg, u32 r, u32 e, u32 k)
 {
-	const s64 l = (s64)1 << 40;
-	s >>= 14;
-	s = s < -l ? -l : s > l ? l
-	                        : s;
-	s = (qneg ? -s : s) * (s64)r;
-	s32 sh = (s32)(k + e) - 25;
-	if (sh >= 0)
-		return gx_tc_sat(s >> (sh > 63 ? 63 : sh));
-	return gx_tc_sat((s64)((u64)(s64)gx_tc_sat(s) << -sh));
+	//(p r) >> 19 , p up to 50 bits signed
+	s64 p = s >> 14;
+	p = (p >> 26) * (s64)r * 128 + ((p & 0x3FFFFFF) * (s64)r >> 19);
+	p = qneg ? ~p : p;
+	s32 sh = (s32)(k + e) - 30;
+	return gx_tc_wrap(sh >= 0 ? (u64)(p >> (sh > 63 ? 63 : sh)) : (u64)p << -sh);
 }
-
-//fog (pe , per pixel) :
-//  a , c (BP_FOG0 , +3) : sign 19 , exponent 11-18 , mantissa 0-10 : (-1)^s (2048 + m) 2^(e - 138) , e = 0 : 0
-//  ze , 20 fraction bits , saturated +-2^48 :
-//    ortho : ma z 2^(ea + bsh - 142) (= a 2^bsh z / 2^24)
-//    perspective : den = bmag - (z >> bsh) , den <= 0 : +2^48 (any sign) ; else k = ea - 94 ,
-//      floor(ma 2^min(k , 40) / den) << max(k - 40 , 0) (= a 2^24 / den) , k < 0 : floor(ma / den) >> -k
-//    then the sign of a ; range adjust : ze = (ze k_i) >> 8 , i = min(|x + ofs_x - center| >> 5 , 9)
-//  f = clamp(ze - c (c alike , 20 fraction bits , saturated , toward 0) , 0 , 2^20)
-//  factor (0-256) : linear (f 256 + 2^19) >> 20 ; exp 256 - r(2^-x) x = 8f , exp2 x = 8 (f^2 >> 20) ,
-//    backexp r(2^-x) x = 8 (2^20 - f) , backexp2 x = 8 ((2^20 - f)^2 >> 20) ; 2^-x (x 20 fraction bits) in
-//    1.31 : 2^31 , times GX_FOG_T[j] >> 31 for each set fraction bit j (2^-j) , >> the integer part ,
-//    r(g) = (g + 2^22) >> 23
-struct gx_fog
-{
-	u32 type;//0 off , 2 linear , 4 exp , 5 exp2 , 6 backexp , 7 backexp2
-	bool ortho, range;
-	u32 as, am, ae;//a : sign , mantissa (w/ the 2048) , exponent ; am 0 : a = 0
-	s64 c;//20 fraction bits
-	s32 bmag;
-	u32 bsh;
-	s32 center;//su pixels
-	u32 k[10];
-	s32 clr[3];
-};
-extern const u32 gx_fog_t[21];
-void gx_fog_setup(gx_fog* f, const gx_snap* st);
-//efb x , ofs_x : the scissor offset , z 24 bit -> 0-256
-u32 gx_fog_factor(const gx_fog* f, s32 x, s32 ofs_x, u32 z);

@@ -151,7 +151,7 @@ static void t_copy()
 		bp(BP_BLEND, (rnd() & 3) << 3);
 		bp(BP_ZMODE, (rnd() & 1) << 4);
 		u32 tf = rnd() % 16 == 0 ? rnd() & 15 : rnd() % 13;
-		u32 ctrl = (rnd() & 3) | (tf & 7) << 4 | (tf >> 3) << 3 | (rnd() & 3) << 7 | (rnd() & 1) << 9 | (rnd() & 1) << 10 | (rnd() % 3 == 0) << 11 | (rnd() & 3) << 12 | (u32)xfb << 14 | (rnd() & 1) << 15;
+		u32 ctrl = (rnd() & 3) | (tf & 7) << 4 | (tf >> 3) << 3 | (rnd() & 3) << 7 | (rnd() & 1) << 9 | (rnd() & 1) << 10 | (rnd() % 3 == 0) << 11 | (rnd() & 3) << 12 | (u32)xfb << 14 | (rnd() & 3) << 15;
 		//destination : a row stride from tight (or narrower) to wide , sometimes running off the end of ram
 		u32 lb = xfb ? ((w + 1) & ~1u) * 2 : 32 * ((w + 7) / 4);
 		u32 stride = rnd() % 4 == 0 ? rnd() & 0x3FF : (lb + 31) / 32 + rnd() % 4;

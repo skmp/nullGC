@@ -13,7 +13,6 @@ const TA_ZBIAS = 36u;
 const TA_ZMODE = 37u;
 const TA_IREF = 38u;
 const TA_ISCALE = 39u;
-const TC_LIM = 16777216;
 
 var<private> tev_n: u32;
 var<private> tev_nind: u32;
@@ -33,8 +32,8 @@ fn tev_setup() {
 	tev_nind = (n >> 8u) & 7u;
 }
 
-fn tev_fake_px(map: u32, st: vec2<i32>) -> vec4<u32> {
-	var h = (bitcast<u32>(st.x) * 0x9E3779B1u) ^ (bitcast<u32>(st.y) * 0x85EBCA77u) ^ ((map + 1u) * 0xC2B2AE3Du) ^ tev_fake;
+fn tev_fake_px(map: u32, st: vec2<i32>, quad: u32) -> vec4<u32> {
+	var h = (bitcast<u32>(st.x) * 0x9E3779B1u) ^ (bitcast<u32>(st.y) * 0x85EBCA77u) ^ ((map + 1u) * 0xC2B2AE3Du) ^ quad;
 	h = (h ^ (h >> 15u)) * 0x2C1B3C6Du;
 	h = (h ^ (h >> 12u)) * 0x297A2D39u;
 	h = h ^ (h >> 15u);
@@ -49,34 +48,26 @@ fn tev_sample(map: u32, st: array<vec2<i32>, 4>, mask: u32) -> array<vec4<u32>, 
 	if (tev_fake != 0u) {
 		var o: array<vec4<u32>, 4>;
 		var s = st;
+		var h = tev_fake;
 		for (var p = 0u; p < 4u; p++) {
-			o[p] = tev_fake_px(map, s[p]);
+			h = h * 33u + bitcast<u32>(s[p].x) * 5u + bitcast<u32>(s[p].y);
+		}
+		for (var p = 0u; p < 4u; p++) {
+			if (((mask >> p) & 1u) != 0u) {
+				o[p] = tev_fake_px(map, s[p], h);
+			}
 		}
 		return o;
 	}
 	return tex_sample(map, st, mask);
 }
 
-fn tc_sat(v: vec2<u32>) -> i32 {
-	let lo = bitcast<i32>(v.x);
-	if (v.y == select(0u, 0xFFFFFFFFu, lo < 0)) {
-		return clamp(lo, -TC_LIM, TC_LIM - 1);
-	}
-	return select(TC_LIM - 1, -TC_LIM, l_isneg(v));
-}
-
-//v * 2^sh saturated , sh may be negative (arithmetic shift , floor)
-fn tc_scale(v: vec2<u32>, sh: i32) -> i32 {
+//v * 2^sh , floor , mod 2^32
+fn tc_scale(v: i32, sh: i32) -> i32 {
 	if (sh >= 0) {
-		if (sh > 25) {
-			if (l_eq0(v)) {
-				return 0;
-			}
-			return select(TC_LIM - 1, -TC_LIM, l_isneg(v));
-		}
-		return tc_sat(l_shl(v, u32(sh)));
+		return v << u32(sh);
 	}
-	return tc_sat(l_sar(v, u32(min(-sh, 40))));
+	return v >> u32(-sh);
 }
 
 fn tev_sat(v: i32, cl: u32) -> i32 {
@@ -89,20 +80,12 @@ fn tev_sat(v: i32, cl: u32) -> i32 {
 fn tev_lerp(a: u32, b: u32, c: u32, d: i32, sub: u32, bias: u32, scale: u32, cl: u32) -> i32 {
 	let c9 = c + (c >> 7u);
 	let l = i32(a * (256u - c9) + b * c9);
-	var v = d * 256 + select(l, -l, sub != 0u);
-	if (bias == 1u) {
-		v += 32768;
-	} else if (bias == 2u) {
-		v -= 32768;
+	let db = d + select(select(0, -128, bias == 2u), 128, bias == 1u);
+	if (scale == 3u) {
+		return tev_sat((db + select(l >> 8u, -(l >> 8u), sub != 0u)) >> 1u, cl);
 	}
-	if (scale == 1u) {
-		v *= 2;
-	} else if (scale == 2u) {
-		v *= 4;
-	} else if (scale == 3u) {
-		v = v >> 1u;
-	}
-	return tev_sat((v + 128) >> 8u, cl);
+	let ls = l << scale;
+	return tev_sat((db << scale) + ((select(ls, -ls, sub != 0u) + 128) >> 8u), cl);
 }
 
 fn tev_cmp(op: u32, a: u32, b: u32) -> bool {
@@ -132,7 +115,7 @@ fn atest(op: u32, a: u32, r: u32) -> bool {
 
 fn konst_c(sel: u32, comp: u32) -> u32 {
 	if (sel < 8u) {
-		return select((8u - sel) * 32u, 255u, sel == 0u);
+		return (8u - sel) * 32u - select(0u, 1u, sel < 4u);
 	}
 	if (sel < 12u) {
 		return 0u;
@@ -188,6 +171,7 @@ fn lo8(v: vec3<i32>) -> vec3<u32> {
 fn tev_shade() {
 	let mask = q.mask;
 	qo.z = q.z;
+	qo.zf = pe_fog_z(mask);
 
 	//indirect stages
 	let iref = aux_tev(TA_IREF);
@@ -207,7 +191,7 @@ fn tev_shade() {
 		for (var p = 0u; p < 4u; p++) {
 			st[p] = vec2<i32>(q.tc[c][p].x >> ss, q.tc[c][p].y >> ts);
 		}
-		tv_itex[k] = tev_sample(r & 7u, st, mask);
+		tv_itex[k] = tev_sample(r & 7u, st, 15u);
 	}
 
 	for (var p = 0u; p < 4u; p++) {
@@ -242,8 +226,9 @@ fn tev_shade() {
 		let swr = (ic >> 13u) & 7u;
 		let twr = (ic >> 16u) & 7u;
 		let addprev = ((ic >> 20u) & 1u) != 0u;
-		let imask = select(select(select(0xFFu, 0x1Fu, ifmt == 1u), 0x0Fu, ifmt == 2u), 0x07u, ifmt == 3u);
-		let iamask = select(select(0xF8u, 0xE0u, ifmt == 1u), 0xF0u, ifmt == 2u);
+		//offset : texel >> , bump alpha : texel <<
+		let iosh = select(ifmt + 2u, 0u, ifmt == 0u);
+		let ibsh = select(6u - ifmt, 0u, ifmt == 0u);
 		let m = mid & 3u;
 		let kind = mid >> 2u;
 
@@ -257,9 +242,9 @@ fn tev_shade() {
 			let raw = vec3<u32>(it.a, it.b, it.g);
 			bump[p] = 0u;
 			if (bs != 0u) {
-				bump[p] = raw[bs - 1u] & iamask;
+				bump[p] = (raw[bs - 1u] << ibsh) & select(0xFFu, 0xF8u, ifmt == 0u);
 			}
-			var off = vec3<i32>(raw & vec3<u32>(imask));
+			var off = vec3<i32>(raw >> vec3<u32>(iosh));
 			for (var j = 0u; j < 3u; j++) {
 				if ((ibias & (1u << j)) != 0u) {
 					off[j] += select(-128, 1, ifmt != 0u);
@@ -273,15 +258,14 @@ fn tev_shade() {
 				if (kind == 0u) {
 					for (var r = 0u; r < 2u; r++) {
 						let mb = TA_MTX + mi * 6u + r * 3u;
-						var sum = l_mul(bitcast<i32>(aux_tev(mb)), off.x);
-						sum = l_add(sum, l_mul(bitcast<i32>(aux_tev(mb + 1u)), off.y));
-						sum = l_add(sum, l_mul(bitcast<i32>(aux_tev(mb + 2u)), off.z));
-						o[r] = tc_scale(sum, e - 3);
+						let sum = bitcast<i32>(aux_tev(mb)) * off.x + bitcast<i32>(aux_tev(mb + 1u)) * off.y + bitcast<i32>(aux_tev(mb + 2u)) * off.z;
+						o[r] = tc_scale(sum, e);
 					}
 				} else {
 					let f = select(off.y, off.x, kind == 1u);
-					o.x = tc_scale(l_mul(base.x, f), e - 8);
-					o.y = tc_scale(l_mul(base.y, f), e - 8);
+					//11 bits of the coordinate , s8.2
+					o.x = tc_scale(((base.x << 16u) >> 21u) * f, e);
+					o.y = tc_scale(((base.y << 16u) >> 21u) * f, e);
 				}
 			}
 			var res = vec2<i32>(0);
@@ -299,7 +283,7 @@ fn tev_shade() {
 				if (addprev) {
 					v += tv_prev[p][r];
 				}
-				res[r] = clamp(v, -TC_LIM, TC_LIM - 1);
+				res[r] = (v << 7u) >> 7u;
 			}
 			tv_st[p] = res;
 			tv_prev[p] = res;
@@ -310,16 +294,20 @@ fn tev_shade() {
 		if (((ow >> 6u) & 1u) != 0u) {
 			var raw = tev_sample(ow & 7u, tv_st, mask);
 			let ts = (aw >> 2u) & 3u;
+			var zmin = 0xFFFFFFu;
 			for (var p = 0u; p < 4u; p++) {
 				tv_tex[p] = swap_v(raw[p], ts);
 				if (last && zop != 0u) {
 					var zt: u32;
 					if (zfmt == 0u) {
-						zt = raw[p].r;
+						zt = raw[p].a;
 					} else if (zfmt == 1u) {
 						zt = (raw[p].a << 8u) | raw[p].r;
 					} else {
 						zt = (raw[p].r << 16u) | (raw[p].g << 8u) | raw[p].b;
+					}
+					if (((mask >> p) & 1u) != 0u) {
+						zmin = min(zmin, (zt + zbias + select(0u, q.zf[5], zop == 1u)) & 0xFFFFFFu);
 					}
 					if (zop == 1u) {
 						qo.z[p] = (q.z[p] + zt + zbias) & 0xFFFFFFu;
@@ -327,6 +315,9 @@ fn tev_shade() {
 						qo.z[p] = (zt + zbias) & 0xFFFFFFu;
 					}
 				}
+			}
+			if (last && (zop == 1u || zop == 2u)) {
+				qo.zf = zmin;
 			}
 		} else {
 			for (var p = 0u; p < 4u; p++) {
@@ -336,6 +327,9 @@ fn tev_shade() {
 				} else if (last && zop == 2u) {
 					qo.z[p] = zbias;
 				}
+			}
+			if (last && (zop == 1u || zop == 2u)) {
+				qo.zf = (zbias + select(0u, q.zf[5], zop == 1u)) & 0xFFFFFFu;
 			}
 		}
 
@@ -417,8 +411,8 @@ fn tev_shade() {
 	let at = aux_tev(TA_ATEST);
 	var amask = 0u;
 	for (var p = 0u; p < 4u; p++) {
-		let a = u32(clamp(tv_reg[p][last_a].a, 0, 255));
-		qo.c[p] = vec4<u32>(vec3<u32>(clamp(tv_reg[p][last_c].rgb, vec3<i32>(0), vec3<i32>(255))), a);
+		let a = bitcast<u32>(tv_reg[p][last_a].a) & 255u;
+		qo.c[p] = vec4<u32>(lo8(tv_reg[p][last_c].rgb), a);
 		let t0 = atest((at >> 16u) & 7u, a, at & 255u);
 		let t1 = atest((at >> 19u) & 7u, a, (at >> 8u) & 255u);
 		var ok: bool;
@@ -436,8 +430,8 @@ fn tev_shade() {
 }
 
 //tev_probe (tests , tests/gx_wgpu_tev.cpp) : tev_shade on given quads w/ the fake sampler , prm word 0 = n
-//quads , word 1 the fake sampler's salt ; quad i at tiles[TL_IDX + 104i] : state slot , mask , z[4] ,
-//clr[2][4][4] , tc[8][4][2] ; out at outb[16i] : c[4] (r | g << 8 | b << 16 | a << 24) , z[4] , mask
+//quads , word 1 the fake sampler's salt ; quad i at tiles[TL_IDX + 108i] : state slot , mask , z[4] ,
+//clr[2][4][4] , tc[8][4][2] , zf[6] ; out at outb[16i] : c[4] (r | g << 8 | b << 16 | a << 24) , z[4] , mask , zf
 @compute @workgroup_size(64)
 fn tev_probe(@builtin(global_invocation_id) g: vec3<u32>) {
 	let i = g.x;
@@ -445,7 +439,7 @@ fn tev_probe(@builtin(global_invocation_id) g: vec3<u32>) {
 		return;
 	}
 	tev_fake = prm_w(1u) | 1u;
-	let b = TL_IDX + i * 104u;
+	let b = TL_IDX + i * 108u;
 	st_base = tiles[b] * ST_W;
 	tev_setup();
 	q.mask = tiles[b + 1u];
@@ -462,6 +456,9 @@ fn tev_probe(@builtin(global_invocation_id) g: vec3<u32>) {
 			q.tc[t][p] = vec2<i32>(bitcast<i32>(tiles[o]), bitcast<i32>(tiles[o + 1u]));
 		}
 	}
+	for (var k = 0u; k < 6u; k++) {
+		q.zf[k] = tiles[b + 102u + k];
+	}
 	tev_shade();
 	let o = i * 16u;
 	for (var p = 0u; p < 4u; p++) {
@@ -470,4 +467,5 @@ fn tev_probe(@builtin(global_invocation_id) g: vec3<u32>) {
 		outb[o + 4u + p] = qo.z[p];
 	}
 	outb[o + 8u] = qo.mask;
+	outb[o + 9u] = qo.zf;
 }

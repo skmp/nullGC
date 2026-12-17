@@ -4,6 +4,7 @@
 #include "gc/gx/gx_types.h"
 #include "gc/gx/gx_regs.h"
 #include "gc/gx/setup/setup.h"
+#include "gc/gx/setup/fog.h"
 #include "gc/gx/tev/tev.h"
 #include <string.h>
 #include <vector>
@@ -14,8 +15,10 @@
 //  mdl_pl.cpp   plane evaluation : the isp's edge / z walker , the tsp's attributes and texcoord divide , w/ the port
 //               widths and the multipliers they take (mdl_num.h)
 //  mdl_isp.cpp  isp : coverage , depth , batch tag buffer , cutter -> span queue (pixel credits) , late z drain
-//  mdl_tsp.cpp  tsp : span -> quads , attributes , tev (the linked reference combiner) ; pe : late z , fog ,
-//               blend / logic , dst alpha , dither , format , write mask -> tile buffer
+//  mdl_tsp.cpp  tsp : span -> quads , attributes , tev ; pe : late z , fog , blend / logic , dst alpha , dither ,
+//               format , write mask -> tile buffer
+//  mdl_tev.cpp  tev : indirect offsets , the 16 stages , z texture , alpha test
+//  mdl_fog.cpp  the fog factor of a quad
 //  mdl_tex.cpp  texture unit : map state , lod , wrap , texel addresses , line cache (data) , decode , queue timing
 //  mdl_copy.cpp copy unit : efb -> xfb / texture , clears
 //  mdl_su.cpp   a triangle setup unit , not in the command stream (the arm does the setup) : fuzzed and counted only
@@ -118,7 +121,6 @@ enum
 	C_TEX_BADLVL = 29,//a ram level outside ram (0 texels)
 	C_TEX_BADFMT,
 	C_PE_BLEND = 32,
-	C_PE_SUB,
 	C_PE_LOGIC,
 	C_PE_DITHER,
 	C_PE_DSTA,
@@ -185,19 +187,38 @@ struct mdl_map
 	u32 tlut, tlut_fmt;
 };
 
+//the tev's decoded state (mdl_tev.cpp)
+struct mdl_tevst
+{
+	u32 cc, ac, ic;//BP_TEV_COLOR , BP_TEV_ALPHA , BP_IND_CMD
+	u8 kc, ka, map, coord, tex, chan;
+};
+struct mdl_tev
+{
+	u32 n, nind;
+	mdl_tevst s[16];
+	s16 reg[4][4];//prev , c0 - c2 , r g b a , 11 bits
+	u8 konst[4][4], swap[4][4];
+	u8 imap[4], icoord[4], iss[4], its[4];
+	s32 im[3][2][3];
+	u32 ie[3];
+	u32 at, zbias, zfmt, zop;
+};
+
 //one decoded state slot
 struct mdl_state
 {
 	u32 hdr;//header offset (32 byte units) , ~0 : free
 	u32 isp, wmask;
 	u32 grp[4];
-	tev_ctx* tev;
+	tev_ctx* tev;//for tev_fetch_plan only
+	mdl_tev tv;
 	mdl_map map[8];
 	//pe
 	u32 fmt;
 	bool zen, zupd, z16;
 	u32 zfunc;
-	bool blend, logic, sub, dither, dsta;
+	bool blend, logic, dither, dsta;
 	u32 sf, df, lop;
 	u8 dsta_v;
 	u32 lines;
@@ -225,6 +246,7 @@ struct mdl_span
 	u32 prim;//index into the tile's prim table
 	u32 row;//quad row
 	u64 mask;//bit i * 32 + x
+	u64 fm;//the prim's covered pixels of every quad w/ a pixel in mask , for the fog's z , bit qx * 4 + i
 	bool pez, last_batch, last_prim;
 	double t;//emitted
 };
@@ -232,9 +254,15 @@ struct mdl_span
 //a plane at a quad of the tile being run (mdl_pl.cpp) : value , steps per quad , the 4 pixels' offsets , 2^-15 units
 struct mdl_pi
 {
-	u64 v, dx, dy, o[4];
+	u64 v, dx, dy, o[4];//v dx dy : >> 3 , w - 3 bits
+	u32 w, lo;//the plane's width , the 3 low bits (steps are multiples of 24)
 };
-#define MDL_ZW 48//bits of a z plane
+//plane widths , w/ the sign , the fewest that keep the covered pixels (COMMANDS.md 6.8) : z , colors , texcoords , edges / 12
+#define MDL_ZW 46
+#define MDL_CW 30
+#define MDL_TW 47
+#define MDL_UW 60//texcoords of the uncovered pixels of a quad
+#define MDL_EW 26
 //isp : edges and z of a pixel row , lanes x = 0 .. 31 of the tile
 struct mdl_walk
 {
@@ -270,7 +298,7 @@ struct mdl_hooks
 {
 	void (*tile_begin)(mdl* m);//tb_c / tb_z hold tile m->tile as loaded or synthesised
 	void (*isp_z)(mdl* m, u32 k, u32 z, u32 func, bool upd, bool z16);//isp depth test of tile pixel k
-	void (*pe_px)(mdl* m, const mdl_state* s, u32 x, u32 y, const u8* c, u32 z, bool pez);//an alpha test survivor
+	void (*pe_px)(mdl* m, const mdl_state* s, u32 x, u32 y, const u8* c, u32 z, u32 f, bool pez);//an alpha test survivor , f fog factor
 	void (*tile_end)(mdl* m);//before the store
 };
 
@@ -290,6 +318,7 @@ struct mdl
 	u32 tile;
 	//isp
 	u16 tag[1024];
+	u8 tfm[1024];//4 bits w/ the tag : the covered pixels of the winner's quad
 	bool valid[1024];
 	std::vector<u32> batch;//prim indices of the open batch
 	u32 bkey_fmt, bkey_wm;
@@ -341,14 +370,24 @@ void mdl_tile_set(mdl* m, u32 t, const u32* c, const u32* z);//resync (inexact s
 
 //mdl_pl.cpp
 void mdl_walk_start(mdl_walk* w, const gx_prim* p, s32 X0, s32 y);//tile left edge , first row
-u32 mdl_walk_row(const mdl_walk* w, const gx_prim* p, u32 z[32]);//the lanes inside the 3 edges (bbox not applied) , their z
+u32 mdl_walk_row(const mdl_walk* w, u32 z[32]);//the lanes inside the 3 edges (bbox not applied) , their z
 void mdl_walk_next(mdl_walk* w);
 void mdl_att_start(mdl_att* a, const gx_prim* p, s32 X0, s32 Y0);
-void mdl_att_quad(const mdl_att* a, const gx_prim* p, u32 qx, u32 qy, u32 mask, gx_quad* q);//q->z , clr , tc
-u32 mdl_rcp21(u32 q);//floor(2^41 / q) , q 21 bits
+//q->z , clr (the covered pixels' , mask) , tc , zf . returns the divides that took a second pass
+u32 mdl_att_quad(const mdl_att* a, const gx_prim* p, u32 qx, u32 qy, u32 mask, gx_quad* q);
+u32 mdl_rcp21(u32 q);//gx_rcp_px
 
-//mdl_su.cpp : gx_prim_setup's bits (z planes : the low 48 , sign extended)
+//mdl_su.cpp : gx_prim_setup's bits , the planes cut to their widths and sign extended (texcoord slopes whole)
 bool mdl_su_prim(const gx_rs* rs, const gx_tri* t, gx_prim* p);
+u32 mdl_rcp25(u32 a, bool su);//gx_rcp_xf , gx_rcp_su
+
+//mdl_tev.cpp : one quad , tev_shade's bits . smp : the texture unit (or the fuzz's)
+typedef void mdl_smp(mdl* m, u32 map, const s32 st[4][2], u32 mask, u8 out[4][4]);
+void mdl_tev_setup(mdl_tev* t, const gx_snap* st);
+void mdl_tev_shade(const mdl_tev* t, mdl* m, mdl_smp* smp, const gx_quad* in, gx_quad_out* out);
+
+//mdl_fog.cpp : gx_fog_factor's bits
+u32 mdl_fog_factor(const gx_fog* f, s32 x, s32 ofs_x, u32 z);
 
 //mdl_isp.cpp
 void mdl_isp_tile_begin(mdl* m);
@@ -362,7 +401,7 @@ double mdl_tsp_span(mdl* m, const mdl_span* s);
 void mdl_tsp_state(mdl_state* s);
 void mdl_pe_setup(mdl_state* s, const gx_snap* st);
 //pe : one pixel (efb x , y) of the tile being run , tev colour in , tev z
-void mdl_pe_px(mdl* m, const mdl_state* s, u32 x, u32 y, const u8* in, u32 z);
+void mdl_pe_px(mdl* m, const mdl_state* s, u32 x, u32 y, const u8* in, u32 f);
 
 //mdl_fuzz.cpp : differential fuzz of the texture unit , pe and copy unit vs the sw renderer's functions , the
 //features the homebrew vectors don't reach . returns the failures

@@ -18,7 +18,7 @@ static void bad(const char* what)
 
 static void usage()
 {
-	printf("usage: gx_model --fuzz n [--seed n] [-v] : setup , planes , the texture unit , pe and copy unit vs the sw renderer\n");
+	printf("usage: gx_model --fuzz n [--seed n] [-v] : setup , planes , tev , fog , the texture unit , pe and copy unit vs the sw renderer\n");
 	printf("usage: gx_model --mults : multipliers of the setup unit , the isp and the tsp\n");
 	printf("usage: gx_model file.ngv [-q] [-v] [--perf] [--cov] [--frames] [--tex-kb n] [--tex-ways n] [--tex-q n] [--tex-out n]\n"
 	       "       [--ddr-lat n] [--sdram-bpc x] [--tev-par n] [--batch-max n] [--spanq n] [--state-slots n] [--mhz x]\n");
@@ -103,7 +103,7 @@ int main(int argc, char** argv)
 	gold_file g;
 	if (!gold_open(&g, path))
 	{
-		printf("gx_model: can't read %s\n", path);
+		gold_open_err(&g, "gx_model", path);
 		return 2;
 	}
 	if (g.hdr[3] != MDL_EFB_W || g.hdr[4] != MDL_EFB_H || g.hdr[5] != MDL_TS || g.hdr[2] > 0x4000000 || (g.hdr[2] & 31))
@@ -336,20 +336,13 @@ int main(int argc, char** argv)
 			printf("  products (18x18 + 27x27) : isp start %llu + %llu , tsp start %llu + %llu , divide %llu + %llu ; %u didn't fit\n",
 			       (unsigned long long)s->n[MU_ISP][0], (unsigned long long)s->n[MU_ISP][1], (unsigned long long)s->n[MU_ATT][0],
 			       (unsigned long long)s->n[MU_ATT][1], (unsigned long long)s->n[MU_DIV][0], (unsigned long long)s->n[MU_DIV][1], s->wide);
-			//the divide's s operand
+			printf("  products , units w/o a fixed rate : texture %llu + %llu , indirect %llu , tev %llu , fog factor %llu , pe %llu , copies %llu\n",
+			       (unsigned long long)s->n[MU_TEX][0], (unsigned long long)s->n[MU_TEX][1], (unsigned long long)s->n[MU_IND][0],
+			       (unsigned long long)s->n[MU_TEV][0], (unsigned long long)s->n[MU_FOG][0], (unsigned long long)s->n[MU_PE][0],
+			       (unsigned long long)s->n[MU_CP][0]);
 			for (u32 k = 0; k < 2; k++)
-			{
-				u64 t = 0, w = 0;
-				u32 hi = 0;
-				for (u32 i = 0; i < 43; i++)
-				{
-					t += s->sb[k][i];
-					w += i > 27 ? s->sb[k][i] : 0;
-					hi = s->sb[k][i] ? i : hi;
-				}
-				printf("  divide operands , %s pixels : %llu , %u bits at most , over 27 bits %llu\n", k ? "uncovered" : "covered",
-				       (unsigned long long)t, hi, (unsigned long long)w);
-			}
+				printf("  divides , %s pixels : %llu , %llu in two passes\n", k ? "uncovered" : "covered",
+				       (unsigned long long)(s->div[k][0] + s->div[k][1]), (unsigned long long)s->div[k][1]);
 		}
 	}
 	mdl_term(m);

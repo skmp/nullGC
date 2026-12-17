@@ -123,6 +123,40 @@ static void fill(u32 pa, u32 n)
 		g_w32(pa + i, rnd());
 }
 
+//fog : sloped small triangles over each other , a ramp over all of z , range adjust on and off . the fog's z is one a
+//quad of the prim's covered pixels : early and late z , pixels a later prim of the batch hides , z textures , kills
+static void fog()
+{
+	st_default();
+	for (u32 k = 0; k < 12; k++)
+	{
+		u32 m = k % 6;//0 early , 1 late but in the isp , 2 blend , 3 alpha test , 4 z texture , early , 5 late
+		bp(BP_PE_CTRL, (k & 1 ? 1 : 0) | (m == 0 || m == 4 ? 1 << 6 : 0));
+		bp(BP_ZMODE, 1 | (k < 6 ? 3 : 6) << 1 | 1 << 4);
+		bp(BP_BLEND, 0x18 | (m == 2 ? 1 | 4 << 8 | 5 << 5 | 1 << 11 : 4));
+		bp(BP_ALPHA_TEST, m == 3 ? 0x80 | 4 << 16 | 7 << 19 : 7 << 16 | 7 << 19);
+		map(m == 3 || k == 10 ? TF_I8 : TF_RGB565, 16, 16, m == 3 || k == 10 ? CI : TEX, false, 0x80000);
+		bp(BP_ZTEX0, m >= 4 ? 0x1234 : 0);
+		bp(BP_ZTEX1, m >= 4 ? (k > 6 ? 1 : 2) << 2 | 2 : 0);
+		bp(BP_FOG0, 127 << 11 | 0x155);
+		bp(BP_FOG0 + 3, 123 << 11 | 1 << 20 | (1 + k % 7) << 21);
+		bp(BP_FOG_COLOR, 0xFF2060);
+		bp(BP_FOG_RANGE, (342 + 500) | (k & 1) << 10);
+		for (u32 i = 0; i < 5; i++)
+			bp(BP_FOG_RANGE_K + i, 0x120110 + i * 0x18010);
+		gx_tri t[24];
+		for (u32 i = 0; i < 24; i++)
+		{
+			f64 x = 400 + rnd() % 200, y = 384 + rnd() % 100;
+			for (u32 j = 0; j < 3; j++)
+				t[i].v[j] = V(x + rnd() % 4096 / 128.0, y + rnd() % 4096 / 128.0, (f32)(rnd() % 64) / 64, (f32)(rnd() % 64) / 64, (f32)(rnd() & 0xFFFFFF));
+			t[i].flags = 0;
+		}
+		gx_be_sw.draw(&S, t, 24);
+	}
+	st_default();
+}
+
 static int t_golden()
 {
 	fails = 0;
@@ -234,6 +268,7 @@ static int t_golden()
 	rect(250, 400, 350, 470, 0.2f * 0xFFFFFF);
 	bp(BP_BLEND, 0x18);
 	bp(BP_PE_CTRL, 1 << 6);
+	fog();
 	//copy + clear w/ z , a rect off the tile edges : the tiles partly inside it store their z (ZDEAD only for the
 	//tiles fully inside)
 	rect(20, 20, 200, 130, 0.7f * 0xFFFFFF);
@@ -243,6 +278,15 @@ static int t_golden()
 	bp(BP_COPY_STRIDE, 1280 >> 5);
 	op(BP_COPY, 1 << 14 | 1 << 11);
 	rect(30, 30, 150, 120, 0.8f * 0xFFFFFF);
+	//a clear is wider than its copy (a multiple of 4) : 2 - 31 reaches the next tile , 0 - 637 covers the last one
+	bp(BP_COPY_SRC, 2 | 64 << 10);
+	bp(BP_COPY_SIZE, 29 | 31 << 10);
+	bp(BP_CLEAR_Z, 0x123456);
+	op(BP_COPY, 1 << 14 | 1 << 11);
+	rect(560, 70, 630, 90, 0.8f * 0xFFFFFF);
+	bp(BP_COPY_SRC, 0 | 64 << 10);
+	bp(BP_COPY_SIZE, 637 | 31 << 10);
+	op(BP_COPY, 1 << 14 | 1 << 11);
 	gx_be_sw.sync();
 	//reset , a draw after it
 	gx_be_sw.reset();
@@ -263,7 +307,8 @@ static int t_golden()
 	gold_rec r;
 	std::vector<u32> ops;
 	u32 n_mem = 0, n_inexact = 0, n_tmem = 0, n_peek = 0, n_poke = 0, n_zdead_tiles = 0, n_rec = 0, seg_flags = 0, n_init = 0;
-	bool zd_seg = false, zd_copy = false, end = false;
+	u32 n_clr = 0;//clears that touched tile 1 , 2
+	bool zd_seg = false, zd_copy = false, zd_last = false, end = false;
 	while (gold_next(&g, &r))
 	{
 		n_rec++;
@@ -288,7 +333,12 @@ static int t_golden()
 			break;
 		case GV_CHECK_TILES:
 			for (u32 i = 0; i < gold_ctiles(&r); i++)
-				n_zdead_tiles += (gold_ctile_get(&r, i).flags & GV_CT_ZDEAD) != 0;
+			{
+				gold_ctile c = gold_ctile_get(&r, i);
+				n_zdead_tiles += (c.flags & GV_CT_ZDEAD) != 0;
+				n_clr += r.flags == GV_CK_CLEAR && c.t == 2 * GV_TILES_X + 1;
+				zd_last |= (c.flags & GV_CT_ZDEAD) && c.t == 2 * GV_TILES_X + 19;
+			}
 			break;
 		case GV_CHECK_TMEM:
 			n_tmem++;
@@ -331,6 +381,9 @@ static int t_golden()
 	//the copy + clear w/ z elides the z store of the tiles inside its rect
 	CHECK(zd_seg && zd_copy);
 	CHECK(n_zdead_tiles > 0);
+	//the clears are a multiple of 4 wide
+	CHECK_EQ(n_clr, 5);
+	CHECK(zd_last);
 	u32 nreset = 0, nfence = 0;
 	for (u32 o : ops)
 	{
@@ -344,8 +397,19 @@ static int t_golden()
 	gx_be_sw.reset();
 	if (out == tmp)
 	{
+		//another version : refused , w/ the version it has (gold_open_err prints it)
+		FILE* f = fopen(tmp, "r+b");
+		CHECK(f);
+		if (f)
+		{
+			fseek(f, 4, SEEK_SET);
+			fputc(GV_VERSION - 1, f);
+			fclose(f);
+		}
+		CHECK(!gold_open(&g, tmp) && !g.f && g.err);
+		CHECK_EQ(g.hdr[1], GV_VERSION - 1);
 		remove(tmp);
-		FILE* f = fopen(tmp, "rb");
+		f = fopen(tmp, "rb");
 		CHECK(!f);
 		if (f)
 			fclose(f);

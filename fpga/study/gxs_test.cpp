@@ -2,6 +2,7 @@
 #include "gxs_sim.h"
 #include <math.h>
 #include <stdlib.h>
+#include <string.h>
 
 static int fails;
 
@@ -122,6 +123,61 @@ void gxs_selftest()
 	g.fmt = 1;
 	RANGE("i8 group lines (32 B)", gxs_lines(g, 5, l), 2, 2);
 	RANGE("i8 group lines (128 B)", gxs_lines(g, 7, l), 2, 2);
+	//a 638 wide copy + clear clears up to 639 , a 606 wide one from 2 also in the tile right of its pixels
+	{
+		gxt_copy cp;
+		memset(&cp, 0, sizeof(cp));
+		cp.clear = true;
+		cp.w = 638;
+		cp.h = 528;
+		uint32_t cn;
+		bool wh;
+		RANGE("copy + clear 638 : last tile , copied", gxs_copy_px(cp, 19, &cn, &wh), 960, 960);
+		RANGE("copy + clear 638 : last tile , cleared whole", wh && cn == 1024, 1, 1);
+		RANGE("copy + clear 638 : last tile row", gxs_copy_px(cp, 320, &cn, &wh) == 512 && wh && cn == 512, 1, 1);
+		cp.x = 2;
+		cp.w = 606;
+		RANGE("copy + clear 606 at 2 : cleared , not copied", gxs_copy_px(cp, 19, &cn, &wh) == 0 && !wh && cn == 64, 1, 1);
+		cp.clear = false;
+		RANGE("copy 606 at 2 : no clear", gxs_copy_px(cp, 18, &cn, &wh) == 1024 && !wh && cn == 0, 1, 1);
+	}
+	//a quad w/ 2 of its 4 pixels shaded , an indirect fetch (all 4 pixels) , a dependent one (the 2) : 4 + 2 groups ,
+	//each texel once . hsr , a later prim over one of the 2 : 4 + 1 , and its own
+	{
+		gxs_cfg cf;
+		gxs_cfg_default(&cf);
+		gxs_frame fr;
+		fr.clear();
+		for (uint32_t i = 0; i < 6; i++)
+			fr.taps.push_back(0x1000 + i * 64);
+		fr.fetches.push_back({ GXT_F_IND, 1, 15, 1, 0 });
+		fr.fetches.push_back({ GXT_F_DEP, 1, 10, 1, 4 });
+		fr.quads.push_back({ 4, 6, 10, 10, 0, 2 });
+		fr.quads.push_back({ 4, 6, 2, 2, 2, 0 });
+		fr.prims.push_back({ 2, 0, 1 });
+		fr.prims.push_back({ 2, 1, 1 });
+		fr.draws.emplace_back();
+		gxs_draw& d = fr.draws[0];
+		d.ntev = 1;
+		memset(d.tlx, -1, sizeof(d.tlx));
+		d.tlx[0] = 0;
+		d.tl.push_back({ 0, { 0, 1 } });
+		std::vector<gxs_px> px;
+		std::vector<gxs_grp> g;
+		std::vector<uint32_t> syn;
+		double e;
+		for (int hsr = 0; hsr < 2; hsr++)
+		{
+			cf.hsr = hsr;
+			d.ovw = hsr != 0;
+			gxs_tile_stream(cf, fr, { 0 }, 0, px, g, syn, 0, &e);
+			uint32_t t = 0;
+			for (const gxs_grp& x : g)
+				t += 1u << ((x.taps[0] - 0x1000) / 64 * 4);
+			RANGE(hsr ? "indirect groups , hsr" : "indirect groups of the unshaded pixels", t, hsr ? 0x101111 : 0x111111, hsr ? 0x101111 : 0x111111);
+			RANGE("  pixels , groups a pixel", px.size() == (hsr ? 2 : 3) && (hsr ? px[1].ng == 5 : px[0].ng == 4 && px[1].ng == 2), 1, 1);
+		}
+	}
 	printf("selftest: %d failures\n", fails);
 	if (fails)
 		exit(1);

@@ -135,7 +135,7 @@ bool gxt_state_dec(const gxt_rec* r, gxt_state* s)
 bool gxt_state_overwrite(const gxt_state* s)
 {
 	uint32_t need = GXT_S_ZEN | GXT_S_ZUPD | GXT_S_EARLY | GXT_S_CUPD;
-	uint32_t bad = GXT_S_AKILL | GXT_S_ZTEX | GXT_S_BLEND | GXT_S_LOGIC | GXT_S_SUB;
+	uint32_t bad = GXT_S_AKILL | GXT_S_ZTEX | GXT_S_BLEND | GXT_S_LOGIC;
 	return (s->flags & need) == need && !(s->flags & bad);
 }
 

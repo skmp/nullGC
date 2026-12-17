@@ -13,6 +13,17 @@ if(EXISTS ${t_dol})
 	add_test(NAME gx_trace COMMAND sh -c "$2 \"$1\" --gx-inline --rtc 0 --halt-on-invalid --frame-crc --frames 31 --gx-trace \"$3\" --gx-trace-frames 20:2 \"$4\" && $2 \"$5\" \"$3\" --check" sh
 		$<TARGET_FILE:nullGC_headless> "${gxt_emu}" ${t_out} ${t_dol} $<TARGET_FILE:gxt_stat>)
 	set_tests_properties(gx_trace PROPERTIES LABELS "full;fpga" TIMEOUT 600
-		PASS_REGULAR_EXPRESSION "vi: field 29 crc 0xCD8D2139\n(.*\n)*vi: field 30 crc 0x0B47B7A0\n(.*\n)*  syncs : draw done [0-9]+ , token [0-9]+ , token \\+ irq [0-9]+ ; observed by the cpu [1-9][0-9]* [^\n]*\nframes 2 , check : 0 problems"
+		PASS_REGULAR_EXPRESSION "vi: field 29 crc 0xD08AD573\n(.*\n)*vi: field 30 crc 0x12CCB04D\n(.*\n)*  syncs : draw done [0-9]+ , token [0-9]+ , token \\+ irq [0-9]+ ; observed by the cpu [1-9][0-9]* [^\n]*\nframes 2 , check : 0 problems"
 		FAIL_REGULAR_EXPRESSION "not implemented")
+endif()
+
+#indirect stages sample the uncovered pixels too : the fetch masks (gx_ind)
+set(t_dol ${CMAKE_SOURCE_DIR}/hw-tests/bins/gx_ind.dol)
+if(EXISTS ${t_dol})
+	string(REPLACE ";" " " gxt_emu "${CMAKE_CROSSCOMPILING_EMULATOR}")
+	set(t_out ${CMAKE_CURRENT_BINARY_DIR}/gx_trace_ind.gxt)
+	add_test(NAME gx_trace_ind COMMAND sh -c "$2 \"$1\" --test --gx-inline --gx-trace \"$3\" \"$4\" && $2 \"$5\" \"$3\" --check" sh
+		$<TARGET_FILE:nullGC_headless> "${gxt_emu}" ${t_out} ${t_dol} $<TARGET_FILE:gxt_stat>)
+	set_tests_properties(gx_trace_ind PROPERTIES LABELS fpga TIMEOUT 600
+		PASS_REGULAR_EXPRESSION "check : 0 problems" FAIL_REGULAR_EXPRESSION "not implemented")
 endif()

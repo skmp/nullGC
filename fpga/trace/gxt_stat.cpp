@@ -136,6 +136,9 @@ int main(int argc, char** argv)
 				BAD("fetch : %u taps , mask %x flags %x\n", fe.n, fe.mask, fe.flags);
 			if (have_state && (fe.slot >= st.nslot || st.slot[fe.slot].map != fe.map || st.slot[fe.slot].ind != !!(fe.flags & GXT_F_IND)))
 				BAD("fetch slot %u not in the state's plan\n", fe.slot);
+			//an indirect stage samples the quad's unshaded pixels too
+			if (fe.mask != (fe.flags & GXT_F_IND ? 15 : q.shaded))
+				BAD("fetch mask %x , shaded %x\n", fe.mask, q.shaded);
 			for (fstat* s : { fr, all })
 			{
 				s->fetch++;

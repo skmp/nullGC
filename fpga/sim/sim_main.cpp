@@ -69,7 +69,7 @@ static void hk_isp_z(mdl*, u32 k, u32 z, u32 func, bool upd, bool z16)
 	n_zisp++;
 }
 
-static void hk_pe_px(mdl* m, const mdl_state* s, u32 x, u32 y, const u8* c, u32 z, bool pez)
+static void hk_pe_px(mdl* m, const mdl_state* s, u32 x, u32 y, const u8* c, u32 z, u32 f, bool pez)
 {
 	//the pe group of the prim's state (raw bp words , COMMANDS.md 5.5) and its WMASK , when they changed
 	if (sh_seg != m->perf[P_SEGS] || sh_hdr != s->hdr)
@@ -93,7 +93,6 @@ static void hk_pe_px(mdl* m, const mdl_state* s, u32 x, u32 y, const u8* c, u32 
 		sh_seg = m->perf[P_SEGS];
 		sh_hdr = s->hdr;
 	}
-	u32 f = s->fog.type ? gx_fog_factor(&s->fog, (s32)x, s->ofs_x, z) : 0;
 	dut_cmd p = dut_px((y & 31) * 32 + (x & 31), c, z, f, pez);
 	dut_push(D, &p);
 	n_px++;
@@ -173,7 +172,7 @@ int main(int argc, char** argv)
 	gold_file g;
 	if (!gold_open(&g, path))
 	{
-		printf("crl_sim: can't read %s\n", path);
+		gold_open_err(&g, "crl_sim", path);
 		return 2;
 	}
 	if (g.hdr[3] != MDL_EFB_W || g.hdr[4] != MDL_EFB_H || g.hdr[5] != MDL_TS || g.hdr[2] > 0x4000000 || (g.hdr[2] & 31))

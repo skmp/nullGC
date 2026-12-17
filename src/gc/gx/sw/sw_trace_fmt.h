@@ -42,7 +42,7 @@ enum
 #define GXT_S_EARLY 0x4//z before texturing (zcomploc)
 #define GXT_S_BLEND 0x8
 #define GXT_S_LOGIC 0x10
-#define GXT_S_SUB 0x20
+#define GXT_S_SUB 0x20//older traces , the subtract bit does nothing
 #define GXT_S_CUPD 0x40
 #define GXT_S_AUPD 0x80
 #define GXT_S_DSTA 0x100

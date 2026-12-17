@@ -11,6 +11,7 @@ bool gold_open(gold_file* g, const char* path)
 {
 	g->f = fopen(path, "rb");
 	g->err = false;
+	memset(g->hdr, 0, sizeof(g->hdr));
 	if (!g->f)
 		return false;
 	uint8_t h[32];
@@ -30,6 +31,14 @@ bool gold_open(gold_file* g, const char* path)
 		return false;
 	}
 	return true;
+}
+
+void gold_open_err(const gold_file* g, const char* prog, const char* path)
+{
+	if (g->hdr[0] == GV_MAGIC && g->hdr[1] != GV_VERSION)
+		printf("%s: %s is version %u , this build reads %u : record it again\n", prog, path, g->hdr[1], GV_VERSION);
+	else
+		printf("%s: can't read %s\n", prog, path);
 }
 
 bool gold_next(gold_file* g, gold_rec* r)

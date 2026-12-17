@@ -163,12 +163,14 @@ For each tile:
    - Any other draw is shaded in submission order as the trace shaded it (its early-Z results included). The TSP can start on each triangle once the ISP has finished it.
 3. **TSP front.**
    - Each shaded pixel produces one queue entry per texture sample (a "group": its bilinear/trilinear taps' distinct cache lines). An untextured pixel produces one empty entry, to keep results in order.
+   - An indirect stage samples all 4 pixels of a quad, because their texels go into the LOD. The quad's first shaded pixel also carries the indirect groups of the pixels that are not shaded.
    - A pixel occupies the front for max(1, groups / `tsp`, TEV stages / `tev`) clocks, with `tsp` = 1 group a clock and `tev` = 1 stage a clock by default (a recirculating TEV).
    - Entries wait for the ISP and for a free queue slot.
 4. **Texture queue and cache.** See 3.2.
 5. **Store and copies.**
    - When all of a tile's entries are served, its colour is stored if it was written, and Z if it was written.
    - Nothing is stored if the window ends with a copy that clears the whole tile (`fuse`). In that case the copy's share of the tile goes from the tile buffer to DDR3.
+   - A clear's width is rounded up to a multiple of 4, as in the renderers. The copied pixels are not.
    - A tile that leaves the cleared state stores both planes, because the clear values were never written to memory.
    - `dirty` stores only the 32-byte chunks written. `bpp=3` packs colour and Z into 24 bits.
    - Copies that are not fused (a window that ended at a sync before the copy, or tiles of the rectangle this window did not touch) read the source from FB memory and write the destination to DDR3.
@@ -581,6 +583,7 @@ m_clk133 is in engine clocks at 133 MHz: its time per frame is (1 + x/100) * 100
 
 ### Notes on the tables
 
+- **The tables are from before the GX arithmetic was corrected from Wii measurements.** The later changes to the model (indirect texels of unshaded pixels, the clear's rounded width) were only run on swiss and 3D_sample2. Swiss gets 1,280 more groups a frame (0.07%) and takes at most 0.4% more clocks in any config; 3D_sample2 does not change.
 - **3D_sample2 is bandwidth bound, not latency bound.** It draws a large texture heavily minified without mipmaps, so the hit rate is 60%. It needs 870 KB a frame for 23,000 pixels, and with any queue its 64-bit port is half busy. That is why it is the "worst" in every sweep. Only mipmaps (the game's choice) or 128-byte lines help it.
 - **"busy" percentages count data clocks.** On DDR3 that is read beats plus write beats, which go over separate data paths on f2sdram, so the sum can pass 100%. On SDRAM it also includes refresh.
 - **gl2gears and 3D_sample4 fetch almost nothing from memory.** Their textures are one or two blocks, so their texture slowdown is 0.
@@ -638,7 +641,7 @@ m_clk133 is in engine clocks at 133 MHz: its time per frame is (1 + x/100) * 100
 - `fpga/study/gxs_mem.h`, `gxs_mem.cpp`: the DDR3 and SDRAM models.
 - `fpga/study/gxs_sim.h`, `gxs_sim.cpp`: cache, tile streams (HSR batches, synthetic indirect), windows, the engine loop with the texture queue, FB loads, stores and copies.
 - `fpga/study/gxs_main.cpp`: command line, presets, CSV output, functional cache sweep, `--check` invariants.
-- `fpga/study/gxs_test.cpp`: `--selftest`, the memory and cache models against hand-computed timings.
+- `fpga/study/gxs_test.cpp`: `--selftest`, the memory and cache models against hand-computed timings, copy and clear rectangles, the indirect groups of unshaded pixels.
 - `fpga/study/programs.txt`, `trace_all.sh`, `run_study.sh`, `study_report.py`: the runs behind this document.
 - `fpga/study/CMakeLists.txt`: target `gx_study`, and two ctests:
   - `gx_study_selftest` (label `fpga`);

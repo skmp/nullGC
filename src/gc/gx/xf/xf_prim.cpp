@@ -14,7 +14,8 @@
 //  a new vertex goes from the outside vertex a to the inside one b : t = da rcp(da - db) , p = a (1 - t) + b t .
 //  colors are perspective correct and go back to 8 bits after every plane :
 //    c = floor(((ca wa) (1 - t) + (cb wb) t) rcp(w)) , 0-255 , then expanded again (c * 256 * (1 / 255))
-//  texcoords of new vertices : s t q interpolated like x (*)
+//  texcoords of new vertices : s t q interpolated like x , a q of 1 stays (*)
+//texcoords out : s rcp(q) , t rcp(q) (xf_st.tq : when q is 1 too) , setup multiplies 1/w by q
 //window : ((x rcp(w)) scale) + offset , su = floor(12 window) clamped to 0 .. GX_SU_MAX , z floored by setup
 //culling (BP_GENMODE bits 14-15 : 1 back , 2 front , 3 all triangles) on the su area : front facing = clockwise on
 //screen (y down) as the gx api defines it . zero area triangles are dropped . lines and points aren't culled (*)
@@ -24,8 +25,7 @@
 //line runs to lower major coordinates)
 //points (bits 8-15 size) : a square +- size su around the vertex (the aspect bit does nothing) , dropped when the vertex
 //is clipped
-//texcoord offsets (1/16 .. 1 , in normalized coordinates , times q since s t q aren't divided yet) go to the + side across
-//a line , to the right (s) / bottom (t) corners of a point , for coords w/ the enable bit in their BP_TC_SCALE reg (18
+//texcoord offsets (1/16 .. 1 , in normalized coordinates) go to the + side across a line , to the right (s) / bottom (t) corners of a point , for coords w/ the enable bit in their BP_TC_SCALE reg (18
 //lines , 19 points) (*) ; bits 16 (range bias) and 17 (cylindrical wrap) aren't implemented (sw_raster.cpp)
 #include "xf.h"
 #include "xf_int.h"
@@ -113,6 +113,9 @@ static void cross(const xf_vert* a, const xf_vert* b, u32 p, xf_vert* o)
 		                 1.0f / 255.0f) *
 		          256;
 	}
+	for (u32 k = XV_T + 2; k < n; k += 3)
+		if (a->a[k] == 1 && b->a[k] == 1)
+			o->a[k] = 1;
 	for (u32 k = n; k < XV_N; k++)
 		o->a[k] = 0;
 	xf_codes(o);
@@ -134,6 +137,15 @@ static INLINE void svtx(const xf_vert* v, gx_svtx* o)
 		                                                  : 0.0f;
 	}
 	memcpy(o->tex, &v->a[XV_T], sizeof(o->tex));
+	for (u32 i = 0; i < xf_st.ntex; i++)
+	{
+		f32 q = o->tex[i][2];
+		if (q == 1 && !(xf_st.tq >> i & 1))
+			continue;
+		f32 r = xf_rcp(q);
+		o->tex[i][0] = xf_mul(o->tex[i][0], r);
+		o->tex[i][1] = xf_mul(o->tex[i][1], r);
+	}
 }
 
 static void tri_out(const xf_vert* a, const xf_vert* b, const xf_vert* c)
@@ -228,14 +240,14 @@ static f32 tc_off(u32 sel)
 	return (f32)o[sel & 7] / 16.0f;
 }
 
-//adds off * q to component k (0 s , 1 t) of the coords enabled in en
+//adds off to component k (0 s , 1 t) of the coords enabled in en
 static void tex_ofs(gx_svtx* v, u32 en, u32 k, f32 off)
 {
 	if (off == 0)
 		return;
 	for (u32 i = 0; i < xf_st.ntex; i++)
 		if (en & (1 << i))
-			v->tex[i][k] += off * v->tex[i][2];
+			v->tex[i][k] += off;
 }
 
 //the quad p[f] p[f + 1] .. (f wraps at 4) as 2 triangles

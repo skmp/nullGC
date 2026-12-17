@@ -1,9 +1,9 @@
 //gx efb -> texture copies , supervisor : an 8x8 efb area in 4 quadrants (red , green / blue , white) drawn
 //through the pipe at z 0x123457 , copied to ram (bp 0x52 , texture) and read back (uncached) in the gx
-//texture block layouts : rgba8 (4x4 , a r then g b) , rgb565 , rgb5a3 , i8 (intensity) , ia8 (intensity) ,
+//texture block layouts : rgba8 (4x4 , a r then g b) , rgb565 , rgb5a3 , i8 (y) , ia8 (y) ,
 //the 2x box downscale , z copies (pe format z24) as z24x8 , z16 , z8m
 //no oracle (gc hardware) ; texture formats + tiling from public gx texture descriptions (yagcd) , the copy
-//control bits from the public copy register description , intensity = bt.601 studio range y (red 82 ,
+//control bits from the public copy register description , y = bt.601 studio range y (red 82 ,
 //green 144 , blue 41 , white 235)
 //ngc-no-oracle
 //ngc-args: --gx-inline
@@ -15,9 +15,8 @@
 #define FIFO_SIZE 0x10000
 #define TEX 0x00600000
 
-//copy control for texture format tf , + intensity , 2x box
+//copy control for texture format tf (+ 8 : bit 3) , 2x box
 #define TF(tf) ((((tf) & 7) << 4) | (((tf) >> 3) << 3))
-#define INT (1 << 15)
 #define HALF (1 << 9)
 
 	TEST_BEGIN
@@ -60,15 +59,15 @@
 	R_RAM16 24, TEX, 0xFC00
 	R_RAM16 25, TEX + 64, 0x801F
 
-	//i8 w/ intensity : 8x4 blocks , one a row (32 bytes)
-	GX_EFB_COPY 0, 0, 8, 8, TEX, 32, TF(1) | INT
+	//i8 (y , bit 3 clear) : 8x4 blocks , one a row (32 bytes)
+	GX_EFB_COPY 0, 0, 8, 8, TEX, 32, TF(1)
 	R_DONE
 	R_RAM8 30, TEX, 82
 	R_RAM8 31, TEX + 4, 144
 	R_RAM8 32, TEX + 32, 41
 	R_RAM8 33, TEX + 32 + 31, 235
-	//ia8 w/ intensity : a , y
-	GX_EFB_COPY 0, 0, 8, 8, TEX, 64, TF(3) | INT
+	//ia8 (y , bit 3 clear) : a , y
+	GX_EFB_COPY 0, 0, 8, 8, TEX, 64, TF(3)
 	R_DONE
 	R_RAM16 34, TEX + 96, 0xFFEB
 

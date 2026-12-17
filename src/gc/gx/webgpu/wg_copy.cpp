@@ -27,7 +27,7 @@ enum
 	CP_CB,
 	CP_Z,
 	CP_S,
-	CP_GAM,
+	CP_INT,
 	CP_PW,
 	CP_H,
 	CP_R0,
@@ -35,14 +35,14 @@ enum
 	CP_BH,
 	CP_NBX,
 	CP_BSZ,
+	CP_GAM,
 	CP_PRM,
 };
 #define CP_TF CP_S
-#define CP_INT CP_GAM
 #define CP_HALF CP_PW
 #define CP_BW CP_H
 #define CP_CV CP_S
-#define CP_WM CP_GAM
+#define CP_WM CP_INT
 #define CP_ZW CP_PW
 #define CP_ZV CP_H
 
@@ -128,9 +128,6 @@ static void copy_xfb(const gx_snap* st, u32 ctrl, u32* prm)
 	while (n < oh && gx_ram_ok(dst + n * stride, pw * 2))
 		n++;
 	prm[CP_S] = s;
-	prm[CP_GAM] = (ctrl >> 7) & 3;
-	if (prm[CP_GAM] == 3)
-		prm[CP_GAM] = 0;
 	prm[CP_PW] = pw;
 	prm[CP_H] = h;
 	run(p_xfb, prm, dst, stride, pw * 2, n, (pw / 2 + 63) / 64, false);
@@ -140,8 +137,10 @@ static void copy_tex(const gx_snap* st, u32 ctrl, u32* prm)
 {
 	const u32* bp = st->bp;
 	bool z = prm[CP_Z] != 0;
-	u32 tf = ((ctrl >> 4) & 7) | ((ctrl >> 3) & 1) << 3;
-	bool inten = ((ctrl >> 15) & 1) && !z && tf <= 3;
+	u32 tf = (ctrl >> 4) & 7;
+	bool inten = !z && tf <= 3 && !((ctrl >> 3) & 1);
+	if (z)
+		tf |= ctrl & 8;
 	bool half = (ctrl >> 9) & 1;
 	if (z && tf == 3)
 		tf = 11;
@@ -209,8 +208,9 @@ static void copy_clear(const gx_snap* st, u32* prm)
 	                                                             : 0xFFFFFF;
 	u32 am = fmt == SW_PF_RGBA6 ? 0x3F : 0;
 	u32 bm = bp[BP_BLEND];
+	//a multiple of 4 wide
+	prm[CP_X1] = clampu((s32)(prm[CP_X0] + ((prm[CP_X1] - prm[CP_X0]) | 3)), GX_EFB_W - 1);
 	prm[CP_X0] = clampu((s32)prm[CP_X0], GX_EFB_W - 1);
-	prm[CP_X1] = clampu((s32)prm[CP_X1], GX_EFB_W - 1);
 	prm[CP_Y0] = clampu((s32)prm[CP_Y0], GX_EFB_H - 1);
 	prm[CP_Y1] = clampu((s32)prm[CP_Y1], GX_EFB_H - 1);
 	prm[CP_CV] = sw_efb_enc(fmt, c);
@@ -239,6 +239,8 @@ void wg_copy(const gx_snap* st)
 	prm[CP_WN] = ((f1 >> 6) & 63) + ((f1 >> 12) & 63);
 	prm[CP_CT] = ctrl & 1;
 	prm[CP_CB] = (ctrl >> 1) & 1;
+	u32 g = (ctrl >> 7) & 3;
+	prm[CP_GAM] = g == 3 ? 2 : g;
 	o_n = 0;
 	if ((ctrl >> 14) & 1)
 		copy_xfb(st, ctrl, prm);

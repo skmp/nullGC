@@ -40,7 +40,7 @@ struct gx_svtx
 	f32 z;//window z , 24 bit units , setup takes floor(z) clamped to 0 .. 0xFFFFFF
 	f32 w;//clip space w (> 0 after clipping) , only the texcoords are perspective correct (1/w)
 	f32 clr[2][4];//lit colors r g b a , setup takes floor(c) clamped to 0-255
-	f32 tex[8][3];//s , t , q after texgen / post transform , not divided by q , not scaled to texels
+	f32 tex[8][3];//s / q , t / q , q after texgen / post transform , not scaled to texels ; setup takes q / w for the planes
 };
 
 //triangle , counter clockwise or not : culling is done (xf) , the rasterizer draws both windings
@@ -71,13 +71,14 @@ struct gx_snap
 //pixel i of the quad is (x + (i & 1) , y + (i >> 1))
 #define GX_QUAD_PX(i) ((i) & 1)
 #define GX_QUAD_PY(i) ((i) >> 1)
-//texcoords are texel units w/ GX_TC_FRAC fraction bits (s17.7 , saturated to +-2^24 , setup/setup.h)
+//texcoords are texel units w/ GX_TC_FRAC fraction bits (s17.7 , wrapped to +-2^24 , setup/setup.h)
 #define GX_TC_FRAC 7
 struct gx_quad
 {
 	s32 x, y;//efb coordinates of pixel 0 , both even
 	u32 mask;//covered pixels , bit i
 	u32 z[4];//24 bit , interpolated window z (clamped)
+	u32 zf[6];//z for the fog (setup/fog.h , gx_fz_set) , only used w/ fog
 	s32 clr[2][4][4];//[chan][pixel][r g b a] , 0-255 (rasterized lit colors)
 	s32 tc[8][4][2];//[texcoord][pixel][s t] = (s/q , t/q) * the BP_TC_SCALE size , texels , GX_TC_FRAC bits
 };
@@ -87,5 +88,6 @@ struct gx_quad_out
 {
 	u8 c[4][4];//[pixel][r g b a]
 	u32 z[4];//24 bit , replaced by z texturing when enabled
+	u32 zf;//the quad's z for the fog , by the in mask
 	u32 mask;//in mask & alpha test pass
 };

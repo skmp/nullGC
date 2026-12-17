@@ -2,15 +2,19 @@
 //  binning : every tile's list is exactly the prims whose bbox touches it , in prim order
 //  exactness : flat attributes come out exact (z , colors floored , texcoords one unit under the value , as on the wii) ,
 //    a 1:1 texel mapping gives the texel
+//  divide : flat triangles of any s , w , q , size against the measured rule written out plainly
 //  accuracy : random triangles vs an f64 evaluation of the exact planes , within the bound the weights' cut gives
 //    (setup.h : 2^-(ex + 10) units each) , texcoords w/ a divide alike
 //  projective : s/q w/ non dyadic q (q keeps its own exponent) vs a long double model
 //  wrap : a coordinate past +-131072 texels is the one 262144 nearer to 0 , from 65536 up the pixels get its half
 //  limits : the su extremes don't overflow (edges , z , colors , texcoords)
-//  fog : the factor at the exact points (powers of 2) and vs an f64 model within 1/256
+//  fog : the factor at powers of 2 , vs values from a wii , and near an f64 model (the unit has 12 bit numbers)
 #include "unit.h"
 #include "gx_util.h"
 #include "gc/gx/setup/setup.h"
+#include "gc/gx/setup/fog.h"
+#include "gx_fog_vec.h"
+#include "gc/gx/xf/xf_fp.h"
 #include <math.h>
 
 static int fails;
@@ -129,7 +133,7 @@ static void t_exact()
 	for (u32 r = 0; r < 100; r++)
 	{
 		gx_tri t;
-		f32 z = (f32)(rnd() & 0xFFFFFF), c = (f32)(rnd() & 255) + 0.75f, w = (f32)frnd(0.01, 100);
+		f32 z = (f32)(rnd() & 0xFFFFFF), c = (f32)(rnd() & 255) + 0.75f, w = (r & 2) ? (f32)frnd(0.01, 100) : ldexpf(1, (s32)(rnd() % 12) - 6);
 		s32 s = (s32)(rnd() % 1024) - 512;
 		for (u32 k = 0; k < 3; k++)
 		{
@@ -141,7 +145,7 @@ static void t_exact()
 		if (!gx_prim_setup(&R, &t, &p))
 			continue;
 		u32 bad = 0;
-		//a coordinate is one plane unit under its value
+		//a coordinate is one plane unit under its value , w/ a w that isn't a power of 2 (a divide) a unit off
 		s32 tc = s ? s * 64 - 1 : 0, tn = s ? -s * 64 - 1 : 0;
 		for (s32 y = p.y0; y <= p.y1; y++)
 			for (s32 x = p.x0; x <= p.x1; x++)
@@ -149,7 +153,7 @@ static void t_exact()
 				px_out o = eval(&p, x, y);
 				bad += o.z != (u32)z || o.c != (s32)c;
 				if (!(r & 1))
-					bad += o.tc[0] != tc || o.tc[1] != tn;
+					bad += (r & 2) ? abs(o.tc[0] - tc) > 1 || abs(o.tc[1] - tn) > 1 : o.tc[0] != tc || o.tc[1] != tn;
 			}
 		CHECK_EQ(bad, 0);
 	}
@@ -203,14 +207,14 @@ static void t_accuracy()
 			t.v[k].tex[0][0] = (f32)frnd(-4, 4);
 			t.v[k].tex[0][1] = (f32)frnd(-4, 4);
 			t.v[k].tex[1][0] = (f32)frnd(-1, 1);
-			t.v[k].tex[1][2] = (f32)frnd(0.5, 2);
+			t.v[k].tex[1][2] = (f32)frnd(0.5, 2);//tex : s / q , t / q
 			const gx_svtx* v = &t.v[k];
 			qz[k] = floor(v->z);
 			qc[k] = floor(v->clr[0][0]);
 			q0[k] = 1 / (f64)v->w;
 			s0[k] = v->tex[0][0] * q0[k];
 			q1[k] = v->tex[1][2] / (f64)v->w;
-			s1[k] = v->tex[1][0] / (f64)v->w;
+			s1[k] = v->tex[1][0] * q1[k];
 		}
 		gx_prim p;
 		if (!gx_prim_setup(&R, &t, &p))
@@ -264,12 +268,12 @@ static void t_projective()
 			                                            : frnd(1e-3, 3e-3);
 			s[k] = (mode == 0 ? frnd(50, 60) : mode == 1 ? frnd(0, 60)
 			                                             : frnd(-60, 60)) *
-			       q[k];
+			       1;
 			t.v[k].tex[0][0] = (f32)s[k];
 			t.v[k].tex[0][1] = (f32)(-s[k]);
 			t.v[k].tex[0][2] = (f32)q[k];
-			s[k] = t.v[k].tex[0][0];
 			q[k] = t.v[k].tex[0][2];
+			s[k] = t.v[k].tex[0][0] * q[k];
 		}
 		gx_prim p;
 		if (!gx_prim_setup(&R, &t, &p))
@@ -319,7 +323,7 @@ static void t_wrap()
 	for (u32 prj = 0; prj < 2; prj++)
 	{
 		gx_prim a, b;
-		static const s32 c[] = { 1024, 5000, 65400, 65600, 100000, 130944, -1024, -5000, -65400, -65700, -100000, -131000 };
+		static const s32 c[] = { 1040, 5000, 65400, 65600, 100000, 130944, -1040, -5000, -65400, -65700, -100000, -131000 };
 		for (u32 i = 0; i < sizeof(c) / 4; i++)
 		{
 			wr(c[i], prj, &a);
@@ -346,6 +350,123 @@ static void t_wrap()
 				}
 			}
 		}
+	}
+}
+
+//the divide of a flat triangle , the rule as it reads (docs/hw/GX_RASTER.md)
+static s64 fl(f64 v)
+{
+	return (s64)floor(v);
+}
+static s64 wrap(s64 v, u32 b)
+{
+	s64 m = (s64)1 << b;
+	v = (v % m + m) % m;
+	return v >= m / 2 ? v - m : v;
+}
+static u32 bits(s64 v)
+{
+	u32 n = 0;
+	for (v = v < 0 ? ~v : v; v; v >>= 1)
+		n++;
+	return n;
+}
+//W : 24 bits of mantissa , in +-[0.5 , 1)
+static s32 ref_tc(f64 s, f64 W, u32 n, u32* tk)
+{
+	const f64 one = 1 / 16777216.0;//a negative number is the ones' complement of its 24 bits
+	s32 e;
+	f64 m = frexp(s, &e);
+	f64 c = s < 0 ? ldexp(m - one, e) : s, w = W < 0 ? W - one : W;
+	s64 T = fabs(s) < ldexp(1, -21) ? 0 : wrap(fl(ldexp(c, 20)), 36), B = wrap(T * n, 38);
+	s32 b = (s32)bits(B), K = b > 30 ? 44 - b : 14, hi = K + 2 < 15 ? K + 2 : 15;
+	s64 S = (s64)floorl(ldexpl((long double)(B >> (20 - hi)) * (long double)fl(w * 33554432), K - hi - 25));
+	*tk = (u32)(K == 7 ? 8 : K);
+	s64 q = fl(w * 16777216) * 2, p = S * 2;
+	u64 a = (u64)(q < 0 ? ~q : q);
+	a = a ? a : 1;
+	s32 E = (s32)bits((s64)a);
+	u64 M = E > 21 ? a >> (E - 21) : a << (21 - E), R = gx_rcp_px((u32)M);
+	s64 P = (p * (s64)R) >> 19;//a flat triangle : p 27 bits , R 22
+	P = q < 0 ? ~P : P;
+	s32 sh = (s32)*tk + E - 30;
+	return (s32)wrap(sh < 0 ? (s64)((u64)P << -sh) : P >> sh, 25);
+}
+static void t_divide()
+{
+	//the reciprocal : floor(2^41 / m) or one less
+	u32 low = 0, bad = 0;
+	for (u32 m = 1 << 20; m < 1 << 21; m++)
+	{
+		u32 d = (u32)(((u64)1 << 41) / m) - gx_rcp_px(m);
+		low += d == 1;
+		bad += d > 1;
+	}
+	CHECK_EQ(low, 233669);
+	CHECK_EQ(bad, 0);
+	gx_prim p;
+	for (u32 r = 0; r < 20000; r++)
+	{
+		static const u32 N[] = { 1, 2, 3, 17, 100, 256, 742, 1000, 1024, 65536 };
+		u32 n = N[rnd() % 10];
+		st(1, 0, n);
+		//up to 2^19 texels , tiny ones , powers of 2
+		f32 s = (f32)ldexp((rnd() & 3) ? frnd(0.5, 1) : 0.5, (s32)(rnd() % ((rnd() & 3) ? 20 : 44)) - ((rnd() & 3) ? 0 : 24)) / (f32)n, w = (f32)ldexp(frnd(0.5, 1), (s32)(rnd() % 20) - 10);
+		s = (rnd() & 1) ? -s : s;
+		f32 q = (rnd() & 1) ? 1 : (f32)ldexp(frnd(0.5, 1), (s32)(rnd() % 20) - 10);
+		q = (rnd() & 7) ? q : -q;
+		w = (rnd() & 7) ? w : 1;
+		gx_tri t;
+		for (u32 k = 0; k < 3; k++)
+		{
+			t.v[k] = V(k == 1 ? 8 : 0, k == 2 ? 8 : 0, 0, w, 0);
+			t.v[k].tex[0][0] = s;
+			t.v[k].tex[0][1] = -s;
+			t.v[k].tex[0][2] = q;
+		}
+		CHECK(gx_prim_setup(&R, &t, &p));
+		//the xf's 1/w , the clipper's product : 24 bits , cut
+		f64 W = q == 1 ? xf_rcp(w) : xf_mul(xf_rcp(w), q);
+		s32 e;
+		W = frexp(W, &e);
+		px_out o = eval(&p, 1, 1);
+		u32 tk[2];
+		s32 a = ref_tc(s, W, n, &tk[0]), b = ref_tc(-s, W, n, &tk[1]);
+		if (p.flags & GX_PF_TC0)
+			tk[0] = tk[1] = 0;
+		if ((o.tc[0] != a || o.tc[1] != b || p.tk[0] != tk[0] || p.tk[1] != tk[1]) && bad++ < 3)
+			printf("FAIL gx_setup divide : s %.9g n %u w %.9g q %.9g : %d %d (%u %u) want %d %d (%u %u)\n", s, n, w, q, o.tc[0], o.tc[1], p.tk[0], p.tk[1], a, b, tk[0], tk[1]);
+	}
+	CHECK_EQ(bad, 0);
+	//K : a power of 2 starts a new one , the negative one (an ulp past it) too
+	st(1, 0, 256);
+	static const struct
+	{
+		f32 s;
+		u32 k;
+		s32 v;
+	} kb[] = {
+		{ 1024, 13, 1024 * 128 - 1 },
+		{ -1024, 13, -1024 * 128 - 1 },
+		{ 1023.9375f, 14, 1024 * 128 - 9 },
+		{ 32768, 8, 32768 * 128 - 1 },
+		{ 65535, 8, 65535 * 128 - 1 },
+		{ 65536, 8, 32768 * 128 - 1 },//half
+		{ -65536, 8, -32768 * 128 - 1 },
+		{ 131072, 8, -65536 * 128 },//wrapped to -131072 , half
+		{ 262144 + 5, 14, 5 * 128 - 1 },
+	};
+	for (u32 i = 0; i < sizeof(kb) / sizeof(kb[0]); i++)
+	{
+		gx_tri t;
+		for (u32 k = 0; k < 3; k++)
+		{
+			t.v[k] = V(k == 1 ? 8 : 0, k == 2 ? 8 : 0, 0, 1, 0);
+			t.v[k].tex[0][0] = kb[i].s / 256;
+		}
+		CHECK(gx_prim_setup(&R, &t, &p));
+		CHECK_EQ(p.tk[0], kb[i].k);
+		CHECK_EQ(eval(&p, 1, 1).tc[0], kb[i].v);
 	}
 }
 
@@ -401,17 +522,52 @@ static void t_fog()
 	memset(&s, 0, sizeof(s));
 	gx_fog f;
 	//ortho , a 1 , c 0 : f = z / 2^24
-	const u32 want[8] = { 0, 0, 128, 0, 240, 192, 16, 64 };
-	for (u32 ty = 2; ty < 8; ty++)
+	//linear 128 , exp 255 - 255 / 16 , exp2 255 - 255 / 4 , the backward ones start at 1023 / 2048 ; + F >> 7
+	const u32 want[8] = { 0, 129, 129, 129, 241, 193, 15, 63 };
+	for (u32 ty = 1; ty < 8; ty++)
 	{
-		if (ty == 3)
-			continue;
 		s.bp[BP_FOG0] = fogreg(1.0f);
 		s.bp[BP_FOG0 + 3] = 1 << 20 | ty << 21;
 		gx_fog_setup(&f, &s);
 		CHECK_EQ(gx_fog_factor(&f, 0, 0, 0x800000), want[ty]);
 	}
-	//perspective vs f64 , random parameters
+	//the wii's
+	for (u32 i = 0; i < sizeof(gxt_fogs) / sizeof(gxt_fogs[0]); i++)
+	{
+		const gxt_fog* v = &gxt_fogs[i];
+		const u32 r[4] = { v->a, v->b, v->sh, v->c };
+		memcpy(&s.bp[BP_FOG0], r, sizeof(r));
+		s.bp[BP_FOG_RANGE] = v->range;
+		memcpy(&s.bp[BP_FOG_RANGE_K], v->k, sizeof(v->k));
+		gx_fog_setup(&f, &s);
+		for (s32 x = v->x; x < v->x + 2; x++)
+			CHECK_EQ((255 * gx_fog_factor(&f, x, 342, v->z) + 128) >> 8, v->red);
+	}
+	s.bp[BP_FOG_RANGE] = 0;
+	//den 0 : by a's sign , before the range adjust and c
+	s.bp[BP_FOG0] = fogreg(1.0f);
+	s.bp[BP_FOG0 + 1] = 0x1234;
+	s.bp[BP_FOG0 + 2] = 0;
+	s.bp[BP_FOG0 + 3] = fogreg(900.0f) | 2 << 21;
+	gx_fog_setup(&f, &s);
+	CHECK_EQ(gx_fog_factor(&f, 0, 0, 0x1234), 256);
+	s.bp[BP_FOG0] = fogreg(-1.0f);
+	gx_fog_setup(&f, &s);
+	CHECK_EQ(gx_fog_factor(&f, 0, 0, 0x1234), 0);
+	//a quad's z : the center w/ all 4 , else one of the covered pixels ; + 1/2
+	const s64 o4[4] = { -3 * 32768, -32768, 32768, 3 * 32768 };
+	u32 zf[6];
+	gx_fz_set(zf, (s64)100 << 15 | 0x4000, o4);
+	const u32 wz[16] = { 98, 98, 100, 98, 102, 98, 100, 98, 104, 98, 100, 100, 102, 102, 104, 101 };
+	for (u32 m = 1; m < 16; m++)
+		CHECK_EQ(gx_fog_z(zf, m), wz[m]);
+	CHECK_EQ(zf[GX_FZ_FLOOR], 100);
+	gx_fz_set(zf, -5 * 32768, o4);
+	CHECK_EQ(gx_fog_z(zf, 1), 0);
+	gx_fz_set(zf, (s64)0x1000001 << 15, o4);
+	CHECK_EQ(gx_fog_z(zf, 15), 0xFFFFFF);
+	//perspective vs f64 , random parameters . 12 bit cuts of a , the reciprocal , the product and c : up to about
+	//4 / 4096 of ze each way , * 8 ln 2 by the curves , and 2 more steps from f's and F's own cuts
 	u32 bad = 0;
 	for (u32 r = 0; r < 20000; r++)
 	{
@@ -423,7 +579,7 @@ static void t_fog()
 		s.bp[BP_FOG0 + 2] = bs;
 		s.bp[BP_FOG0 + 3] = fogreg(c) | ty << 21;
 		gx_fog_setup(&f, &s);
-		s32 den = (s32)bm - (s32)(z >> bs);
+		s32 den = (s32)((bm - (z >> bs)) & 0xFFFFFF);
 		f64 af, cf;
 		u32 ab = s.bp[BP_FOG0] << 12, cb = (s.bp[BP_FOG0 + 3] & 0x7FFFF) << 12;
 		f32 t32;
@@ -440,7 +596,8 @@ static void t_fog()
 		                         : ty == 6 ? pow(2, -8 * (1 - fv))
 		                                   : pow(2, -8 * (1 - fv) * (1 - fv));
 		f64 e = fabs((f64)gx_fog_factor(&f, 0, 0, z) - g * 256);
-		if (e > 1)
+		f64 lim = 2 + (ty == 2 ? 1 : 5.6) * 256 * 4 / 4096 * (ze < 2 ? ze + 1 : 3);
+		if (e > lim)
 		{
 			if (bad++ < 3)
 				printf("FAIL gx_setup fog : type %u a %g c %g z %06X : %u vs %f\n", ty, af, cf, z, gx_fog_factor(&f, 0, 0, z), g * 256);
@@ -457,6 +614,7 @@ static int gx_setup_tests()
 	t_accuracy();
 	t_projective();
 	t_wrap();
+	t_divide();
 	t_limits();
 	t_fog();
 	return fails;

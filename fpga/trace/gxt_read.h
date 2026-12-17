@@ -55,8 +55,8 @@ struct gxt_state
 	gxt_map map[8];
 };
 bool gxt_state_dec(const gxt_rec* r, gxt_state* s);
-//overwrite only : z test + update , z before texturing , no alpha kill / z texture , no blend / logic /
-//subtract , color written : the polly2 style batch (visible pixel per batch first , then shade)
+//overwrite only : z test + update , z before texturing , no alpha kill / z texture , no blend / logic ,
+//color written : the polly2 style batch (visible pixel per batch first , then shade)
 bool gxt_state_overwrite(const gxt_state* s);
 
 //GXT_DRAW

@@ -1,41 +1,45 @@
 //texture environment : indirect texturing , 16 color/alpha stages , z texture , alpha test
 //
-//integer model (bit widths ; where public docs say nothing the choice is ours , kept fixed so every
-//backend can match it) :
+//integer model , what a wii does , measured (docs/hw/GX_RASTER.md) ; (*) : not measured , our choice , kept fixed so
+//every backend can match it :
 //  regs prev , c0-c2 : s11 per component (-1024..1023) , loaded from bp 0xE0-0xE7 at every pixel
-//  ras , tex , konst : u8 ; the constants ONE = 255 , HALF = 128 , konst k/8 = k * 32 (8/8 = 255)
+//  ras , tex , konst : u8 ; the constants ONE = 255 , HALF = 128 , konst k/8 = 255 223 191 159 128 96 64 32
 //  a , b , c inputs : the low 8 bits of their source , c widened to 0..256 (c + (c >> 7)) so c = 255 is b
 //  d input : the whole s11 value
-//  normal ops : v = d * 256 +- (a * (256 - c) + b * c) + bias * 256 (bias 0 , +128 , -128) , 8 fraction bits ,
-//    scale * 1 , 2 , 4 or / 2 (arithmetic shift) , then rounded (+128 >> 8) , clamp 0..255 or saturate to s11
+//  normal ops : l = a * (256 - c) + b * c , 8 fraction bits , d' = d + bias (0 , +128 , -128) ,
+//    scale 1 , 2 , 4 : d' * scale +- (l * scale , rounded : + 128 >> 8) , the round is after the sign
+//    scale / 2 : (d' +- (l >> 8)) >> 1 , all cut . then clamp 0..255 or saturate to s11
 //  compare ops (bias 3) : d + (a op b ? c : 0) , op > or == on r (8 bit) , g:r (16) , b:g:r (24) or per
 //    component (color) / alpha (alpha) , no bias/scale , the alpha unit's r/gr/bgr compares use the color
 //    unit's a and b
 //  stage output : the dest reg , rgb from the color unit , a from the alpha unit
-//  pixel output : the last stage's results clamped 0..255
+//  pixel output : the low 8 bits of the last stage's results (an unclamped one wraps)
 //  ras : color channel 0/1 (clamped to u8) , 5 bump alpha , 6 bump alpha | its top 3 bits , others 0
 //  tex : 0 in a stage w/o texture ; konst selections 8-11 (and 12-15 for alpha) read 0
-//texcoords : texels w/ GX_TC_FRAC (7) fraction bits , s32 , saturated to +-2^24 (the raster's , setup/setup.h)
+//texcoords : texels w/ GX_TC_FRAC (7) fraction bits , the low 25 bits , signed (the raster's , setup/setup.h)
 //indirect :
-//  ind stage k : coords of its texcoord >> scale (bp 0x25/0x26) , sampled from its map
-//  per tev stage (bp 0x10+s) : the ind texel's a , b , g are s , t , u ; format 8/5/4/3 bits keeps the low
-//    bits as the offset , the bump alpha is the top 5 bits (8 , 3 bit) , top 3 (5 bit) or top 4 (4 bit) ,
-//    low 3 bits 0 ; bias -128 (8 bit) or +1 per selected component
-//  matrices (bp 0x06-0x0E) : 2x3 , s1.10 entries , 6 bit scale e (2 bits per reg) , offset in texels =
-//    m * (s t u) * 2^(e - 17) , as s17.7 : sum * 2^(e - 20)
-//  dynamic s/t matrices : (tc.s , tc.t) * the s (or t) offset / 256 * 2^(e - 17) , e from matrix 0-2 ,
-//    tc the stage's unwrapped coordinate
+//  ind stage k : coords of its texcoord >> scale (bp 0x25/0x26) , sampled from its map , for all 4 pixels of the quad
+//  per tev stage (bp 0x10+s) : the ind texel's a , b , g are s , t , u ; format 8/5/4/3 bits : the offset is the
+//    top bits , the bump alpha the rest at the top of 8 bits (8 bit format : the top 5 bits) ; bias -128 (8 bit) or
+//    +1 per selected component
+//    a bump source in stage 0 puts the quads elsewhere on the wii , not done here
+//  matrices (bp 0x06-0x0E) : 2x3 , s1.10 entries , scale e (2 bits per reg , only 5 of the 6 bits work) , offset in
+//    texels = m * (s t u) * 2^(e - 17) , as s17.7 : sum * 2^(e - 20) , floor
+//  dynamic s/t matrices : (tc.s , tc.t) * the s (or t) offset * 2^(e - 20) , floor , e from matrix 0-2 , tc the stage's
+//    unwrapped coordinate , 11 bits of it , s8.2 texels
 //  wrap (off , 256 , 128 , 64 , 32 , 16 , 0 texels) on the stage's coordinate , then + offset (+ the previous
 //    stage's result w/ add prev)
-//  ind stages >= the GENMODE count read a 0 texel ; matrix ids 4 , 8 , 12-15 are no offset ; the lod is always
+//  ind stages >= the GENMODE count read a 0 texel (*) ; matrix ids 4 , 8 , 12-15 are no offset ; the lod is always
 //    from the coordinates sampled (bit 19 , lod from the unmodified ones , needs a tex_sample w/ separate lod
 //    coordinates : not done)
-//z texture (bp 0xF4/0xF5) : the last stage's texel as a word : z8 = r , z16 = a:r (ia8) , z24 = r:g:b (rgba8) ,
+//z texture (bp 0xF4/0xF5) : the last stage's texel as a word : z8 = a , z16 = a:r (ia8) , z24 = r:g:b (rgba8) ,
 //  replace : texel + bias , add : z + texel + bias , 24 bit wrap
+//  the fog's z (zf) : one a quad , the smallest of the in mask's pixels , texel + bias (*) , add : + the z at the quad's
+//  center , 24 bit wrap first ; w/o a z texture setup/fog.h's
 //alpha test (bp 0xF3) : two compares of the output alpha against u8 refs , and/or/xor/xnor
 #include "tev.h"
 #include "gc/gx/gx_regs.h"
-#include <math.h>
+#include "gc/gx/setup/fog.h"
 
 struct tev_stage
 {
@@ -60,7 +64,7 @@ struct tev_ctx
 	u8 swap[4][4];//table -> source component of r g b a
 	u8 imap[4], icoord[4], iss[4], its[4];
 	s32 imtx[3][2][3];//[mtx][row][col]
-	s32 iexp[3];
+	s32 iexp[3];//e - 20
 	u8 aref[2], acmp[2], alogic;
 	u32 zbias, zfmt, zop;
 	tev_sampler* sample;
@@ -243,7 +247,7 @@ void tev_setup(tev_ctx* t, const gx_snap* st)
 			t->imtx[m][1][c] = sext11(v >> 11);
 			e |= ((v >> 22) & 3) << (c * 2);
 		}
-		t->iexp[m] = (s32)e - 17;
+		t->iexp[m] = (s32)(e & 31) - 20;
 	}
 	u32 at = bp[BP_ALPHA_TEST];
 	t->aref[0] = at & 0xFF;
@@ -358,8 +362,6 @@ bool tev_atest_kills(const tev_ctx* t)
 	}
 }
 
-#define TC_LIM (1 << 24)
-
 //texcoord c of the quad as s17.7 , converted when first used
 static INLINE void tc_need(s32 tc[8][4][2], u32* ok, const gx_quad* in, u32 c)
 {
@@ -373,24 +375,16 @@ static INLINE void tc_need(s32 tc[8][4][2], u32* ok, const gx_quad* in, u32 c)
 	*ok |= 1 << c;
 }
 
-static INLINE s32 tc_sat(s64 v)
+//25 bits , signed
+static INLINE s32 tc_wrap(u32 v)
 {
-	return v < -TC_LIM ? -TC_LIM : v >= TC_LIM ? TC_LIM - 1
-	                                           : (s32)v;
+	return (s32)(v << 7) >> 7;
 }
 
-//v * 2^sh saturated , sh may be negative (arithmetic shift , floor) ; |v| < 2^35
-static INLINE s32 tc_scale(s64 v, s32 sh)
+//v * 2^sh , floor , |v| < 2^20 , sh -20 .. 11
+static INLINE u32 tc_scale(s32 v, s32 sh)
 {
-	if (sh >= 0)
-	{
-		//2^25 * 1 is already out of range
-		if (sh > 25)
-			return v > 0 ? TC_LIM - 1 : v < 0 ? -TC_LIM
-			                                  : 0;
-		return tc_sat(v * ((s64)1 << sh));
-	}
-	return tc_sat(v >> (sh < -40 ? 40 : -sh));
+	return sh >= 0 ? (u32)v << sh : (u32)(v >> -sh);
 }
 
 static INLINE s32 tev_sat(s32 v, u32 clamp)
@@ -406,18 +400,15 @@ static INLINE s32 tev_lerp(u32 a, u32 b, u32 c, s32 d, u32 sub, u32 bias, u32 sc
 {
 	u32 c9 = c + (c >> 7);
 	s32 l = (s32)(a * (256 - c9) + b * c9);
-	s32 v = d * 256 + (sub ? -l : l);
-	if (bias == 1)
-		v += 128 * 256;
-	else if (bias == 2)
-		v -= 128 * 256;
-	if (scale == 1)
-		v *= 2;
-	else if (scale == 2)
-		v *= 4;
-	else if (scale == 3)
-		v >>= 1;
-	return tev_sat((v + 128) >> 8, clamp);
+	d += bias == 1 ? 128 : bias == 2 ? -128
+	                                 : 0;
+	if (scale == 3)
+	{
+		l >>= 8;
+		return tev_sat((d + (sub ? -l : l)) >> 1, clamp);
+	}
+	l <<= scale;
+	return tev_sat(d * (1 << scale) + (((sub ? -l : l) + 128) >> 8), clamp);
 }
 
 static INLINE bool tev_cmp(u32 op, u32 a, u32 b)
@@ -464,8 +455,9 @@ static INLINE bool atest(u32 op, u32 a, u32 ref)
 //konst value of a selection , comp 0-2 (color) or 3 (alpha)
 static INLINE u8 konst_sel(const tev_ctx* t, u32 sel, u32 comp)
 {
+	static const u8 k8[8] = { 255, 223, 191, 159, 128, 96, 64, 32 };
 	if (sel < 8)
-		return sel ? (u8)((8 - sel) * 32) : 255;
+		return k8[sel];
 	if (sel < 12)
 		return 0;
 	if (sel < 16)
@@ -474,8 +466,8 @@ static INLINE u8 konst_sel(const tev_ctx* t, u32 sel, u32 comp)
 	return t->konst[sel & 3][(sel - 16) >> 2];
 }
 
-static const u8 ind_mask[4] = { 0xFF, 0x1F, 0x0F, 0x07 };
-static const u8 ind_amask[4] = { 0xF8, 0xE0, 0xF0, 0xF8 };
+static const u8 ind_osh[4] = { 0, 3, 4, 5 };//offset : texel >>
+static const u8 ind_bsh[4] = { 0, 5, 4, 3 };//bump alpha : texel <<
 static const u8 ind_zero[4] = { 0, 0, 0, 0 };
 static const s32 ind_wrap[8] = { 0, 256, 128, 64, 32, 16, 0, 0 };
 
@@ -485,6 +477,7 @@ void tev_shade(const tev_ctx* t, const tex_ctx* tx, const gx_quad* in, gx_quad_o
 	out->mask = 0;
 	for (u32 i = 0; i < 4; i++)
 		out->z[i] = in->z[i];
+	out->zf = gx_fog_z(in->zf, mask & 15);
 	if (!mask)
 		return;
 
@@ -505,7 +498,8 @@ void tev_shade(const tev_ctx* t, const tex_ctx* tx, const gx_quad* in, gx_quad_o
 			st[p][0] = tc[c][p][0] >> t->iss[k];
 			st[p][1] = tc[c][p][1] >> t->its[k];
 		}
-		t->sample(tx, t->imap[k], st, mask, itex[k]);
+		//all 4 pixels , the uncovered ones' coordinates count for the lod
+		t->sample(tx, t->imap[k], st, 15, itex[k]);
 	}
 
 	s16 reg[4][4][4];//[pixel][reg][comp]
@@ -530,16 +524,16 @@ void tev_shade(const tev_ctx* t, const tex_ctx* tx, const gx_quad* in, gx_quad_o
 		{
 			const u8* it = s->bt < t->nind ? itex[s->bt][p] : ind_zero;
 			u32 raw[3] = { it[3], it[2], it[1] };
-			bump[p] = s->bs ? raw[s->bs - 1] & ind_amask[s->ifmt] : 0;
+			bump[p] = s->bs ? (u8)(raw[s->bs - 1] << ind_bsh[s->ifmt] & (s->ifmt ? 0xFF : 0xF8)) : 0;
 			s32 off[3];
 			for (u32 j = 0; j < 3; j++)
 			{
-				off[j] = (s32)(raw[j] & ind_mask[s->ifmt]);
+				off[j] = (s32)(raw[j] >> ind_osh[s->ifmt]);
 				if (s->ibias & (1 << j))
 					off[j] += s->ifmt ? 1 : -128;
 			}
 			s32 base[2] = { tc[s->coord][p][0], tc[s->coord][p][1] };
-			s32 o[2] = { 0, 0 };
+			u32 o[2] = { 0, 0 };
 			u32 m = s->mid & 3, kind = s->mid >> 2;
 			if (m && kind < 3)
 			{
@@ -548,15 +542,15 @@ void tev_shade(const tev_ctx* t, const tex_ctx* tx, const gx_quad* in, gx_quad_o
 				{
 					for (u32 r = 0; r < 2; r++)
 					{
-						s64 sum = (s64)t->imtx[m][r][0] * off[0] + (s64)t->imtx[m][r][1] * off[1] + (s64)t->imtx[m][r][2] * off[2];
-						o[r] = tc_scale(sum, t->iexp[m] - 3);
+						s32 sum = t->imtx[m][r][0] * off[0] + t->imtx[m][r][1] * off[1] + t->imtx[m][r][2] * off[2];
+						o[r] = tc_scale(sum, t->iexp[m]);
 					}
 				}
 				else
 				{
 					s32 f = kind == 1 ? off[0] : off[1];
-					o[0] = tc_scale((s64)base[0] * f, t->iexp[m] - 8);
-					o[1] = tc_scale((s64)base[1] * f, t->iexp[m] - 8);
+					for (u32 r = 0; r < 2; r++)
+						o[r] = tc_scale(sext11((u32)(base[r] >> 5)) * f, t->iexp[m]);
 				}
 			}
 			for (u32 r = 0; r < 2; r++)
@@ -565,10 +559,10 @@ void tev_shade(const tev_ctx* t, const tex_ctx* tx, const gx_quad* in, gx_quad_o
 				s32 b = base[r];
 				if (w)
 					b = ind_wrap[w] ? b & ((ind_wrap[w] << GX_TC_FRAC) - 1) : 0;
-				s64 v = (s64)b + o[r];
+				u32 v = (u32)b + o[r];
 				if (s->addprev)
-					v += prev_tc[p][r];
-				st[p][r] = prev_tc[p][r] = tc_sat(v);
+					v += (u32)prev_tc[p][r];
+				st[p][r] = prev_tc[p][r] = tc_wrap(v);
 			}
 		}
 
@@ -585,20 +579,26 @@ void tev_shade(const tev_ctx* t, const tex_ctx* tx, const gx_quad* in, gx_quad_o
 					tex[p][c] = raw[p][sw[c]];
 			if (si == t->n - 1 && t->zop)
 			{
+				u32 zmin = 0xFFFFFF;
 				for (u32 p = 0; p < 4; p++)
 				{
 					u32 zt;
 					if (t->zfmt == 0)
-						zt = raw[p][0];
+						zt = raw[p][3];
 					else if (t->zfmt == 1)
 						zt = raw[p][3] << 8 | raw[p][0];
 					else
 						zt = raw[p][0] << 16 | raw[p][1] << 8 | raw[p][2];
+					u32 zf = (zt + t->zbias + (t->zop == 1 ? in->zf[GX_FZ_FLOOR] : 0)) & 0xFFFFFF;
+					if ((mask >> p & 1) && zf < zmin)
+						zmin = zf;
 					if (t->zop == 1)
 						out->z[p] = (in->z[p] + zt + t->zbias) & 0xFFFFFF;
 					else if (t->zop == 2)
 						out->z[p] = (zt + t->zbias) & 0xFFFFFF;
 				}
+				if (t->zop < 3)
+					out->zf = zmin;
 			}
 		}
 		else
@@ -613,6 +613,8 @@ void tev_shade(const tev_ctx* t, const tex_ctx* tx, const gx_quad* in, gx_quad_o
 					else if (t->zop == 2)
 						out->z[p] = t->zbias;
 				}
+				if (t->zop < 3)
+					out->zf = (t->zbias + (t->zop == 1 ? in->zf[GX_FZ_FLOOR] : 0)) & 0xFFFFFF;
 			}
 		}
 
@@ -747,8 +749,8 @@ void tev_shade(const tev_ctx* t, const tex_ctx* tx, const gx_quad* in, gx_quad_o
 	for (u32 p = 0; p < 4; p++)
 	{
 		for (u32 c = 0; c < 3; c++)
-			out->c[p][c] = (u8)tev_sat(reg[p][last_c][c], 1);
-		u32 a = (u32)tev_sat(reg[p][last_a][3], 1);
+			out->c[p][c] = (u8)reg[p][last_c][c];
+		u32 a = (u8)reg[p][last_a][3];
 		out->c[p][3] = (u8)a;
 		bool t0 = atest(t->acmp[0], a, t->aref[0]);
 		bool t1 = atest(t->acmp[1], a, t->aref[1]);

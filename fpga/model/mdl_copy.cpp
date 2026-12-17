@@ -1,5 +1,5 @@
 //copy unit : BP_COPY on the efb as left by every earlier command (COMMANDS.md 7.3) : source pixels from the sdram
-//tiles w/ pending clears applied , the vertical filter , xfb (y scale , gamma , yuyv) or texture blocks (box filter ,
+//tiles w/ pending clears applied , the vertical filter , gamma , xfb (yuyv , y scale) or texture blocks (y , box filter ,
 //all copy formats) into guest ram , the texture cache drops the ram lines each block row wrote ; then the clear ,
 //lazily : whole tiles become pending state , partial tiles are written in sdram (COMMANDS.md 9.2)
 //bit exact w/ sw_copy.cpp (copy_xfb , copy_tex , copy_clear , sw_rgb_yuv , the gamma tables)
@@ -51,15 +51,17 @@ struct cpy
 	s32 x0, y0, x1, y1;//source rect , inclusive
 	u32 wp, wc, wn;//filter weights
 	bool ct, cb;
+	const u8* gt;//gamma table , 0 : none
 	u64 rd;//source pixels read
 };
 
 static void rgb_yuv(const u8 c[4], u8 yuv[3])
 {
+	//16 bit sums
 	s32 r = c[0], g = c[1], b = c[2];
-	yuv[0] = (u8)((66 * r + 129 * g + 25 * b + 4224) >> 8);
-	yuv[1] = (u8)((112 * b - 38 * r - 74 * g + 32896) >> 8);
-	yuv[2] = (u8)((112 * r - 94 * g - 18 * b + 32896) >> 8);
+	yuv[0] = (u8)(cutu((u32)(66 * r + 129 * g + 25 * b + 4224), 16) >> 8);
+	yuv[1] = (u8)(cutu((u32)(112 * b - 38 * r - 74 * g + 32896), 16) >> 8);
+	yuv[2] = (u8)(cutu((u32)(112 * r - 94 * g - 18 * b + 32896), 16) >> 8);
 }
 
 static INLINE u32 src_z(cpy* c, s32 x, s32 y)
@@ -97,9 +99,35 @@ static void filt(cpy* c, s32 x, s32 y, u8 o[4])
 	src_c(c, x, yn, n);
 	for (u32 i = 0; i < 3; i++)
 	{
-		u32 v = (p[i] * c->wp + o[i] * c->wc + n[i] * c->wn) >> 6;
+		//coefficients 7 8 7 bits , the sum keeps 15 (the measured & 511)
+		u32 v = cutu((u32)(mul(MU_CP, p[i], -8, c->wp, -7) + mul(MU_CP, o[i], -8, c->wc, -8) + mul(MU_CP, n[i], -8, c->wn, -7)), 15) >> 6;
 		o[i] = (u8)(v > 255 ? 255 : v);
 	}
+}
+
+static INLINE void gamma(const cpy* c, u8 o[4])
+{
+	if (c->gt)
+		for (u32 j = 0; j < 3; j++)
+			o[j] = c->gt[o[j]];
+}
+
+//xfb bytes of the pixel pair at column x , efb line y : y0 , u , y1 , v . u v : (left + 2 even + odd) >> 2
+static void xfb_pair(cpy* c, u32 x, s32 y, u8 o[4])
+{
+	u8 yuv[3][3];
+	for (u32 k = 0; k < 3; k++)
+	{
+		u8 px[4];
+		u32 cx = x + k;
+		filt(c, c->x0 + (s32)(cx ? cx - 1 : 0), y, px);
+		gamma(c, px);
+		rgb_yuv(px, yuv[k]);
+	}
+	o[0] = yuv[1][0];
+	o[1] = (u8)((yuv[0][1] + 2 * yuv[1][1] + yuv[2][1]) >> 2);
+	o[2] = yuv[2][0];
+	o[3] = (u8)((yuv[0][2] + 2 * yuv[1][2] + yuv[2][2]) >> 2);
 }
 
 static u32 copy_xfb(cpy* c, const gx_snap* st, u32 ctrl)
@@ -114,45 +142,47 @@ static u32 copy_xfb(cpy* c, const gx_snap* st, u32 ctrl)
 		if (!s)
 			s = 256;
 	}
-	u32 oh = (h - 1) * 256 / s + 1, g = (ctrl >> 7) & 3;
-	const u8* gt = g == 1 ? gamma17 : g == 2 ? gamma22
-	                                         : 0;
 	u32 pw = (w + 1) & ~1u;
-	for (u32 i = 0; i < oh; i++)
+	//the line position n s , 19 bits : the stop test reads the next one , up to 2^18 and more for 1024 lines
+	for (u32 pos = 0, la = dst; pos <= (h - 1) << 8; pos = cutu(pos + s, 19), la += stride)
 	{
-		u32 sl = i * s >> 8;
-		s32 sy = c->y0 + (s32)(sl < h ? sl : h - 1);
-		u32 la = dst + i * stride;
+		//2 lines of the source , lerped
+		u32 t = pos & 255, l0 = pos >> 8, l1 = l0 + 1 < h ? l0 + 1 : l0;
 		if (!mdl_ram_ok(m, la, pw * 2))
 			break;
 		for (u32 x = 0; x < pw; x += 2)
 		{
-			u8 px[2][4], yuv[2][3];
-			for (u32 k = 0; k < 2; k++)
-			{
-				filt(c, c->x0 + (s32)(x + k), sy, px[k]);
-				if (gt)
-					for (u32 j = 0; j < 3; j++)
-						px[k][j] = gt[px[k][j]];
-				rgb_yuv(px[k], yuv[k]);
-			}
-			u8* d = &m->ram[la + x * 2];
-			d[0] = yuv[0][0];
-			d[1] = (u8)((yuv[0][1] + yuv[1][1] + 1) >> 1);
-			d[2] = yuv[1][0];
-			d[3] = (u8)((yuv[0][2] + yuv[1][2] + 1) >> 1);
+			u8 a[4], b[4];
+			xfb_pair(c, x, c->y0 + (s32)l0, a);
+			xfb_pair(c, x, c->y0 + (s32)l1, b);
+			for (u32 k = 0; k < 4; k++)
+				m->ram[la + x * 2 + k] = (u8)(a[k] + (u32)((mul(MU_CP, b[k] - a[k], 9, t, -8) + 128) >> 8));
 		}
 		wr += pw * 2;
 	}
 	return wr;
 }
 
+//a color pixel as it's stored : gamma , y in r
+static void tex_c(const cpy* c, bool inten, u8 o[4])
+{
+	gamma(c, o);
+	if (inten)
+	{
+		u8 yuv[3];
+		rgb_yuv(o, yuv);
+		o[0] = yuv[0];
+	}
+}
+
 //output pixel (ox , oy) of a texture copy
-static void tex_px(cpy* c, bool half, u32 ox, u32 oy, u8 o[4])
+static void tex_px(cpy* c, bool half, bool inten, u32 ox, u32 oy, u8 o[4])
 {
 	if (!half)
 	{
 		filt(c, c->x0 + (s32)ox, c->y0 + (s32)oy, o);
+		if (!c->z)
+			tex_c(c, inten, o);
 		return;
 	}
 	s32 x = c->x0 + (s32)ox * 2, y = c->y0 + (s32)oy * 2;
@@ -171,15 +201,19 @@ static void tex_px(cpy* c, bool half, u32 ox, u32 oy, u8 o[4])
 	filt(c, x, y + 1, p[2]);
 	filt(c, x + 1, y + 1, p[3]);
 	for (u32 i = 0; i < 4; i++)
-		o[i] = (u8)((p[0][i] + p[1][i] + p[2][i] + p[3][i] + 2) >> 2);
+		tex_c(c, inten, p[i]);
+	for (u32 i = 0; i < 4; i++)
+		o[i] = (u8)((p[0][i] + p[1][i] + p[2][i] + p[3][i]) >> 2);
 }
 
 static u32 copy_tex(cpy* c, const gx_snap* st, u32 ctrl)
 {
 	const u32* bp = st->bp;
 	mdl* m = c->m;
-	u32 tf = ((ctrl >> 4) & 7) | ((ctrl >> 3) & 1) << 3;
-	bool inten = ((ctrl >> 15) & 1) && !c->z && tf <= 3;
+	u32 tf = (ctrl >> 4) & 7;
+	bool inten = !c->z && tf <= 3 && !((ctrl >> 3) & 1);
+	if (c->z)
+		tf |= ctrl & 8;
 	bool half = (ctrl >> 9) & 1;
 	if (c->z && tf == 3)
 		tf = 11;
@@ -227,14 +261,8 @@ static u32 copy_tex(cpy* c, const gx_snap* st, u32 ctrl)
 				for (u32 px = 0; px < bw; px++)
 				{
 					u8 o[4];
-					tex_px(c, half, bx * bw + px, by * bh + py, o);
+					tex_px(c, half, inten, bx * bw + px, by * bh + py, o);
 					u32 x = o[0];
-					if (inten)
-					{
-						u8 yuv[3];
-						rgb_yuv(o, yuv);
-						x = yuv[0];
-					}
 					u32 i = py * bw + px, v;
 					switch (tf)
 					{
@@ -300,7 +328,7 @@ static void copy_clear(cpy* c, const gx_snap* st)
 	u32 cv = mdl_efb_enc(fmt, cc), wm = gv_wmask(bp[BP_PE_CTRL], bp[BP_BLEND]);
 	bool zw = (bp[BP_ZMODE] >> 4) & 1;
 	u32 zv = bp[BP_CLEAR_Z] & (fmt == 2 ? 0xFFFF00 : 0xFFFFFF);
-	s32 x0 = mdl_clampi(c->x0, 0, MDL_EFB_W - 1), x1 = mdl_clampi(c->x1, 0, MDL_EFB_W - 1);
+	s32 x0 = mdl_clampi(c->x0, 0, MDL_EFB_W - 1), x1 = mdl_clampi(c->x0 + ((c->x1 - c->x0) | 3), 0, MDL_EFB_W - 1);
 	s32 y0 = mdl_clampi(c->y0, 0, MDL_EFB_H - 1), y1 = mdl_clampi(c->y1, 0, MDL_EFB_H - 1);
 	for (s32 ty = y0 >> 5; ty <= y1 >> 5; ty++)
 		for (s32 tx = x0 >> 5; tx <= x1 >> 5; tx++)
@@ -364,19 +392,22 @@ void mdl_copy(mdl* m, const gx_snap* st)
 	c.wn = ((f1 >> 6) & 63) + ((f1 >> 12) & 63);
 	c.ct = ctrl & 1;
 	c.cb = (ctrl >> 1) & 1;
+	u32 g = (ctrl >> 7) & 3;
+	c.gt = g == 0 ? 0 : g == 1 ? gamma17
+	                           : gamma22;
 	c.rd = 0;
 	u64* cv = m->cov;
 	bool xfb = (ctrl >> 14) & 1;
 	cv[C_CP_XFB] += xfb;
-	cv[C_CP_GAMMA] += xfb && ((ctrl >> 7) & 3);
+	cv[C_CP_GAMMA] += c.gt && !c.z;
 	cv[C_CP_YSCALE] += xfb && ((ctrl >> 10) & 1);
 	cv[C_CP_ZSRC] += c.z;
 	cv[C_CP_BOX] += !xfb && ((ctrl >> 9) & 1);
 	cv[C_CP_FILT] += !c.z && (c.wp || c.wn || c.wc != 64);
-	cv[C_CP_INTEN] += !xfb && ((ctrl >> 15) & 1);
+	cv[C_CP_INTEN] += !xfb && !c.z && !(ctrl & 0x48);
 	cv[C_CP_CLAMP] += (ctrl & 3) != 0;
 	if (!xfb)
-		cv[C_CP_TF + (((ctrl >> 4) & 7) | ((ctrl >> 3) & 1) << 3)]++;
+		cv[C_CP_TF + (((ctrl >> 4) & 7) | (c.z ? ctrl & 8 : 0))]++;
 	u32 wr = xfb ? copy_xfb(&c, st, ctrl) : copy_tex(&c, st, ctrl);
 	if ((ctrl >> 11) & 1)
 		copy_clear(&c, st);
