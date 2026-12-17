@@ -299,22 +299,26 @@ offsets are from the record start; the record starts on a word boundary.
 | 5-7 | dx[0..2] (s32, edge step per pixel in x) |
 | 8-10 | dy[0..2] (s32) |
 | 11 | bits 0-23 flags (GX_PF_NTEX bits 0-3, ncol bits 4-5, GX_PF_TC0 bits 8-15, GX_PF_TCA bits 16-23); bits 24-26 bias (bit k: edge k needs e_k >= 1); bits 27-31 reserved |
-| 12 | tk[0]: fraction bits K of the s planes, 4 bits per coordinate; one more than the plane has when the coordinate is halved (65536 texels or more), the pixels do the same either way |
+| 12 | tk[0]: the shift K' of the s planes, 4 bits per coordinate: their fraction bits K, or 8 when K is 7 (65536 texels or more, the pixels get half the coordinate) |
 | 13 | st: offset of the prim's state header from STATE_BASE, in 32-byte units |
 | 14 | tk[1]: the same for t |
 | 15-20 | z plane: k, Sx, Sy (s64 each, low word first) |
 | 21 + 12c + 3j | c[c][j] for colour channel c < ncol, component j (r g b a): k, Sx, Sy (s32 each) |
-| 21 + 12 ncol + 18t + 6i | t[t][i] for texcoord t < ntex, i (s t q): k, Sx, Sy (s64 each, low word first). The q plane is 0 with GX_PF_TCA |
+| 21 + 12 ncol + 18t + 6i | t[t][i] for texcoord t < ntex, i (s t q): k, Sx, Sy (s64 each, low word first). The q plane is 0 with GX_PF_TCA, where the divide would not change the result (the three 1/w q are equal and 0xFFFFF8 .. 0xFFFFFF in the q plane's units) |
 
 A plane is in 2^-15 units: k is its value at the bbox's first quad (x0 & ~1, y0 & ~1), Sx and Sy the slopes per
 1/12 pixel. The step to the next quad is 24 Sx or 24 Sy; the pixels of a quad add small offsets (`gx_pl_ofs`,
-`gx_pl_ofs_t`). setup/setup.h has the formulas, 6.8 the widths and multipliers an implementation needs. The z plane
+`gx_pl_ofs_t`; for texture coordinates from all the bits of the slopes). setup/setup.h has the formulas, 6.8 the widths and multipliers an implementation needs. The z plane
 only matters modulo 2^48, so its upper 16 bits can be ignored.
 
 Record size: 21 + 12 ncol + 18 ntex words, at most 189 (756 bytes). A typical prim with one colour and one
 texture coordinate is 51 words (204 bytes) [D]. Texture coordinates t >= ntex and colour channels c >= ncol
 read as 0 in the TSP, which is what the sw renderer gives them (`tri_tile` zeroes the quad, `quad_attr` fills
 only what the prim has).
+
+The layout is that of the first plane records. What a TSP has to do with them changed when the divide was measured: texture
+coordinate offsets use the whole slopes, the reciprocal is the table of 6.8, q and s are taken as ones' complements, and the result
+wraps to 25 bits and does not saturate. Golden files with these rules are GV_VERSION 3.
 
 All values are exactly the fields `gx_prim_setup()` produced. The ARM packs; it does not change any value.
 
@@ -575,8 +579,7 @@ merge). Consecutive writes to the same pixel must see each other (forwarding, po
 ### 6.8 Widths and multipliers of the setup and the planes
 
 The rules are those measured on one Wii (docs/hw/GX_RASTER.md; no GameCube has confirmed them). On held-out captures
-coverage, z, colours and undivided texture coordinates are exact; texture coordinates with a divide are approximate
-(0.07% of the pixels differ), and their behavior from 65536 texels up is a guess; triangles at a scissor edge at su pixel 1364 or more and q other than 1 are not known. The counts are from
+coverage, z, colours and texture coordinates are exact; triangles at a scissor edge at su pixel 1364 or more are not known. The counts are from
 code: every product of the C model's plane evaluation (`fpga/model/mdl_pl.cpp`) and setup unit (`mdl_su.cpp`) goes
 through a function that counts it and checks that the operands fit, and `gx_model --mults` prints the sums. Shifts,
 adders and products by constants are not counted. **Everything in this section is derived [D]. Nothing has been
@@ -595,26 +598,27 @@ A DSP block of the Cyclone V is one 27x27 or two 18x18 (BOARD.md). "Blocks" belo
 | + per texture coordinate, no divide (2 planes) | same | 4 | 8 | 10 |
 | + per texture coordinate with a divide (3 planes) | same | 6 | 12 | 15 |
 | z, colours, texture coordinates without a divide | per pixel | 0 | 0 | 0 |
-| texture coordinate with a divide | per pixel | 1 | 5 | 5.5 |
+| texture coordinate with a divide | per pixel | 1 | 6 | 6.5 |
 
 - The start products can share a few blocks over several clocks. The 7 block-products of the ISP start fit 2 blocks in
   the 4 clocks the C model charges for a prim reference. A prim with one colour and one divided coordinate takes 31
   in the TSP: 4 blocks for 8 clocks.
-- The divide, per pixel: the leading one of |q|, 21 bits of q, r = floor(2^41 / q) from a 1024 entry table (24 + 14 bits)
-  with one 14x10 product and one 22x21 product that corrects the last bit (right for all 2^20 values of q), then s r and t r. Each of
-  those is 42x22, two 27x27 blocks.
-- One quad a clock with one divided coordinate therefore takes 4 x 5.5 = 22 blocks of the chip's 112. Two coordinates share
+- The divide, per pixel: q = plane >> 14, ~q when it is negative (0 counts as 1), its leading one, 21 bits m of it. The reciprocal is
+  `gx_rcp_px` (setup/rcp.h): a 32 entry table (13 + 8 bits), an 8x7 product for the 13 bit guess g, then one Newton step
+  in a 21x13 and a 23x13 product. Then (s r) >> 19 and (t r) >> 19 with s = plane >> 14, 50 bits signed. Each is 50x21, two 27x27
+  blocks. The complement of the product when q was negative, a shift by K' + e - 30, and the low 25 bits.
+- One quad a clock with one divided coordinate therefore takes 4 x 6.5 = 26 blocks of the chip's 112. Two coordinates share
   the reciprocal only if their q planes are the same, which the record does not tell.
-- **The cheaper divide:** with s saturated to 27 bits before the product, s r is one block, a pixel 3.5 and a quad 14.
-  This is not exact for every input. In 60 M fuzzed pixels no covered pixel changed; 54,501 uncovered pixels of covered quads
-  did, which can only move the LOD. No Wii capture and none of the 16 homebrew programs needs more than 26 bits (5.2 M operands).
+- **The cheaper divide:** with s kept to 27 bits, s r is one block, a pixel 4.5 and a quad 18. This is not exact for every
+  input. The operand counts of `gx_model --perf` never went over 26 bits, covered pixels or not: 256 thousand in the Wii test
+  scenes, 1.85 million in frames of 6 homebrew programs.
 
 | Value | Bits | Why |
 |---|---|---|
 | edge values | 32, wrapping | steps are 12 x a 16-bit delta: 17 bits after the two zeros are dropped |
 | z plane | 48, wrapping | covered pixels have a value under 2^47; uncovered z is never used. The fuzz sees no difference down to 42 |
 | colour planes | 32, wrapping | as in `gx_plc` |
-| texture coordinate planes | 64 in the model | the LOD uses uncovered pixels, up to about 2^60 on slivers. 52 bits gave the same 60 M pixels, 48 changed 23 uncovered coordinates |
+| texture coordinate planes | 64 in the model | the LOD uses uncovered pixels, up to about 2^60 on slivers. Narrower ones were only tried with the older divide (52 bits gave the same 60 M fuzzed pixels) |
 | quad steps | 4-bit multiples of 24 Sx and 24 Sy | 3 adders each, or one if the quads are walked in order |
 
 **Setup, if it moved from the ARM into the FPGA.** v0.1 keeps it on the ARM. `mdl_su.cpp` is a setup unit in port-sized products,
@@ -624,19 +628,20 @@ bit-equal to `gx_prim_setup` in the fuzz, so that the cost is known:
 |---|---|---|---|
 | area, 1/area, weights, edges, z plane | 11 | 14 | 19.5 |
 | + per colour channel | 32 | 16 | 32 |
-| + per texture coordinate, no divide | 8 | 28 | 32 |
-| + first texture coordinate with a divide | 15 | 60 | 67.5 |
-| + each further one with a divide | 12 | 54 | 60 |
+| + first texture coordinate, no divide | 11 | 34 | 39.5 |
+| + each further one, no divide | 8 | 28 | 32 |
+| + first texture coordinate with a divide | 15 | 42 | 49.5 |
+| + each further one with a divide | 12 | 36 | 42 |
 
-- The first divided coordinate includes 1/w of the three vertices (3 + 6 products), which the transform unit already has.
-  A q other than 1 adds up to 6 more 27x27 (and one reciprocal when there is no divide).
-- A triangle with one colour and one divided coordinate is 119 block-products: 15 clocks on 8 blocks, or 6.6 million triangles a
+- The first coordinate includes 1/w of the three vertices (3 + 6 products), which the transform unit already has.
+  A q other than 1 adds 3 more 27x27.
+- A triangle with one colour and one divided coordinate is 101 block-products: 13 clocks on 8 blocks, or 7.7 million triangles a
   second at 100 MHz if the unit were always busy.
 - Widths: coordinates 16 bits signed (14 bits, and up to 255 outside for widened lines), deltas 16, twice the area 30, 1/area
   25 + sign, weights 26, z deltas 25, colour deltas 9, texture plane integers 26 and their deltas 27.
   Slopes are 64-bit products of 27-bit pieces (z: 48).
 - A coordinate wraps to 18 integer bits of texels (setup.h). In the unit that is dropping the top of the product with the
-  BP_TC_SCALE size, and it needs no limit per size.
+  BP_TC_SCALE size (25x17, shifted, 38 bits kept), and it needs no limit per size. The product with W is 27x26.
 
 ---------------------------------------------------------------------------------------------------------------
 

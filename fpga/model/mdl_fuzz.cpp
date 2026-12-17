@@ -170,9 +170,9 @@ static u32 su_px, su_tri;
 static void fuzz_su(u32 iters)
 {
 	for (u32 q = 1 << 20; q < 1 << 21; q++)
-		if (mdl_rcp21(q) != ((u64)1 << 41) / q)
+		if (mdl_rcp21(q) != gx_rcp_px(q))
 		{
-			fail("rcp21 : not floor(2^41 / q)");
+			fail("rcp21 : not gx_rcp_px");
 			break;
 		}
 	for (u32 it = 0; it < iters; it++)
@@ -258,7 +258,7 @@ static void fuzz_su(u32 iters)
 //the products of one triangle , one prim in a tile , one pixel , by what it has
 void mdl_mults()
 {
-	static const char* nm[] = { "no attributes", "1 color", "1 texcoord , w equal", "1 texcoord , divide" };
+	static const char* nm[] = { "no attributes", "1 color", "1 texcoord , w 1", "1 texcoord , divide" };
 	printf("products (18x18 + 27x27) : setup unit , isp start a tile , tsp start a tile , a textured pixel's divide\n");
 	for (u32 i = 0; i < 4; i++)
 	{
@@ -289,7 +289,7 @@ void mdl_mults()
 		mdl_att_start(&a, &p, 0, 0);
 		mdl_att_quad(&a, &p, 0, 0, 15, &q);
 		u64 s[2] = {};
-		for (u32 u = MU_SU; u <= MU_SU_TP; u++)
+		for (u32 u = MU_SU; u <= MU_SU_T; u++)
 			for (u32 k = 0; k < 2; k++)
 				s[k] += mdl_ms.n[u][k];
 		printf("  %-22s setup %3llu + %3llu , isp %llu + %llu , tsp %llu + %llu , pixel %llu + %llu\n", nm[i], (unsigned long long)s[0],

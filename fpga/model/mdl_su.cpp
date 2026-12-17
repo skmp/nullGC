@@ -3,7 +3,7 @@
 //fuzz (gx_model --fuzz) holds it to gx_prim_setup's bits , gx_model --mults prints its products
 //
 //number formats : floats are taken apart once , 24 bit mantissas from there . products by n (a BP_TC_SCALE size , 17 bits
-//unsigned) are 24x17 , the spec's wrap to 18 integer bits just drops the product's top
+//unsigned) are 25x17 , the spec's wraps just drop bits
 #include "mdl.h"
 #include "gc/gx/setup/rcp.h"
 #include "gc/gx/xf/xf_fp.h"
@@ -137,183 +137,74 @@ static void plane_c(const su_t* t, const s32 q[3], gx_plc* o)
 	o->k = (s32)konst(t, MU_SU_C, q[0], (u64)(s64)o->sx, (u64)(s64)o->sy, (u64)r, false, 32);
 }
 
-static INLINE u64 shlw(u64 v, s32 n)
+//one component of a texcoord : s n (25x17) , wrapped to 38 bits as T n of setup.h is , w : 1/w q , 25 bits and a sign ->
+//the plane integers (27x26) , returns K'
+static u32 tc_st(const f32 v[3], const s32 w[3], u32 n, s32 o[3])
 {
-	return n < 64 ? v << n : 0;
-}
-
-//|s| to 20 fraction bits , *x : the shift left its 24 bits still need
-static INLINE u32 tc_fix(const su_f* s, s32* x)
-{
-	s32 sh = s->e + 20;
-	*x = sh > 0 ? sh : 0;
-	return sh > 0 ? s->m : sh > -24 ? s->m >> -sh
-	                                : 0;
-}
-//floor(log2) of v 2^e texels , 18 integer bits of them , two's complement
-static s32 tc_log(u64 v, s32 e)
-{
-	u32 b = bits64(v);
-	if ((s32)b + e > 17)
-	{
-		u64 m = e >= 18 ? 0 : ~(u64)0 >> (46 + e);
-		v &= m;
-		v = v > m >> 1 ? m + 1 - v : v;
-		b = bits64(v);
-		b = v && (s32)b + e > 17 ? (u32)(17 - e) : b;
-	}
-	return b ? (s32)b - 1 + e : -1000;
-}
-static INLINE s32 tc_k(s32 m)
-{
-	return m <= 9 ? 14 : 23 - m;
-}
-
-//v : 18 integer bits of it count , f fraction bits -> the plane integer : floor at hi bits , - 1 over 0 (or at it : z) , cut
-//to k bits , 26 bits signed
-static s32 tc_int(u64 v, s32 f, s32 hi, s32 k, bool z)
-{
-	s64 p = mdl_sx(v, (u32)(18 + f)), o = ((p >> (f - hi)) - (p > 0 || (z && !p))) >> (hi - k);
-	const s64 l = 1 << 25;
-	return (s32)(o < -l ? -l : o > l - 1 ? l - 1
-	                                     : o);
-}
-
-static u32 tc_aff(const f32 v[3], u32 n, s32 o[3])
-{
-	const u32 u = MU_SU_TA;
-	su_f s[3];
-	s32 m = -1000;
+	const u32 u = MU_SU_T;
+	s64 b[3];
+	u64 m = 0;
 	for (u32 i = 0; i < 3; i++)
 	{
-		s[i] = fdec(v[i]);
-		s32 b = tc_log((u64)mul(u, s[i].m, -24, n, -17), s[i].e);
-		m = b > m ? b : m;
-	}
-	s32 k = tc_k(m), hi = k + 2 < 15 ? k + 2 : 15;
-	for (u32 i = 0; i < 3; i++)
-	{
-		s32 x;
-		u32 t = tc_fix(&s[i], &x);
-		u64 p = (u64)mul(u, t, -24, n, -17);
-		o[i] = tc_int(shlw(s[i].s && t ? 0 - (p + n) : p, x), 20, hi, k, false);
-	}
-	return (u32)(k + (m == 16));
-}
-
-static u32 tc_prj(const f32 v[3], s32 e, const su_f iw[3], u32 n, s32 o[3])
-{
-	const u32 u = MU_SU_TP;
-	su_f s[3];
-	s32 m = -1000;
-	for (u32 i = 0; i < 3; i++)
-	{
-		s[i] = fdec(v[i]);
-		s[i].e -= e;
-		s32 b = tc_log(mulw(u, (u64)mul(u, s[i].m, -24, iw[i].m, -24) >> 1, 47, n, -17), s[i].e + iw[i].e + 1);
-		m = b > m ? b : m;
-	}
-	s32 k = tc_k(m), hi = k + 6 < 19 ? k + 6 : 19;
-	for (u32 i = 0; i < 3; i++)
-	{
-		s32 x;
-		//2^24 at most
-		u64 t = tc_fix(&s[i], &x) + s[i].s;
-		t = (u64)mul(u, (s64)t, -25, iw[i].m, -24);
-		x += iw[i].e + 8;
-		u32 b = bits64(t);
-		if (b > 24)
+		su_f s = fdec(v[i]);
+		s32 k = s.e + 20;
+		b[i] = 0;
+		if (s.m && k >= -24 && k < 36)
 		{
-			t >>= b - 24;
-			x += (s32)b - 24;
+			s32 a = s.s ? ~(s32)s.m : (s32)s.m;
+			//left shifts : T's wrap to 36 bits comes first
+			a = k < 0 ? a >> -k : (s32)mdl_sx((u64)(s64)a, k > 11 ? (u32)(36 - k) : 25);
+			b[i] = mdl_sx((u64)mul(u, a, 25, n, -17) << (k > 0 ? k : 0), 38);
 		}
-		//t 2^x , 2^-28
-		if (x < 0)
-		{
-			t = x > -24 ? t >> -x : 0;
-			x = 0;
-		}
-		u64 p = shlw((u64)mul(u, (s64)t, -24, n, -17), x);
-		//t << x is 0 : no ones' complement
-		o[i] = tc_int(s[i].s && shlw(t, x) ? 0 - (p + n) : p, 28, hi, k, true);
+		m |= (u64)(b[i] < 0 ? ~b[i] : b[i]);
 	}
-	return (u32)(k + (m == 16));
-}
-
-static INLINE s32 fmaxe(su_f v, s32 m)
-{
-	s32 b = v.e + (v.m > 0x800000 ? 24 : 23);
-	return v.m && b > m ? b : m;
+	s32 l = (s32)bits64(m), k = l > 30 ? 44 - l : 14, hi = k + 2 < 15 ? k + 2 : 15;
+	for (u32 i = 0; i < 3; i++)
+		o[i] = (s32)(mul(u, b[i] >> (20 - hi), 27, w[i], 26) >> (25 + hi - k));
+	return (u32)(k + (k == 7));
 }
 
 //texcoord i : iw : 1/w of the vertices (the xf has them already , the window transform's)
 static void su_tc(const gx_rs* rs, const gx_tri* t, const su_t* su, const f32 iw[3], u32 i, gx_prim* p)
 {
 	const gx_svtx* v = t->v;
-	f32 st[2][3], q[3];
-	bool z = true;
+	const u32 u = MU_SU_T;
+	su_f f[3];
+	s32 m = -1000, q[3], w[3], o[2][3];
 	for (u32 k = 0; k < 3; k++)
 	{
-		st[0][k] = v[k].tex[i][0];
-		st[1][k] = v[k].tex[i][1];
-		q[k] = v[k].tex[i][2];
-		z = z && !(fdec(st[0][k]).m | fdec(st[1][k]).m);
+		f32 c = v[k].tex[i][2];
+		f[k] = fdec(c == 1.0f ? iw[k] : f_mul(u, iw[k], c));
+		m = f[k].m && f[k].e > m ? f[k].e : m;
 	}
-	bool aff = q[0] == q[1] && q[0] == q[2] && v[0].w == v[1].w && v[0].w == v[2].w;
-	u32 u = aff ? MU_SU_TA : MU_SU_TP;
-	su_f f[3];
-	s32 o[3], eq = -1000;
-	if (!aff)
+	for (u32 k = 0; k < 3; k++)
 	{
-		su_f g[3];
-		s32 m = -1000;
-		for (u32 k = 0; k < 3; k++)
-			eq = fmaxe(fdec(q[k]), eq);
-		for (u32 k = 0; k < 3; k++)
-		{
-			f[k] = fdec(iw[k]);
-			g[k] = q[k] == 1.0f ? f[k] : fdec(f_mul(u, iw[k], q[k]));
-			g[k].e -= eq;
-			m = fmaxe(g[k], m);
-		}
-		z = m == -1000;
-		for (u32 k = 0; k < 3; k++)
-		{
-			f[k].e -= m;
-			g[k].e -= m;
-			//24 fraction bits , 1 at most
-			s32 sh = g[k].e + 24;
-			s32 a = !g[k].m ? 0 : sh >= 0    ? (s32)(g[k].m << sh)
-			                      : sh < -31 ? 0
-			                                 : (s32)(g[k].m >> -sh);
-			o[k] = g[k].s ? -a : a;
-		}
+		s32 d = f[k].m && m - f[k].e < 31 ? m - f[k].e : 31;
+		s32 a = (s32)(f[k].m << 1);
+		w[k] = (f[k].s ? ~a - 1 : a) >> d;
+		q[k] = w[k] >> 1;
 	}
-	else
-	{
-		u32 e = fdec(q[0]).e + 150;
-		z = z || e == 0 || e == 255 || q[0] != q[0];
-	}
-	if (z)
-	{
-		p->flags |= GX_PF_TC0 << i;
-		return;
-	}
-	if (aff)
-		p->flags |= GX_PF_TCA << i;
-	else
-		plane(su, u, o, true, &p->t[i][2]);
-	f32 r = aff && q[0] != 1.0f ? f_rcp(u, q[0]) : 1.0f;
+	bool z = true;
 	for (u32 j = 0; j < 2; j++)
 	{
-		u32 n = rs->tcs[i][j];
-		if (aff && q[0] != 1.0f)
-			for (u32 k = 0; k < 3; k++)
-				st[j][k] = f_mul(u, st[j][k], r);
-		u32 k = aff ? tc_aff(st[j], n, o) : tc_prj(st[j], eq, f, n, o);
-		p->tk[j] |= k << (i * 4);
-		plane(su, u, o, true, &p->t[i][j]);
+		f32 st[3] = { v[0].tex[i][j], v[1].tex[i][j], v[2].tex[i][j] };
+		p->tk[j] |= tc_st(st, w, rs->tcs[i][j], o[j]) << (i * 4);
+		z = z && !o[j][0] && !o[j][1] && !o[j][2];
 	}
+	bool c = q[0] == q[1] && q[0] == q[2] && q[0] >= 0;
+	if (c && z)
+	{
+		p->flags |= GX_PF_TC0 << i;
+		p->tk[0] &= ~(15u << (i * 4));
+		p->tk[1] &= ~(15u << (i * 4));
+		return;
+	}
+	if (c && q[0] >> 3 == 0x1FFFFF)
+		p->flags |= GX_PF_TCA << i;
+	else
+		plane(su, u, q, true, &p->t[i][2]);
+	plane(su, u, o[0], true, &p->t[i][0]);
+	plane(su, u, o[1], true, &p->t[i][1]);
 }
 
 static INLINE s32 qint(f32 v, s32 m)
@@ -398,11 +289,8 @@ bool mdl_su_prim(const gx_rs* rs, const gx_tri* t, gx_prim* p)
 	if (!rs->ntex)
 		return true;
 	f32 iw[3];
-	bool eq = v[0].w == v[1].w && v[0].w == v[2].w, need = !eq;
-	for (u32 i = 0; i < rs->ntex; i++)
-		need = need || v[0].tex[i][2] != v[1].tex[i][2] || v[0].tex[i][2] != v[2].tex[i][2];
-	for (u32 k = 0; k < 3 && need; k++)
-		iw[k] = f_rcp(MU_SU_TP, v[k].w);
+	for (u32 k = 0; k < 3; k++)
+		iw[k] = f_rcp(MU_SU_T, v[k].w);
 	for (u32 i = 0; i < rs->ntex; i++)
 		su_tc(rs, t, &su, iw, i, p);
 	return true;

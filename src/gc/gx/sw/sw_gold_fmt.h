@@ -9,7 +9,7 @@
 //readers skip types they don't know
 
 #define GV_MAGIC 0x56474E4E//"NNGV"
-#define GV_VERSION 2//2 : plane prim records
+#define GV_VERSION 3//2 : plane prim records , 3 : the measured texcoord divide
 
 enum
 {

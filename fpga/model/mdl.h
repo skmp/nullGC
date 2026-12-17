@@ -345,7 +345,7 @@ u32 mdl_walk_row(const mdl_walk* w, const gx_prim* p, u32 z[32]);//the lanes ins
 void mdl_walk_next(mdl_walk* w);
 void mdl_att_start(mdl_att* a, const gx_prim* p, s32 X0, s32 Y0);
 void mdl_att_quad(const mdl_att* a, const gx_prim* p, u32 qx, u32 qy, u32 mask, gx_quad* q);//q->z , clr , tc
-u32 mdl_rcp21(u32 q);//floor(2^41 / q) , q 21 bits
+u32 mdl_rcp21(u32 q);//gx_rcp_px
 
 //mdl_su.cpp : gx_prim_setup's bits (z planes : the low 48 , sign extended)
 bool mdl_su_prim(const gx_rs* rs, const gx_tri* t, gx_prim* p);

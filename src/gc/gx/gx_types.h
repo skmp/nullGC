@@ -40,7 +40,7 @@ struct gx_svtx
 	f32 z;//window z , 24 bit units , setup takes floor(z) clamped to 0 .. 0xFFFFFF
 	f32 w;//clip space w (> 0 after clipping) , only the texcoords are perspective correct (1/w)
 	f32 clr[2][4];//lit colors r g b a , setup takes floor(c) clamped to 0-255
-	f32 tex[8][3];//s , t , q after texgen / post transform , not divided by q , not scaled to texels
+	f32 tex[8][3];//s / q , t / q , q after texgen / post transform , not scaled to texels ; setup takes q / w for the planes
 };
 
 //triangle , counter clockwise or not : culling is done (xf) , the rasterizer draws both windings
@@ -71,7 +71,7 @@ struct gx_snap
 //pixel i of the quad is (x + (i & 1) , y + (i >> 1))
 #define GX_QUAD_PX(i) ((i) & 1)
 #define GX_QUAD_PY(i) ((i) >> 1)
-//texcoords are texel units w/ GX_TC_FRAC fraction bits (s17.7 , saturated to +-2^24 , setup/setup.h)
+//texcoords are texel units w/ GX_TC_FRAC fraction bits (s17.7 , wrapped to +-2^24 , setup/setup.h)
 #define GX_TC_FRAC 7
 struct gx_quad
 {

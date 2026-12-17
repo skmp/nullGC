@@ -257,7 +257,7 @@ static void t_persp()
 	f64 m1 = (l1 / 3) / ((1 - l1) + l1 / 3);
 	CHECK(fabs(last_q.tc[0][0][0] - m1 * 256 * 128) <= 1);
 	//s and q both 2 at b , 1 elsewhere : s/q 1 everywhere (one s17.7 step under)
-	b.tex[0][0] = 2;
+	b.tex[0][0] = 1;//the xf's s / q
 	b.tex[0][2] = 2;
 	a.tex[0][0] = 1;
 	c.tex[0][0] = 1;

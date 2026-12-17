@@ -9,7 +9,8 @@
 //  0 n : n pixels not drawn , else the pixel's hash (1 for coverage)
 //  hash : ((color ^ (z & 0x7FFFFF) 0x9E3779B1) 0x85EBCA6B) >> 24 , 0 -> 1 (z 0 for color scenes) : a wrong pixel gets
 //  through once in 256 , a wrong triangle doesn't
-//  the known ones : texcoords w/ a divide (the last bits aren't solved , 1 pixel in ~1100 w/ nearest)
+//  x71 , x3 (lighting , texgens , emboss , light denominators of 0 : a point each) , d74 (texcoord divides , bilinear) : out
+//  of the captures that checked the 12 bit lighting and the divide
 //the same scenes w/o the fast paths , on 4 raster threads and on the webgpu backend (NGC_GX_WEBGPU builds w/ an adapter) ,
 //every pixel the same as the first run's . NGC_GOLD_WII=file : golden vectors of the first run , the ctest model_wii
 //holds the fpga model to them

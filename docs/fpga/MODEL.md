@@ -123,7 +123,7 @@ Features those vectors actually exercise (from `--cov`, summed over all of them)
 | setup unit | `gx_prim_setup`, the whole record (z planes: the low 48 bits) |
 | ISP row walker | `gx_px_edges`, `gx_px_in`, `gx_px_z`, in up to 3 tiles of the prim |
 | TSP attribute unit | `gx_px_z`, `gx_px_color`, `gx_px_tc`, every quad with a covered pixel, all 4 pixels |
-| the divide's reciprocal | floor(2^41 / q), every one of the 2^20 q |
+| the divide's reciprocal | `gx_rcp_px`, every one of the 2^20 mantissas |
 | texture unit | `tex_sample` |
 | PE | `sw_pe_quad` with a shade hook |
 | copy unit | `sw_copy`, plus guest RAM and the whole EFB, with random pending clears on the model side |

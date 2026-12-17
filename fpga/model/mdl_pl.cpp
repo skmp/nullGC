@@ -4,6 +4,7 @@
 //covered pixels fit , the rest wraps) , colors 32 , texcoords 64 (the lod needs the uncovered pixels of a quad too , on a
 //sliver those are up to 2^60)
 #include "mdl.h"
+#include "gc/gx/setup/rcp.h"
 
 mdl_mstat mdl_ms;
 
@@ -26,9 +27,7 @@ static void pl_ofs(mdl_pi* o, u64 sx, u64 sy, u32 c)
 //texcoords : + 12 from the even pixel
 static void pl_ofs_t(mdl_pi* o, u64 sx, u64 sy)
 {
-	u64 x = sx & ~(u64)7, y = sy & ~(u64)7;
-	x = (x + (x << 1)) << 2;
-	y = (y + (y << 1)) << 2;
+	u64 x = (sx + (sx << 1)) << 2, y = (sy + (sy << 1)) << 2;
 	for (u32 i = 0; i < 4; i++)
 		o->o[i] = ((i & 1 ? x : 0) + (i & 2 ? y : 0)) & ~(u64)0x3FFF;
 }
@@ -125,39 +124,19 @@ static INLINE u64 pl_quad(const mdl_pi* l, u32 qx, u32 qy)
 	return l->v + mul4(l->dx, qx) + mul4(l->dy, qy);
 }
 
-//floor(2^41 / q) , q 21 bits (2^20 .. 2^21 - 1) : a 1024 entry table of segment starts and slopes (24 + 14 bits) , the line
-//through a segment is at most 1 above , one product checks the remainder . right for every q (mdl_fuzz)
-struct rcp_rom
-{
-	u32 b[1024];//2^43 / the segment's start
-	u16 s[1024];//fall over the segment , 2^-3
-	rcp_rom()
-	{
-		for (u32 i = 0; i < 1024; i++)
-		{
-			const u64 n = (u64)1 << 43;//2 fraction bits
-			u32 q = (1024 + i) << 10;
-			u32 x = (u32)(n / q), y = (u32)(n / (q + 1024));
-			b[i] = x;
-			s[i] = (u16)((x - y) * 2);
-		}
-	}
-};
-static const rcp_rom rom;
-
+//gx_rcp_px : a 32 entry table (13 + 8 bits) , 3 products (8x7 , 21x13 , 23x13)
 u32 mdl_rcp21(u32 q)
 {
-	u32 i = q >> 10 & 1023;
-	u32 r = (rom.b[i] - (u32)(mul(MU_DIV, rom.s[i], -14, q & 1023, -10) >> 11)) >> 2;
-	//2^41 - r q is in (-q , q) : 22 bits of it are enough
-	u32 d = 0 - (u32)mul(MU_DIV, r, -22, q, -21);
-	return r - (d >> 21 & 1);
+	const u16* s = gx_rcp_px_tab[q >> 15 & 31];
+	u32 g = (s[0] * 128u - (u32)mul(MU_DIV, s[1], -8, q >> 8 & 127, -7)) >> 7;
+	s64 c = (((s64)1 << 34) - 1 - mul(MU_DIV, q, -21, g, -13)) >> 11;
+	return (u32)(mul(MU_DIV, c, -23, g, -13) >> 14);
 }
 
-//s * r : s 42 bits signed , r 22 , in two 27x27
+//(s r) >> 19 : s 50 bits signed , r 21 , in two 27x27
 static INLINE s64 mul_sr(s64 s, u32 r)
 {
-	return mul(MU_DIV, s & 0x3FFFFF, -22, r, -22) + (s64)((u64)mul(MU_DIV, s >> 22, 20, r, -22) << 22);
+	return (s64)((u64)mul(MU_DIV, s >> 26, 24, r, -21) << 7) + (mul(MU_DIV, s & 0x3FFFFFF, -26, r, -21) >> 19);
 }
 
 void mdl_att_quad(const mdl_att* a, const gx_prim* p, u32 qx, u32 qy, u32 mask, gx_quad* q)
@@ -183,12 +162,13 @@ void mdl_att_quad(const mdl_att* a, const gx_prim* p, u32 qx, u32 qy, u32 mask, 
 		u64 b[3] = { pl_quad(&a->t[t][0], qx, qy), pl_quad(&a->t[t][1], qx, qy), aff ? 0 : pl_quad(&a->t[t][2], qx, qy) };
 		for (u32 i = 0; i < 4; i++)
 		{
-			s64 d = aff ? 0 : (s64)(b[2] + a->t[t][2].o[i]);
+			s64 d = aff ? 0 : (s64)(b[2] + a->t[t][2].o[i]) >> 14;
 			u32 r = 0, e = 0;
-			if (d)
+			if (!aff)
 			{
-				//|q| 's leading one , 21 bits from there
-				u64 n = d < 0 ? 0 - (u64)d : (u64)d;
+				//|q| 's leading one , 21 bits from there , ones' complement . 0 : as 1
+				u64 n = (u64)(d < 0 ? ~d : d);
+				n = n ? n : 1;
 				e = 64 - (u32)__builtin_clzll(n);
 				r = mdl_rcp21((u32)(n << (64 - e) >> 43));
 			}
@@ -198,20 +178,15 @@ void mdl_att_quad(const mdl_att* a, const gx_prim* p, u32 qx, u32 qy, u32 mask, 
 				s64 s = (s64)(b[j] + a->t[t][j].o[i]);
 				if (aff)
 					s = gx_tc_aff(s, k);
-				else if (!d)
-					s = 0;
 				else
 				{
-					const s64 l = (s64)1 << 40;
 					s >>= 14;
-					s = s < -l ? -l : s > l ? l
-					                        : s;
 					u64 n = (u64)(s < 0 ? ~s : s);
 					mdl_ms.sb[!(mask >> i & 1)][n ? 65 - (u32)__builtin_clzll(n) : 1]++;
 					s = mul_sr(s, r);
-					s = d < 0 ? -s : s;
-					s32 sh = (s32)(k + e) - 25;
-					s = sh >= 0 ? gx_tc_sat(s >> sh) : gx_tc_sat((s64)((u64)(s64)gx_tc_sat(s) << -sh));
+					s = d < 0 ? ~s : s;
+					s32 sh = (s32)(k + e) - 30;
+					s = gx_tc_wrap(sh >= 0 ? (u64)(s >> sh) : (u64)s << -sh);
 				}
 				q->tc[t][i][j] = (s32)s;
 			}

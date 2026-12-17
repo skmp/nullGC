@@ -1,6 +1,6 @@
 # The GX rasterizer, as measured
 
-From clip space to pixels: the transform unit's arithmetic, clipping, the triangle setup, the per pixel values and the texture filter. `src/gc/gx/xf`, `src/gc/gx/setup` and `src/gc/gx/tex` implement what is described here, and every renderer uses them or the same integers.
+From the vertex to pixels: the transform unit's arithmetic, lighting, texture coordinate generation, clipping, the triangle setup, the per pixel values and the texture filter. `src/gc/gx/xf`, `src/gc/gx/setup` and `src/gc/gx/tex` implement what is described here, and every renderer uses them or the same integers.
 
 **Measured on one Wii. No GameCube has confirmed any of it.** The rules come from captures of our own test scenes only.
 
@@ -16,9 +16,9 @@ From clip space to pixels: the transform unit's arithmetic, clipping, the triang
 | the same, the scenes the clipping rules were made with | exact | 0 of 1,178,702 px |
 | coverage only scenes (clip, cull, scissor offset, lines, points, near w = 0) | exact | 0 of 2,855,768 px |
 | lines and points | 493 of 495 lines, 165 of 165 points, held out | 4 px, one line (below). The other failing line is an unreliable EFB cell |
-| texture coordinates, w equal at the three vertices | exact, held out | 0 of 129,394 px |
-| texture coordinates of 65536 texels and more, w equal | exact, not held out: the rule was made from this one scene | 0 of 135,168 px, 24 quads up to 11.5 million texels |
-| texture coordinates with a divide | **approximate** | 89 of 122,123 px held out (0.07%, point sampled or filtered); 2.0% (2,333 of 114,075 px) with magnified bilinear over thousands of texels |
+| texture coordinates, with and without a divide, q of any sign, 65536 texels and more | exact, held out | 0 of 14,815,400 px |
+| normals, lighting, texgens, post transform, emboss | exact, held out | 3 of 1,192,640 points, all three the same EFB cell, which read back white |
+| color texgens | **approximate** | 933 of 24,000 points |
 | filter, lod, wrap | exact given the coordinates | all of the texture scenes above |
 | scissor edge at su pixel 1364 or more | **wrong**, 14 triangles | 425 px, the cause is unknown |
 | sample positions other than the center (BP 1-4) | **not modeled** | see below |
@@ -26,7 +26,9 @@ From clip space to pixels: the transform unit's arithmetic, clipping, the triang
 
 ## What the counts cover
 
-The main set is a selection of the saved captures: the final ones of each measurement, 177 frames, 427,723 primitives. 3,836 of its 9,263,307 drawn pixels differ, where the code before these rules had 7,955,554. 3,407 of the 3,836 are texture pixels (640 of them read mip levels past the 1x1 one), 425 are the scissor limit and 4 are the line.
+The texture coordinate and lighting rows are this code run on the saved captures of those measurements, the ones the rules were made with included. The final rules were frozen before 600,723 of these px (divide) and 72,000 of these points (lighting, texgens, emboss) were captured. One scene of 100,258 px was left out: its script makes other triangles now than when it was captured. Two scenes of 4,000 points that write state between points without enough padding differ in 1,997 and 1,996 points, because the transform unit reads its memory late (see "Unknown").
+
+The other rows and the rest of this section were counted before the divide was solved. There the main set is a selection of the saved captures: the final ones of each measurement, 177 frames, 427,723 primitives. 3,836 of its 9,263,307 drawn pixels differed, where the code before the first rules had 7,955,554. 3,407 of the 3,836 were texture pixels (640 of them read mip levels past the 1x1 one), 425 are the scissor limit and 4 are the line.
 
 The main set leaves out the earlier and the special captures. Of those, these differ:
 
@@ -40,7 +42,7 @@ The main set leaves out the earlier and the special captures. Of those, these di
 | x4 | 31,105 of 309,444 px | all sample positions set to other values |
 | a2 | 12,965 of 573,849 px | sample position registers 0 and 0xBBBBBB |
 
-- The 25 pixels of the first four, and 1 more in the main set, have equal w. So equal w is exact on the held-out scenes only: a few last-bit errors are left in older ones, and their cause is unknown.
+- The 25 pixels of the first four, and 1 more in the main set, have equal w. They were not counted again with the solved divide.
 - The other saved captures have no differing pixel beyond the same line once more (h4l). finplane s4 was not compared: its script makes other triangles now than when it was captured.
 
 ## Transform
@@ -51,9 +53,32 @@ The transform unit works on 24 bit mantissas and truncates.
 - `add` first cuts both operands to 2 bits below the larger one's last bit, adds, and cuts the sum toward 0.
 - `rcp` is a table of 64 segments with one Newton step. It is never above the true value, so 1/1.0 is 1 - 2^-24.
 
+A second unit works on **12 bit** mantissas: normals, light directions, all of lighting and the dot product of emboss. Its inputs (matrix and light words too) are cut to 12 bits first, `mul` and `add` follow the same rules with 12 bits, and 1/x and 1/sqrt(x) are plain tables with no Newton step. A dot product is `add(add(x x', y y'), z z')`. So 1/sqrt(1.0) is 4095/4096. `src/gc/gx/xf/xf_lu.h` has the tables.
+
 A matrix row is `add(add(x m0, y m1), add(z m2, m3))`. The window position is `add(mul(mul(X, rcp(W)), scale), offset)`. A whole window coordinate right of the offset therefore comes out 1/12 pixel low.
 
 Positions snap to **1/12 pixel**: `su = floor(12 window)`, clamped to 0..16383, before the scissor offset is subtracted. z is floored and clamped to 24 bits.
+
+## Lighting
+
+All in 12 bits. N is the normal after the normal matrix. It is **not** normalized, its length goes into the factor. L is the light position minus the eye space position.
+
+- Diffuse (function not 0): `(N.L rs(N.N)) rs(L.L)` with the spot bit (bit 10 of the channel control), where rs is 1/sqrt. Without that bit the last factor is `rs(|N.L|)`. Functions 1 and 3 keep the sign, 2 clamps at 0.
+- Attenuation (bit 9): p = L.dir (spot) or N.dir (specular), 0 when it is negative. Specular is also 0 when N.L < 0, but not when N.L is exactly 0. c = p rs(L.L) or p rs(N.N).
+  - numerator `(a0 + a1 c) + (a2 (p p)) rcp(L.L or N.N)`, 0 when negative
+  - denominator, spot: `(k0 + k2 L.L) + k1 (L.L rs(L.L))`; specular: `(k0 + k1 c) + (k2 (p p)) rcp(N.N)`
+  - a denominator of 0 acts as a huge reciprocal, and 0 times it is 0
+- A light color byte counts as 256 c / 255. Each light adds trunc(factor color), held to +-255, to an integer sum that starts as the 8 bit ambient color. After every light, 0 to 7, the sum is held to -256..255. A negative sum is 0 at the end.
+- The result is `((sum + (sum >> 7)) material) >> 8`. With lighting off it is the material.
+
+## Texture coordinate generation
+
+24 bits, rows as for positions.
+
+- The normalize option multiplies by `rs((s s + q q) + t t)`, with the 12 bit table. A zero vector stays zero.
+- Emboss: `s' = add(s, (L.B) rs(L.L))`, t with the tangent. s and t are those of the source texgen before its post transform. Emboss has no post transform.
+- Color texgens: the 8 bit lit color / 255. The low bits are not solved.
+- The transform unit divides by q: what leaves it is `s rcp(q)`, `t rcp(q)` and `rcp(w) q`. When q is 1 this still multiplies s and t by 1 - 2^-24, except for emboss, for color texgens, and for a 2 row texgen without post transform when the vertex has only a position and one texture coordinate and there is one texgen.
 
 ## Clipping
 
@@ -79,10 +104,20 @@ The sample is the pixel center, 12 p + 6, with a top left rule. Attributes are p
 Two properties are easy to miss:
 
 - z and colors are evaluated at the center of a 2x2 quad. The pixel offsets are added with fewer bits. A shallow gradient can give both columns of a quad the same value.
-- Texture coordinates have 18 integer bits: past +-131072 texels they wrap (131072 is -131072, 262144 is 0). If the largest of a triangle's three, after the wrap, is 65536 texels or more, every pixel gets **half** the coordinate. The limit is in texels, not in repeats: 1001 repeats of an 8 texel texture are not halved.
 - A texture coordinate that would be a whole number of 1/128 texels comes out one step lower. A bilinear 1:1 copy therefore mixes in 1/64 of the neighboring texel.
 
-With w and q equal at the vertices there is no divide. Otherwise s/w, t/w and 1/w are planes, and each pixel takes one reciprocal and two products. The last bits of the hardware's divide are not solved.
+## Texture coordinates
+
+There is a divide in every pixel. The code skips it only when all three 1/w q are the same and a power of 2 (less the last bits), where the result is the same. Negative numbers are ones' complements all the way through.
+
+1. W = `rcp(w) q` of the three vertices is scaled by one power of 2, so that the largest is in [0.5, 1).
+2. s goes to 20 fraction bits (36 bits, wraps) and is multiplied by the texture size (38 bits, wraps). So coordinates wrap at +-131072 texels.
+3. A block exponent K, 14 down to 7, comes from the largest of the three products. They are cut to K + 2 bits and multiplied by W. The three products of s, of t and the three W are the planes.
+4. Each pixel takes |q| from its leading one, cut to 21 bits, through a 32 entry table and one Newton step. The reciprocal is floor(2^41 / m) or one less.
+5. The product with the plane value of s drops 19 bits, is shifted by K and q's exponent, and its low **25 bits** are the s17.7 coordinate. It wraps and does not saturate.
+6. With K = 7, 65536 texels and more, the pixels shift by 8, so they get **half** the coordinate. The limit is in texels, not in repeats: 1001 repeats of an 8 texel texture are not halved.
+
+`src/gc/gx/setup/setup.h` has the exact form.
 
 ## Texture filter
 
@@ -101,10 +136,11 @@ Only RGBA8 textures in RAM were measured.
 Not measured, so nullGC's behavior is a choice:
 
 - texture coordinates of clipped triangles and the offsets of line and point coordinates. They are interpolated like positions, and the offset goes to the plus side.
-- projected texture coordinates (q other than 1). They use the same planes, with s/w and q/w.
-- texture coordinates with a divide from 65536 texels up. nullGC wraps and halves them by s/w (scaled as in setup.h), which is a guess.
-- lit colors and the lighting arithmetic, which stays IEEE single. Lit colors are converted to 8 bits the way vertex colors are.
-- alpha, the second color channel, 16 bit z and antialiasing.
+- a texture coordinate plane for q that is 0 at a pixel (taken as 1), and q = 0 at a vertex.
+- 1 - 2^-24 on s and t for a vertex with a matrix index or with lit colors from registers, one texture coordinate and one texgen. nullGC leaves them as they are.
+- light factors outside the range of a 32 bit float.
+- when the transform unit reads its memory. On the Wii a state write right after a draw can still change the last vertices in flight; nullGC draws them with the old state.
+- alpha of the efb, the second color channel, 16 bit z and antialiasing.
 - mip levels past the 1x1 one. nullGC stays at the last level.
 - w = 0, infinities, NaN and denormals.
 - what the hardware does past its own internal widths.
@@ -119,4 +155,4 @@ Known and not modeled:
 
 The resident monitor (`hw-tests/wii`) drew scenes of random primitives, each in its own scissor tile, and read the EFB back. Scenes contain 0.3 to 900 pixel triangles, edges that go through sample points, slivers, perspective, random viewports, matrices and scissor offsets. z was read with 23 bits.
 
-`tests/gx_wii_test.cpp` replays a selection through the whole pipeline: 45 scenes, 80,318 drawn pixels from `tests/data/gx_wii.bin`. 43 of them (2,132 primitives, 70,718 pixels) were picked at random before any comparison. The other two are rows of huge texture coordinates, added with the rule for them. 4 pixels differ, all with a texture divide. The code before these rules got 57,285 of 72,301 wrong in the 43. In `NGC_GX_WEBGPU` builds the same scenes also run on the WebGPU backend, which must give every pixel the software renderer gives. The file stores a hash for each pixel, not the pixel. The full captures (about 28 million pixels) are not in the repository.
+`tests/gx_wii_test.cpp` replays a selection through the whole pipeline: 64 scenes, 96,884 pixels from `tests/data/gx_wii.bin`. 43 of them (2,132 primitives, 70,718 pixels) were picked at random before any comparison. Two are rows of huge texture coordinates, and 19 are points and triangles from the lighting, texgen and divide captures. No pixel differs. The code before the first rules got 57,285 of 72,301 wrong in the 43. In `NGC_GX_WEBGPU` builds the same scenes also run on the WebGPU backend, which must give every pixel the software renderer gives. The file stores a hash for each pixel, not the pixel. The full captures (about 28 million pixels) are not in the repository.

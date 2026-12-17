@@ -300,11 +300,6 @@ static INLINE void quad_attr_fp(const fp_at* a, const sw_fp* f, gx_quad* q)
 		for (u32 i = 0; i < 4; i++)
 		{
 			s64 qv = addw(c->p[2].v, c->p[2].o[i]);
-			if (!qv)
-			{
-				o[i][0] = o[i][1] = 0;
-				continue;
-			}
 			u32 e, r = gx_tc_rcp(qv, &e);
 			o[i][0] = gx_tc_mul(addw(c->p[0].v, c->p[0].o[i]), qv < 0, r, e, c->k[0]);
 			o[i][1] = gx_tc_mul(addw(c->p[1].v, c->p[1].o[i]), qv < 0, r, e, c->k[1]);

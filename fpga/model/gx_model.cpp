@@ -341,13 +341,13 @@ int main(int argc, char** argv)
 			{
 				u64 t = 0, w = 0;
 				u32 hi = 0;
-				for (u32 i = 0; i < 43; i++)
+				for (u32 i = 0; i < 51; i++)
 				{
 					t += s->sb[k][i];
-					w += i > 27 ? s->sb[k][i] : 0;
+					w += i > 26 ? s->sb[k][i] : 0;
 					hi = s->sb[k][i] ? i : hi;
 				}
-				printf("  divide operands , %s pixels : %llu , %u bits at most , over 27 bits %llu\n", k ? "uncovered" : "covered",
+				printf("  divide operands , %s pixels : %llu , %u bits at most , over 26 bits %llu\n", k ? "uncovered" : "covered",
 				       (unsigned long long)t, hi, (unsigned long long)w);
 			}
 		}

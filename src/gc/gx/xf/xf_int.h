@@ -8,7 +8,7 @@
 //transformed vertex : clip space position + lit colors + texcoords , one flat float array so the clipper
 //interpolates everything (attributes are linear in clip space)
 #define XV_P 0//x y z w
-#define XV_C 4//[chan][r g b a] , 0-256 (1.0 = 256 , the 8 bit value is floor , 255 max)
+#define XV_C 4//[chan][r g b a] , 8 bits c as c 256 / 255 (what the clipper interpolates , the 8 bit value is floor , 255 max)
 #define XV_T 12//[coord][s t q]
 #define XV_N 36
 struct xf_vert
@@ -27,6 +27,7 @@ struct xf_state
 	f32 vp[6];//viewport scale x y z , offset x y z
 	u32 cull;//BP_GENMODE cull , 0 none 1 back 2 front 3 all
 	u32 line_pt;//BP_LINE_PT
+	u32 tq;//bit i : texcoord i's s t are multiplied by rcp(q) when q is 1 too (xf.cpp)
 	u32 tc_ofs;//texcoords w/ line offsets (bit i) , point offsets (bit 8 + i) enabled
 };
 extern xf_state xf_st;

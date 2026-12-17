@@ -4,8 +4,9 @@
 //l.dir , specular w/ the half angle (dir words) and k on n.h , a second light in the high mask bits feeding
 //channel 1 , a rotating normal matrix
 //every light is 10^4 away , so over the [-1 , 1] quads l is constant to < 1e-4 (< 0.03 of a color step)
-//no oracle (gc hardware) , expected values from the gx lighting model as the public api docs describe it ,
-//worked by hand per quad ; each is flat , checked as a grey within its rounding (x.5 can go either way)
+//no oracle (gc hardware) , the arithmetic is a wii's (docs/hw/GX_RASTER.md) : 12 bit floats cut toward 0 (1/sqrt(1) is
+//4095/4096) , a light adds trunc(256 c / 255 f) , color = (sum + (sum >> 7)) material >> 8 . n.l / |l| needs the spot bit
+//worked by hand per quad ; each is flat , checked as a grey
 //ngc-no-oracle
 #include "test.h"
 #include "gx.h"
@@ -105,38 +106,37 @@
 	//light 0 white , 60 degrees off +z toward +y : l = (0 .866 .5)
 	LIGHT 0, 0xFFFFFFFF, 1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 8660.254, 5000.0, 0.0, 0.0, 1.0
 
-	//row 0 , diffuse clamp : n.l 0.5 -> 127.5 , 1 -> 255 , 0 -> 0 , 0.3 -> 76.5
-	GX_XF 0x100E, C_LIGHT | C_L(0) | C_DIFF(2)
+	//row 0 , diffuse clamp : n.l 0.5 -> 127 -> 126 , 1 -> 255 , 0 -> 0 , 0.3 -> 76 -> 75
+	GX_XF 0x100E, C_LIGHT | C_L(0) | C_SPOT | C_DIFF(2)
 	LQ 0, 0, 0.0, 0.0, 1.0
 	LQ 1, 0, 0.0, 0.8660254, 0.5
 	LQ 2, 0, 0.0, -0.5, 0.8660254
 	LQ 3, 0, 0.8, 0.0, 0.6
-	//row 1 , ambient 128 : sign w/ n.l -0.5 -> 0.5 ; n.l 0.5 -> 255 (clamped) ; clamp w/ n.l -0.5 -> 128 ;
+	//row 1 , ambient 128 : sign w/ n.l -0.5 -> 128 - 127 = 1 -> 0 ; n.l 0.5 -> 255 (clamped) ; clamp w/ n.l -0.5 -> 128 ;
 	//none -> 255
 	GX_XF 0x100A, 0x808080FF
-	GX_XF 0x100E, C_LIGHT | C_L(0) | C_DIFF(1)
+	GX_XF 0x100E, C_LIGHT | C_L(0) | C_SPOT | C_DIFF(1)
 	LQ 0, 1, 0.0, -0.8660254, 0.5
 	LQ 1, 1, 0.0, 0.0, 1.0
-	GX_XF 0x100E, C_LIGHT | C_L(0) | C_DIFF(2)
+	GX_XF 0x100E, C_LIGHT | C_L(0) | C_SPOT | C_DIFF(2)
 	LQ 2, 1, 0.0, -0.8660254, 0.5
-	GX_XF 0x100E, C_LIGHT | C_L(0) | C_DIFF(0)
+	GX_XF 0x100E, C_LIGHT | C_L(0) | C_SPOT | C_DIFF(0)
 	LQ 3, 1, 0.0, -0.8660254, 0.5
 	GX_XF 0x100A, 0x000000FF
 	XF_DONE
 	CHECK 2, r3, 1
-	LCHK 3, 0, 0, 127, 128
+	LCHK 3, 0, 0, 126, 126
 	LCHK 4, 1, 0, 255, 255
 	LCHK 5, 2, 0, 0, 0
-	LCHK 6, 3, 0, 76, 77
-	LCHK 7, 0, 1, 0, 1
+	LCHK 6, 3, 0, 75, 75
+	LCHK 7, 0, 1, 0, 0
 	LCHK 8, 1, 1, 255, 255
 	LCHK 9, 2, 1, 128, 128
 	LCHK 10, 3, 1, 255, 255
 
 	//row 2 , light 1 straight above : spot (dir (0 .6 .8) , cos 0.8) a (0 1 0) k (1 0 0) -> 204 ;
-	//distance a (0.25 0 0) k (0 0.00005 0) at 10^4 -> 0.5 -> 127.5 ; specular half angle (0 .6 .8) ,
-	//n.h 0.8 , a (0 0 1) -> 0.64 -> 163.2 ; k (0.5 0.5 0) -> 0.64 / 0.9 -> 181.3 (x 256 as vertex colors go out on
-	//a wii : 182.04 , not measured for lit ones)
+	//distance a (0.25 0 0) k (0 0.00005 0) at 10^4 -> 0.5 -> 127 or 128 -> 126 or 128 ; specular half angle (0 .6 .8) ,
+	//n.h 0.8 , a (0 0 1) -> 0.64 -> 163.2 ; k (0.5 0.5 0) -> 0.64 / 0.9 -> a step under 182 -> 181
 	LIGHT 1, 0xFFFFFFFF, 0.0, 1.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 10000.0, 0.0, 0.6, 0.8
 	GX_XF 0x100E, C_LIGHT | C_L(1) | C_ATTN | C_SPOT
 	LQ 0, 2, 0.0, 0.0, 1.0
@@ -149,26 +149,26 @@
 	LQ 3, 2, 0.0, 0.0, 1.0
 	XF_DONE
 	LCHK 11, 0, 2, 204, 204
-	LCHK 12, 1, 2, 127, 128
+	LCHK 12, 1, 2, 128, 128
 	LCHK 13, 2, 2, 163, 163
-	LCHK 14, 3, 2, 181, 182
+	LCHK 14, 3, 2, 181, 181
 
-	//row 3 : channel 1 (2 channels , tev rasterized color 1) w/ light 5 (0x40 grey , above) -> 64 ; lights
-	//0 + 5 summed on channel 0 (n.l 0.5 + 1) -> 127.5 + 64 ; normal matrix 0 rotating +z to +y : n.l 0.866
-	//-> 220.8 ; light 5 alone through the rotated normal (n.l 0) -> 0
+	//row 3 : channel 1 (2 channels , tev rasterized color 1) w/ light 5 (0x40 grey , above) -> 64 -> 63 ; lights
+	//0 + 5 summed on channel 0 (n.l 0.5 + 1) -> 127 + 64 = 191 -> 191 ; normal matrix 0 rotating +z to +y : n.l 0.866
+	//-> 221 ; light 5 alone through the rotated normal (n.l 0) -> 0
 	LIGHT 5, 0x40404040, 1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 10000.0, 0.0, 0.0, 1.0
 	GX_BP 0x00, (2 << 4)
 	GX_BP 0x28, (1 << 7)
 	GX_XF 0x1009, 2
 	GX_XF 0x100A + 1, 0x000000FF
 	GX_XF 0x100C + 1, 0xFFFFFFFF
-	GX_XF 0x100E + 1, C_LIGHT | C_L5 | C_DIFF(2)
+	GX_XF 0x100E + 1, C_LIGHT | C_L5 | C_SPOT | C_DIFF(2)
 	GX_XF 0x1010 + 1, 0
 	LQ 0, 3, 0.0, 0.0, 1.0
 	GX_BP 0x00, (1 << 4)
 	GX_BP 0x28, 0
 	GX_XF 0x1009, 1
-	GX_XF 0x100E, C_LIGHT | C_L(0) | C_L5 | C_DIFF(2)
+	GX_XF 0x100E, C_LIGHT | C_L(0) | C_L5 | C_SPOT | C_DIFF(2)
 	LQ 1, 3, 0.0, 0.0, 1.0
 	GX_XF_N 0x400, 9
 	GX_F32 1.0
@@ -180,13 +180,13 @@
 	GX_F32 0.0
 	GX_F32 -1.0
 	GX_F32 0.0
-	GX_XF 0x100E, C_LIGHT | C_L(0) | C_DIFF(2)
+	GX_XF 0x100E, C_LIGHT | C_L(0) | C_SPOT | C_DIFF(2)
 	LQ 2, 3, 0.0, 0.0, 1.0
-	GX_XF 0x100E, C_LIGHT | C_L5 | C_DIFF(2)
+	GX_XF 0x100E, C_LIGHT | C_L5 | C_SPOT | C_DIFF(2)
 	LQ 3, 3, 0.0, 0.0, 1.0
 	XF_DONE
-	LCHK 15, 0, 3, 64, 64
-	LCHK 16, 1, 3, 191, 192
-	LCHK 17, 2, 3, 220, 221
+	LCHK 15, 0, 3, 63, 63
+	LCHK 16, 1, 3, 191, 191
+	LCHK 17, 2, 3, 221, 221
 	LCHK 18, 3, 3, 0, 0
 	TEST_END

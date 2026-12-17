@@ -76,34 +76,42 @@ fn rs_color(p: u32, c: u32, n: vec2<i32>) {
 	}
 }
 
-//clamp(v , -2^24 , 2^24 - 1) (gx_tc_sat)
-fn rs_sat(v: vec2<u32>) -> i32 {
-	let h = bitcast<i32>(v.y);
-	let l = bitcast<i32>(v.x);
-	if (h == h >> 31u && l >> 24u == h) {
-		return l;
-	}
-	return select((1 << 24u) - 1, -(1 << 24u), h < 0);
+//the low 25 bits , signed (gx_tc_wrap)
+fn rs_wrap(v: vec2<u32>) -> i32 {
+	return bitcast<i32>(v.x << 7u) >> 7u;
 }
-//s a plane value , r , e : q's reciprocal and exponent , k : K (gx_tc_mul)
+//q's reciprocal (gx_rcp_px) : base , slope
+const RS_RCP = array<vec2<u32>, 32>(
+	vec2<u32>(8190u, 248u), vec2<u32>(7942u, 233u), vec2<u32>(7709u, 221u), vec2<u32>(7488u, 208u),
+	vec2<u32>(7280u, 196u), vec2<u32>(7084u, 187u), vec2<u32>(6897u, 177u), vec2<u32>(6720u, 168u),
+	vec2<u32>(6552u, 160u), vec2<u32>(6392u, 152u), vec2<u32>(6240u, 144u), vec2<u32>(6096u, 140u),
+	vec2<u32>(5956u, 132u), vec2<u32>(5824u, 128u), vec2<u32>(5697u, 121u), vec2<u32>(5576u, 116u),
+	vec2<u32>(5460u, 112u), vec2<u32>(5348u, 107u), vec2<u32>(5241u, 101u), vec2<u32>(5140u, 100u),
+	vec2<u32>(5040u, 95u), vec2<u32>(4945u, 92u), vec2<u32>(4853u, 88u), vec2<u32>(4765u, 85u),
+	vec2<u32>(4680u, 81u), vec2<u32>(4599u, 80u), vec2<u32>(4519u, 77u), vec2<u32>(4442u, 74u),
+	vec2<u32>(4368u, 72u), vec2<u32>(4296u, 68u), vec2<u32>(4228u, 68u), vec2<u32>(4160u, 64u),
+);
+fn rs_rcp(m: u32) -> u32 {
+	let s = RS_RCP[(m >> 15u) & 31u];
+	let g = (s.x * 128u - s.y * ((m >> 8u) & 127u)) >> 7u;
+	//2^34 - 1 - m g , >> 11 : 23 bits
+	let a = l_mulu(m, g);
+	let v = l_mulu(g, (~a.x >> 11u) | ((~a.y & 3u) << 21u));
+	return (v.x >> 14u) | (v.y << 18u);
+}
+//s a plane value , r , e : q's reciprocal and bits , k : K' (gx_tc_mul)
 fn rs_mul(s: vec2<u32>, ng: bool, r: u32, e: u32, k: u32) -> i32 {
 	let a = l_sar(s, 14u);
-	let sn = l_isneg(a);
-	var m = select(a, l_neg(a), sn);
-	//|s >> 14| to 2^40 , r to 2^21
-	if (m.y >= 0x100u) {
-		m = vec2<u32>(0u, 0x100u);
+	let lo = l_mulu(a.x & 0x3FFFFFFu, r);
+	var v = l_add(l_shl(l_mul(bitcast<i32>(l_sar(a, 26u).x), i32(r)), 7u), vec2<u32>((lo.x >> 19u) | (lo.y << 13u), lo.y >> 19u));
+	if (ng) {
+		v = ~v;
 	}
-	var v = l_mulu(m.x, r);
-	v.y = v.y + m.y * r;
-	if (sn != ng) {
-		v = l_neg(v);
-	}
-	let sh = i32(k + e) - 25;
+	let sh = i32(k + e) - 30;
 	if (sh >= 0) {
-		return rs_sat(l_sar(v, u32(min(sh, 63))));
+		return rs_wrap(l_sar(v, u32(min(sh, 63))));
 	}
-	return rs_sat(l_shl(l_i(rs_sat(v)), u32(-sh)));
+	return rs_wrap(l_shl(v, u32(-sh)));
 }
 
 //texcoord t (s/q , t/q) of the 4 pixels , s17.7 (gx_px_tc)
@@ -111,11 +119,11 @@ fn rs_tc(p: u32, t: u32, n: vec2<i32>, aff: bool) {
 	let b = p + PW_T + t * 18u;
 	let ks = (pw(p, PW_TK) >> (t * 4u)) & 15u;
 	let kt = (pw(p, PW_TK + 1u) >> (t * 4u)) & 15u;
-	let ls = rs_pl(b, n, 0xFFFFFFF8u, 12);
-	let lt = rs_pl(b + 6u, n, 0xFFFFFFF8u, 12);
+	let ls = rs_pl(b, n, 0xFFFFFFFFu, 12);
+	let lt = rs_pl(b + 6u, n, 0xFFFFFFFFu, 12);
 	var lq: RsPl;
 	if (!aff) {
-		lq = rs_pl(b + 12u, n, 0xFFFFFFF8u, 12);
+		lq = rs_pl(b + 12u, n, 0xFFFFFFFFu, 12);
 	}
 	for (var i = 0u; i < 4u; i++) {
 		let mx = vec2<u32>(select(0u, 0xFFFFFFFFu, (i & 1u) != 0u));
@@ -123,26 +131,25 @@ fn rs_tc(p: u32, t: u32, n: vec2<i32>, aff: bool) {
 		let vs = l_add(ls.v, l_add(ls.ox & mx, ls.oy & my) & RS_OM);
 		let vt = l_add(lt.v, l_add(lt.ox & mx, lt.oy & my) & RS_OM);
 		if (aff) {
-			q.tc[t][i] = vec2<i32>(rs_sat(l_sar(vs, ks + 8u)), rs_sat(l_sar(vt, kt + 8u)));
+			q.tc[t][i] = vec2<i32>(rs_wrap(l_sar(vs, ks + 8u)), rs_wrap(l_sar(vt, kt + 8u)));
 			continue;
 		}
-		let vq = l_add(lq.v, l_add(lq.ox & mx, lq.oy & my) & RS_OM);
-		let qa = l_abs(vq);
+		//gx_tc_rcp
+		let vq = l_sar(l_add(lq.v, l_add(lq.ox & mx, lq.oy & my) & RS_OM), 14u);
+		let ng = l_isneg(vq);
+		var qa = select(vq, ~vq, ng);
+		if (l_eq0(qa)) {
+			qa = vec2<u32>(1u, 0u);
+		}
 		let e = l_bits(qa);
-		if (e == 0u) {
-			q.tc[t][i] = vec2<i32>(0, 0);
-			continue;
-		}
-		//r = 2^41 / qm , qm : |q|'s top 21 bits , in two steps (gx_tc_rcp)
 		var qm: u32;
 		if (e > 21u) {
-			qm = l_sar(qa, e - 21u).x & 0x1FFFFFu;
+			qm = l_sar(qa, e - 21u).x;
 		} else {
 			qm = qa.x << (21u - e);
 		}
-		let h = 0x80000000u / qm;
-		let r = (h << 10u) + ((0x80000000u - h * qm) << 10u) / qm;
-		q.tc[t][i] = vec2<i32>(rs_mul(vs, l_isneg(vq), r, e, ks), rs_mul(vt, l_isneg(vq), r, e, kt));
+		let r = rs_rcp(qm);
+		q.tc[t][i] = vec2<i32>(rs_mul(vs, ng, r, e, ks), rs_mul(vt, ng, r, e, kt));
 	}
 }
 

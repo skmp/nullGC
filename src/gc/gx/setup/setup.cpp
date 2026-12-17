@@ -1,6 +1,5 @@
 //triangle setup , tile binning , the per pixel fixed point model (the spec is in setup.h)
 #include "setup.h"
-#include "rcp.h"
 #include "gc/gx/gx_regs.h"
 #include "gc/gx/xf/xf_fp.h"
 #include <stddef.h>
@@ -73,6 +72,42 @@ const u16 gx_rcp_tab[64][2] = {
 	{ 16776, 132 },
 	{ 16644, 132 },
 	{ 16512, 128 },
+};
+
+//the texcoord divide's (every one of the 2^20 mantissas measured)
+const u16 gx_rcp_px_tab[32][2] = {
+	{ 8190, 248 },
+	{ 7942, 233 },
+	{ 7709, 221 },
+	{ 7488, 208 },
+	{ 7280, 196 },
+	{ 7084, 187 },
+	{ 6897, 177 },
+	{ 6720, 168 },
+	{ 6552, 160 },
+	{ 6392, 152 },
+	{ 6240, 144 },
+	{ 6096, 140 },
+	{ 5956, 132 },
+	{ 5824, 128 },
+	{ 5697, 121 },
+	{ 5576, 116 },
+	{ 5460, 112 },
+	{ 5348, 107 },
+	{ 5241, 101 },
+	{ 5140, 100 },
+	{ 5040, 95 },
+	{ 4945, 92 },
+	{ 4853, 88 },
+	{ 4765, 85 },
+	{ 4680, 81 },
+	{ 4599, 80 },
+	{ 4519, 77 },
+	{ 4442, 74 },
+	{ 4368, 72 },
+	{ 4296, 68 },
+	{ 4228, 68 },
+	{ 4160, 64 },
 };
 
 void gx_rs_setup(gx_rs* rs, const gx_snap* st)
@@ -195,182 +230,73 @@ static INLINE su_f fdec(f32 v)
 	return r;
 }
 
-//|s| cut to 2^-20 , or to its 24 bits from 16 up : the integer * 2^(*k - 20) , 0 for a nan
-static INLINE u32 tc_fix(const su_f* s, s32* k)
+//floor(s 2^20) , 36 bits , wraps . 0 under |s| 2^-21
+static INLINE s64 tc_fix(const su_f* s)
 {
-	*k = s->e + 20;
-	if (*k > 0)
-		return s->m;
-	u32 t = *k <= -24 ? 0 : s->m >> -*k;
-	*k = 0;
-	return t;
-}
-//v << n mod 2^64
-static INLINE u64 shlw(u64 v, s32 n)
-{
-	return n < 64 ? v << n : 0;
+	s32 k = s->e + 20;
+	if (!s->m || k < -24 || k >= 36)
+		return 0;
+	s64 a = s->s ? ~(s64)s->m : s->m;
+	return (s64)((u64)shr(a, -k) << 28) >> 28;
 }
 
-//floor(log2) of v 2^e texels once it wrapped to +-2^17 (which counts as 16)
-static INLINE s32 tc_log(u64 v, s32 e)
+//s (texels / n) , W 2^25 of the 3 vertices -> plane integers , returns the shift's K
+static u32 tc_st(const f32 v[3], const s32 w[3], u32 n, s32 o[3])
 {
-	s32 b = (s32)bits64(v) - 1 + e;
-	if (b < 17 || !v)
-		return v ? b : -1000;
-	if (e >= 18)
-		return -1000;
-	v <<= 46 + e;
-	b = (s32)bits64(v >> 63 ? 0 - v : v) - 47;
-	return b > 16 ? 16 : b;
-}
-//fraction bits of a coordinate whose largest |texel| has floor(log2) m , 7 at least
-static INLINE s32 tc_k(s32 m)
-{
-	return m <= 9 ? 14 : 23 - m;
-}
-
-//24 bits + sign unless the + 1 of a ones' complement is far over the largest s it's scaled for (s past 2^23 , very different q)
-static INLINE s32 tc_sat26(s64 v)
-{
-	const s64 l = 1 << 25;
-	return (s32)(v < -l ? -l : v > l - 1 ? l - 1
-	                                     : v);
-}
-
-//s (texels / n) of the 3 vertices -> plane integers , returns the shift's K : from 65536 texels up one more , the pixels
-//get half the coordinate
-static u32 tc_aff(const f32 v[3], u32 n, s32 o[3])
-{
-	su_f s[3];
-	s32 m = -1000;
+	s64 b[3];
+	u64 m = 0;
 	for (u32 i = 0; i < 3; i++)
 	{
-		s[i] = fdec(v[i]);
-		s32 b = tc_log((u64)s[i].m * n, s[i].e);
-		m = b > m ? b : m;
+		su_f s = fdec(v[i]);
+		b[i] = (s64)((u64)(tc_fix(&s) * n) << 26) >> 26;
+		m |= (u64)(b[i] ^ b[i] >> 63);
 	}
-	s32 k = tc_k(m), hi = k + 2 < 15 ? k + 2 : 15;
+	s32 l = (s32)bits64(m), k = l > 30 ? 44 - l : 14, hi = k + 2 < 15 ? k + 2 : 15;
 	for (u32 i = 0; i < 3; i++)
-	{
-		//2^-20 texels , 18 integer bits stay
-		s32 e;
-		u64 t = tc_fix(&s[i], &e);
-		s64 p = (s64)(shlw(s[i].s && t ? 0 - (t + 1) * n : t * n, e) << 26) >> 26;
-		o[i] = tc_sat26(((p >> (20 - hi)) - (p > 0)) >> (hi - k));
-	}
-	return (u32)(k + (m == 16));
-}
-
-//the same for s 2^-e iw (iw > 0)
-static u32 tc_prj(const f32 v[3], s32 e, const su_f iw[3], u32 n, s32 o[3])
-{
-	su_f s[3];
-	s32 m = -1000;
-	for (u32 i = 0; i < 3; i++)
-	{
-		s[i] = fdec(v[i]);
-		s[i].e -= e;
-		//24 + 24 + 17 bits
-		s32 b = tc_log(((u64)s[i].m * iw[i].m >> 1) * n, s[i].e + iw[i].e + 1);
-		m = b > m ? b : m;
-	}
-	s32 k = tc_k(m), hi = k + 6 < 19 ? k + 6 : 19;
-	for (u32 i = 0; i < 3; i++)
-	{
-		//(t 2^-20) iw cut to 24 bits , then to 2^-28
-		s32 e;
-		u64 t = (u64)(tc_fix(&s[i], &e) + s[i].s) * iw[i].m;
-		e += iw[i].e + 8;
-		u32 b = bits64(t);
-		if (b > 24)
-		{
-			t >>= b - 24;
-			e += (s32)b - 24;
-		}
-		t = e <= -64 ? 0 : e < 0 ? t >> -e
-		                         : shlw(t, e);
-		s64 p = (s64)((t && s[i].s ? 0 - (t + 1) * n : t * n) << 18) >> 18;
-		o[i] = tc_sat26(((p >> (28 - hi)) - (p >= 0)) >> (hi - k));
-	}
-	return (u32)(k + (m == 16));
-}
-
-static INLINE bool f_ok(f32 v)
-{
-	u32 x = fbits(v) >> 23 & 0xFF;
-	return x != 0 && x != 255;
-}
-
-//max(m , the k of 2^k >= |v|)
-static INLINE s32 fmaxe(su_f v, s32 m)
-{
-	s32 b = v.e + (v.m > 0x800000 ? 24 : 23);
-	return v.m && b > m ? b : m;
+		o[i] = (s32)(((b[i] >> (20 - hi)) * w[i]) >> (25 + hi - k));
+	//from 65536 texels up the pixels get half the coordinate
+	return (u32)(k + (k == 7));
 }
 
 static void tc_setup(const gx_rs* rs, const gx_tri* t, const su_tri* su, u32 i, gx_prim* p)
 {
 	const gx_svtx* v = t->v;
-	f32 st[2][3], w[3], q[3];
-	//nothing usable : 0
-	bool z = true;
+	su_f f[3];
+	s32 m = -1000, q[3], w[3], o[2][3];
 	for (u32 k = 0; k < 3; k++)
 	{
-		st[0][k] = v[k].tex[i][0];
-		st[1][k] = v[k].tex[i][1];
-		q[k] = v[k].tex[i][2];
-		w[k] = v[k].w;
-		z = z && !(fdec(st[0][k]).m | fdec(st[1][k]).m);
+		f32 iw = xf_rcp(v[k].w), qk = v[k].tex[i][2];
+		f[k] = fdec(qk == 1.0f ? iw : xf_mul(iw, qk));
+		m = f[k].m && f[k].e > m ? f[k].e : m;
 	}
-	s32 o[3];
-	bool aff = q[0] == q[1] && q[0] == q[2] && w[0] == w[1] && w[0] == w[2];
-	su_f f[3];
-	s32 eq = -1000;
-	if (!aff)
+	for (u32 k = 0; k < 3; k++)
 	{
-		//s t q scaled so that the largest |q| is in (0.5 , 1] (q 1 : as they are) , then 1/w for the largest |q / w|
-		su_f g[3];
-		s32 m = -1000;
-		for (u32 k = 0; k < 3; k++)
-			eq = fmaxe(fdec(q[k]), eq);
-		for (u32 k = 0; k < 3; k++)
-		{
-			f32 iw = xf_rcp(w[k]);
-			f[k] = fdec(iw);
-			g[k] = q[k] == 1.0f ? f[k] : fdec(xf_mul(iw, q[k]));
-			g[k].e -= eq;
-			m = fmaxe(g[k], m);
-		}
-		z = m == -1000;
-		for (u32 k = 0; k < 3; k++)
-		{
-			f[k].e -= m;
-			g[k].e -= m;
-			u32 a = !g[k].m || g[k].e < -55 ? 0 : g[k].e < -24 ? g[k].m >> (-24 - g[k].e)
-			                                                   : g[k].m << (g[k].e + 24);
-			o[k] = g[k].s ? -(s32)a : (s32)a;
-		}
+		s32 a = f[k].s ? ~(s32)f[k].m : (s32)f[k].m, d = f[k].m && m - f[k].e < 31 ? m - f[k].e : 31;
+		q[k] = a >> d;
+		w[k] = (a * 2) >> d;
 	}
-	else if (!f_ok(q[0]))
-		z = true;
-	if (z)
-	{
-		p->flags |= GX_PF_TC0 << i;
-		return;
-	}
-	if (aff)
-		p->flags |= GX_PF_TCA << i;
-	else
-		plane(su, o, true, &p->t[i][2]);
+	u32 nz = 0;
 	for (u32 j = 0; j < 2; j++)
 	{
-		if (aff && q[0] != 1.0f)
-			for (u32 k = 0; k < 3; k++)
-				st[j][k] = xf_mul(st[j][k], xf_rcp(q[0]));
-		u32 k = aff ? tc_aff(st[j], rs->tcs[i][j], o) : tc_prj(st[j], eq, f, rs->tcs[i][j], o);
-		p->tk[j] |= k << (i * 4);
-		plane(su, o, true, &p->t[i][j]);
+		f32 st[3] = { v[0].tex[i][j], v[1].tex[i][j], v[2].tex[i][j] };
+		p->tk[j] |= tc_st(st, w, rs->tcs[i][j], o[j]) << (i * 4);
+		nz |= (u32)(o[j][0] | o[j][1] | o[j][2]);
 	}
+	//q the same everywhere : a shorter way w/ the same result
+	bool c = q[0] == q[1] && q[0] == q[2] && q[0] >= 0;
+	if (c && !nz)
+	{
+		p->flags |= GX_PF_TC0 << i;
+		p->tk[0] &= ~(15u << (i * 4));
+		p->tk[1] &= ~(15u << (i * 4));
+		return;
+	}
+	if (c && q[0] >> 3 == 0x1FFFFF)
+		p->flags |= GX_PF_TCA << i;
+	else
+		plane(su, q, true, &p->t[i][2]);
+	plane(su, o[0], true, &p->t[i][0]);
+	plane(su, o[1], true, &p->t[i][1]);
 }
 
 bool gx_prim_setup(const gx_rs* rs, const gx_tri* t, gx_prim* p)
@@ -556,11 +482,7 @@ void gx_px_tc(const gx_prim* p, u32 t, s32 px, s32 py, s32 out[2])
 	u32 r = 0, e = 0;
 	bool aff = p->flags & (GX_PF_TCA << t);
 	if (!aff)
-	{
-		if (!v[2])
-			return;
 		r = gx_tc_rcp(v[2], &e);
-	}
 	for (u32 j = 0; j < 2; j++)
 	{
 		u32 k = p->tk[j] >> (t * 4) & 15;

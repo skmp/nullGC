@@ -342,7 +342,8 @@ static void t_clip()
 	CHECK_NEAR((f32)area_sum(), 2.0f * 15360 * 11520, 2.0f * 4 * (15360 + 11520));
 }
 
-//lighting , 8 bit colors (floor(c * 256) , 255 at most) : light 0 , white material from the reg , no ambient , normal +z , vertex at the origin
+//lighting , 8 bit colors , 12 bit floats cut toward 0 (1/sqrt(1) is 4095/4096) : a light adds trunc(256 c / 255 f) , the
+//sum s comes out as (s + (s >> 7)) mat >> 8 , so 127 is 126 w/ a white material . light 0 , white material from the reg , no ambient , normal +z , vertex at the origin
 #define CC_MAT_VTX 1
 #define CC_LIGHT 2
 #define CC_L(i) ((i) < 4 ? 4u << (i) : 0x800u << ((i) - 4))
@@ -383,24 +384,25 @@ static void t_light()
 	xf_u(XF_AMBIENT0, 0x000000FF);
 	//60 degrees from the normal , far away : n.l = 0.5
 	light(0, 0xFFFFFFFF, { 1, 0, 0 }, { 1, 0, 0 }, { 0, 0.8660254f * 1e4f, 0.5f * 1e4f }, { 0, 0, 1 });
-	CHECK_NEAR(lit(CC_LIGHT | CC_L(0) | CC_DIFF(2)), 128, 0.01f);
-	CHECK_NEAR(lit(CC_LIGHT | CC_L(0) | CC_DIFF(1)), 128, 0.01f);
-	CHECK_NEAR(lit(CC_LIGHT | CC_L(0) | CC_DIFF(0)), 255, 0.01f);
+	CHECK_NEAR(lit(CC_LIGHT | CC_L(0) | CC_SPOT | CC_DIFF(2)), 126, 0.01f);
+	CHECK_NEAR(lit(CC_LIGHT | CC_L(0) | CC_SPOT | CC_DIFF(1)), 126, 0.01f);
+	CHECK_NEAR(lit(CC_LIGHT | CC_L(0) | CC_SPOT | CC_DIFF(3)), 126, 0.01f);
+	CHECK_NEAR(lit(CC_LIGHT | CC_L(0) | CC_SPOT | CC_DIFF(0)), 255, 0.01f);
 	//not in the mask : ambient only
-	CHECK_NEAR(lit(CC_LIGHT | CC_L(1) | CC_DIFF(2)), 0, 0.01f);
+	CHECK_NEAR(lit(CC_LIGHT | CC_L(1) | CC_SPOT | CC_DIFF(2)), 0, 0.01f);
 	//lighting off : the material
 	CHECK_NEAR(lit(CC_L(0) | CC_DIFF(2)), 255, 0.01f);
 	//light below (n.l = -0.5) , ambient 128 : clamp 128 , sign 128 - 128 , none 128 + 256 -> 255
 	xf_u(XF_AMBIENT0, 0x808080FF);
 	light(0, 0xFFFFFFFF, { 1, 0, 0 }, { 1, 0, 0 }, { 0, 0.8660254f * 1e4f, -0.5f * 1e4f }, { 0, 0, 1 });
-	CHECK_NEAR(lit(CC_LIGHT | CC_L(0) | CC_DIFF(2)), 128, 0.01f);
-	CHECK_NEAR(lit(CC_LIGHT | CC_L(0) | CC_DIFF(1)), 0, 0.01f);
-	CHECK_NEAR(lit(CC_LIGHT | CC_L(0) | CC_DIFF(0)), 255, 0.01f);
-	//material x lit : material 0x80 , light 0.5 -> 128 * 0.5
+	CHECK_NEAR(lit(CC_LIGHT | CC_L(0) | CC_SPOT | CC_DIFF(2)), 128, 0.01f);
+	CHECK_NEAR(lit(CC_LIGHT | CC_L(0) | CC_SPOT | CC_DIFF(1)), 0, 0.01f);
+	CHECK_NEAR(lit(CC_LIGHT | CC_L(0) | CC_SPOT | CC_DIFF(0)), 255, 0.01f);
+	//material x lit : material 0x80 , light under 0.5 -> 127 * 128 >> 8
 	xf_u(XF_AMBIENT0, 0x000000FF);
 	xf_u(XF_MATERIAL0, 0x80808080);
 	light(0, 0xFFFFFFFF, { 1, 0, 0 }, { 1, 0, 0 }, { 0, 0.8660254f * 1e4f, 0.5f * 1e4f }, { 0, 0, 1 });
-	CHECK_NEAR(lit(CC_LIGHT | CC_L(0) | CC_DIFF(2)), 64, 0.05f);
+	CHECK_NEAR(lit(CC_LIGHT | CC_L(0) | CC_SPOT | CC_DIFF(2)), 63, 0);
 	xf_u(XF_MATERIAL0, 0xFFFFFFFF);
 	//spot : light at (0 0 10) , direction (0 .6 .8) : cos 0.8 , angle a = (0 1 0) -> 0.8 , k (1 0 0)
 	light(0, 0xFFFFFFFF, { 0, 1, 0 }, { 1, 0, 0 }, { 0, 0, 10 }, { 0, 0.6f, 0.8f });
@@ -408,9 +410,9 @@ static void t_light()
 	//distance : a (0.25 0 0) / k (0 0.05 0) at distance 10 -> 0.5
 	light(0, 0xFFFFFFFF, { 0.25f, 0, 0 }, { 0, 0.05f, 0 }, { 0, 0, 10 }, { 0, 0.6f, 0.8f });
 	CHECK_NEAR(lit(CC_LIGHT | CC_L(0) | CC_ATTN | CC_SPOT), 128, 0.01f);
-	//distance squared : k (0 0 0.02) -> 0.25 / 2
+	//distance squared : k (0 0 0.02) -> 0.25 / 2 , 32 * 255 >> 8
 	light(0, 0xFFFFFFFF, { 0.25f, 0, 0 }, { 0, 0, 0.02f }, { 0, 0, 10 }, { 0, 0.6f, 0.8f });
-	CHECK_NEAR(lit(CC_LIGHT | CC_L(0) | CC_ATTN | CC_SPOT), 32, 0.01f);
+	CHECK_NEAR(lit(CC_LIGHT | CC_L(0) | CC_ATTN | CC_SPOT), 31, 0.01f);
 	//angle term (cos^2) , spot behind (cos < 0 -> 0)
 	light(0, 0xFFFFFFFF, { 0, 0, 1 }, { 1, 0, 0 }, { 0, 0, 10 }, { 0, 0.6f, 0.8f });
 	CHECK_NEAR(lit(CC_LIGHT | CC_L(0) | CC_ATTN | CC_SPOT), 163, 0.01f);
@@ -422,27 +424,27 @@ static void t_light()
 	//spot off (a 1 0 0) w/ a garbage direction : cos ~1e35 , cos^2 overflows , the zero terms drop -> plain
 	//distance attenuation k (2 0 0) , 0.5
 	light(0, 0xFFFFFFFF, { 1, 0, 0 }, { 2, 0, 0 }, { 0, 0, 10 }, { 1e35f, 0, 1e35f });
-	CHECK_NEAR(lit(CC_LIGHT | CC_L(0) | CC_ATTN | CC_SPOT | CC_DIFF(2)), 128, 0.01f);
+	CHECK_NEAR(lit(CC_LIGHT | CC_L(0) | CC_ATTN | CC_SPOT | CC_DIFF(2)), 126, 0.01f);
 	//a term that is still nan (an infinite attenuation x a 0 light color) adds nothing , the ambient 0x40 stays
 	xf_u(XF_AMBIENT0, 0x404040FF);
 	light(0, 0x000000FF, { 0, 0, 1 }, { 0, 0, 1 }, { 0, 0, 10 }, { 1e35f, 0, 1e35f });
-	CHECK_NEAR(lit(CC_LIGHT | CC_L(0) | CC_ATTN | CC_SPOT | CC_DIFF(2)), 64, 0.01f);
+	CHECK_NEAR(lit(CC_LIGHT | CC_L(0) | CC_ATTN | CC_SPOT | CC_DIFF(2)), 63, 0.01f);
 	xf_u(XF_AMBIENT0, 0x000000FF);
 	//specular : half angle (0 .6 .8) , n.h = 0.8 , a (0 0 1) -> 0.64 , k (1 0 0)
 	light(0, 0xFFFFFFFF, { 0, 0, 1 }, { 1, 0, 0 }, { 0, 0, 1e4f }, { 0, 0.6f, 0.8f });
 	CHECK_NEAR(lit(CC_LIGHT | CC_L(0) | CC_ATTN), 163, 0.01f);
-	//k (0.5 0.5 0) : 0.64 / (0.5 + 0.4)
+	//k (0.5 0.5 0) : 0.64 / (0.5 + 0.4) , a step under it
 	light(0, 0xFFFFFFFF, { 0, 0, 1 }, { 0.5f, 0.5f, 0 }, { 0, 0, 1e4f }, { 0, 0.6f, 0.8f });
-	CHECK_NEAR(lit(CC_LIGHT | CC_L(0) | CC_ATTN), 182, 0.01f);
+	CHECK_NEAR(lit(CC_LIGHT | CC_L(0) | CC_ATTN), 181, 0.01f);
 	//light behind the surface : 0
 	light(0, 0xFFFFFFFF, { 0, 0, 1 }, { 1, 0, 0 }, { 0, 0, -1e4f }, { 0, 0.6f, 0.8f });
 	CHECK_NEAR(lit(CC_LIGHT | CC_L(0) | CC_ATTN), 0, 0.01f);
 	//light colors per component , two lights summed , light 5 (the hi mask bits)
 	light(0, 0x40000000, { 1, 0, 0 }, { 1, 0, 0 }, { 0, 0, 1e4f }, { 0, 0, 1 });
 	light(5, 0x20FF0000, { 1, 0, 0 }, { 1, 0, 0 }, { 0, 0, 1e4f }, { 0, 0, 1 });
-	CHECK_NEAR(lit(CC_LIGHT | CC_L(0) | CC_L(5) | CC_DIFF(2), 0, 0), 96, 0.05f);
-	CHECK_NEAR(lit(CC_LIGHT | CC_L(0) | CC_L(5) | CC_DIFF(2), 0, 1), 255, 0.05f);
-	CHECK_NEAR(lit(CC_LIGHT | CC_L(5) | CC_DIFF(2), 0, 0), 32, 0.05f);
+	CHECK_NEAR(lit(CC_LIGHT | CC_L(0) | CC_L(5) | CC_SPOT | CC_DIFF(2), 0, 0), 95, 0);//(64 + 32) * 255 >> 8
+	CHECK_NEAR(lit(CC_LIGHT | CC_L(0) | CC_L(5) | CC_SPOT | CC_DIFF(2), 0, 1), 255, 0.05f);
+	CHECK_NEAR(lit(CC_LIGHT | CC_L(5) | CC_SPOT | CC_DIFF(2), 0, 0), 31, 0);
 	//vertex sources : material and ambient from the vertex color
 	xf_u(XF_COLOR_CTRL0, CC_MAT_VTX);
 	gxt_flush();
@@ -453,7 +455,7 @@ static void t_light()
 	draw(GX_PRIM_TRIS, v);
 	CHECK(cap.size() == 1 && cap[0].v[0].clr[0][0] == 200 && cap[0].v[0].clr[0][1] == 100 && cap[0].v[0].clr[0][3] == 7);
 	//ambient from the vertex (200 100) + light 5 (32 255) on a reg material of 255
-	xf_u(XF_COLOR_CTRL0, CC_LIGHT | CC_AMB_VTX | CC_L(5) | CC_DIFF(2));
+	xf_u(XF_COLOR_CTRL0, CC_LIGHT | CC_AMB_VTX | CC_L(5) | CC_SPOT | CC_DIFF(2));
 	gxt_flush();
 	draw(GX_PRIM_TRIS, v);
 	CHECK(cap.size() == 1);
@@ -465,11 +467,11 @@ static void t_light()
 	//alpha has its own ctrl : light alpha 0x40 , ambient alpha 0 , material reg alpha 0xFF
 	xf_u(XF_COLOR_CTRL0, 0);
 	xf_u(XF_AMBIENT0, 0);
-	xf_u(XF_ALPHA_CTRL0, CC_LIGHT | CC_L(0) | CC_DIFF(2));
+	xf_u(XF_ALPHA_CTRL0, CC_LIGHT | CC_L(0) | CC_SPOT | CC_DIFF(2));
 	light(0, 0x000000FF, { 1, 0, 0 }, { 1, 0, 0 }, { 0, 0, 1e4f }, { 0, 0, 1 });
 	CHECK_NEAR(lit(0, 0, 3), 255, 0.01f);
 	light(0, 0xFFFFFF40, { 1, 0, 0 }, { 1, 0, 0 }, { 0, 0, 1e4f }, { 0, 0, 1 });
-	CHECK_NEAR(lit(0, 0, 3), 64, 0.01f);
+	CHECK_NEAR(lit(0, 0, 3), 63, 0.01f);
 	CHECK_NEAR(lit(0, 0, 0), 255, 0.01f);
 	//channel 1 : its own regs , only w/ 2 colors
 	xf_u(XF_NUM_COLORS, 2);
@@ -480,13 +482,47 @@ static void t_light()
 	xf_u(XF_AMBIENT0 + 1, 0x000000FF);
 	light(2, 0x80808080, { 1, 0, 0 }, { 1, 0, 0 }, { 0, 0, 1e4f }, { 0, 0, 1 });
 	xf_u(XF_MATERIAL0 + 1, 0xFFFFFFFF);
-	CHECK_NEAR(lit(CC_LIGHT | CC_L(2) | CC_DIFF(2), 1, 2), 128, 0.01f);
+	CHECK_NEAR(lit(CC_LIGHT | CC_L(2) | CC_SPOT | CC_DIFF(2), 1, 2), 128, 0.01f);
 	//normals go through the normal matrix (here : a rotation of +z to +y) , then are renormalized
 	xf_f(XF_NRM_MTX, { 2, 0, 0, 0, 0, 2, 0, -2, 0 });
 	light(2, 0xFFFFFFFF, { 1, 0, 0 }, { 1, 0, 0 }, { 0, 1e4f, 0 }, { 0, 0, 1 });
-	CHECK_NEAR(lit(CC_LIGHT | CC_L(2) | CC_DIFF(2), 1, 0), 255, 0.01f);
+	CHECK_NEAR(lit(CC_LIGHT | CC_L(2) | CC_SPOT | CC_DIFF(2), 1, 0), 255, 0.01f);
 	light(2, 0xFFFFFFFF, { 1, 0, 0 }, { 1, 0, 0 }, { 0, 0, 1e4f }, { 0, 0, 1 });
-	CHECK_NEAR(lit(CC_LIGHT | CC_L(2) | CC_DIFF(2), 1, 0), 0, 0.01f);
+	CHECK_NEAR(lit(CC_LIGHT | CC_L(2) | CC_SPOT | CC_DIFF(2), 1, 0), 0, 0.01f);
+}
+
+//what the old ieee lighting got wrong , measured on a wii
+static void t_light_hw()
+{
+	base();
+	xf_u(XF_MATERIAL0, 0xFFFFFFFF);
+	xf_u(XF_AMBIENT0, 0x000000FF);
+	//w/o the spot bit the diffuse isn't n.l / |l| but n.l / sqrt(|n.l|) : 1/4 at a distance of 1/16 , 4 at 16
+	light(0, 0xFFFFFFFF, { 1, 0, 0 }, { 1, 0, 0 }, { 0, 0, 0.0625f }, { 0, 0, 1 });
+	CHECK_NEAR(lit(CC_LIGHT | CC_L(0) | CC_DIFF(2)), 62, 0);
+	CHECK_NEAR(lit(CC_LIGHT | CC_L(0) | CC_SPOT | CC_DIFF(2)), 255, 0);
+	light(0, 0x10101010, { 1, 0, 0 }, { 1, 0, 0 }, { 0, 0, 16 }, { 0, 0, 1 });
+	CHECK_NEAR(lit(CC_LIGHT | CC_L(0) | CC_DIFF(2)), 63, 0);
+	CHECK_NEAR(lit(CC_LIGHT | CC_L(0) | CC_SPOT | CC_DIFF(2)), 15, 0);
+	//specular : n.l of exactly 0 keeps n.h (0.64) , under 0 it's dropped
+	light(0, 0xFFFFFFFF, { 0, 0, 1 }, { 1, 0, 0 }, { 0, 10, 0 }, { 0, 0.6f, 0.8f });
+	CHECK_NEAR(lit(CC_LIGHT | CC_L(0) | CC_ATTN), 163, 0);
+	light(0, 0xFFFFFFFF, { 0, 0, 1 }, { 1, 0, 0 }, { 0, 10, -0.01f }, { 0, 0.6f, 0.8f });
+	CHECK_NEAR(lit(CC_LIGHT | CC_L(0) | CC_ATTN), 0, 0);
+	//a denominator of 0 : +-255 , 0 over 0 is 0 and so is a light color of 0
+	xf_u(XF_AMBIENT0, 0x202020FF);
+	light(0, 0x01000000, { 0.001f, 0, 0 }, { 0, 0, 0 }, { 0, 0, 10 }, { 0, 0, 1 });
+	CHECK_NEAR(lit(CC_LIGHT | CC_L(0) | CC_ATTN | CC_SPOT), 255, 0);
+	CHECK_NEAR(lit(CC_LIGHT | CC_L(0) | CC_ATTN | CC_SPOT, 0, 1), 31, 0);
+	light(0, 0xFF000000, { 0, 0, 0 }, { 0, 0, 0 }, { 0, 0, 10 }, { 0, 0, 1 });
+	CHECK_NEAR(lit(CC_LIGHT | CC_L(0) | CC_ATTN | CC_SPOT), 31, 0);
+	light(0, 0xFF000000, { 1, 0, 0 }, { 0, 0, 0 }, { 0, 0, -10 }, { 0, 0, 1 });
+	CHECK_NEAR(lit(CC_LIGHT | CC_L(0) | CC_ATTN | CC_SPOT | CC_DIFF(1)), 0, 0);
+	//the sum is held to 255 after every light : 255 + 255 - 255 (light 5 is below) is 0 , not 255
+	xf_u(XF_AMBIENT0, 0xFFFFFFFF);
+	light(0, 0xFFFFFFFF, { 1, 0, 0 }, { 1, 0, 0 }, { 0, 0, 10 }, { 0, 0, 1 });
+	light(5, 0xFFFFFFFF, { 2, 0, 0 }, { 1, 0, 0 }, { 0, 0, -10 }, { 0, 0, -1 });
+	CHECK_NEAR(lit(CC_LIGHT | CC_L(0) | CC_L(5) | CC_ATTN | CC_SPOT | CC_DIFF(1)), 0, 0);
 }
 
 #define TG_STQ 2
@@ -536,7 +572,7 @@ static void t_texgen()
 	t = tg_draw(1, v);
 	if (t)
 	{
-		CHECK_NEAR(t->v[0].tex[0][1], 0.875f, 1e-6f);
+		CHECK_NEAR(t->v[0].tex[0][1], 0.875f / 1.875f, 1e-6f);//the xf divides
 		CHECK_NEAR(t->v[0].tex[0][2], 1.875f, 1e-6f);
 	}
 	//normal (object space) , abc1 : s = 0.75 , t = -2.5
@@ -553,8 +589,8 @@ static void t_texgen()
 	t = tg_draw(2, v);
 	if (t)
 	{
-		CHECK_NEAR(t->v[0].tex[1][0], 1.75f, 1e-6f);
-		CHECK_NEAR(t->v[0].tex[1][1], 7, 1e-6f);
+		CHECK_NEAR(t->v[0].tex[1][0], 1.75f / 4.75f, 1e-6f);
+		CHECK_NEAR(t->v[0].tex[1][1], 7 / 4.75f, 1e-6f);
 		CHECK_NEAR(t->v[0].tex[1][2], 4.75f, 1e-6f);
 	}
 	//texmtx index from the vertex (vcd bit 1 + coord) : texgen 1 w/ matrix 33 (scale 0.5)
@@ -600,8 +636,9 @@ static void t_texgen()
 	t = tg_draw(2, v);
 	if (t)
 	{
-		CHECK_NEAR(t->v[0].tex[1][0], 1.25f + 0.5f, 1e-4f);
-		CHECK_NEAR(t->v[0].tex[1][1], 1.75f, 1e-4f);
+		//the 12 bit l.b / |l| : 0.5 (1 - 2^-12) , l.t : the vertex is 0.125 above the light , 1.2e-6
+		CHECK_NEAR(t->v[0].tex[1][0], 1.25f + 0.5f * 4095 / 4096, 1e-6f);
+		CHECK_NEAR(t->v[0].tex[1][1], 1.75f, 2e-6f);
 		CHECK_NEAR(t->v[0].tex[1][2], 1, 0);
 	}
 	//dual tex : post matrix 2 (rows at 0x508) s' = 0.5 s + 0.125 , t' = t + q , q' = 2 , optional normalize
@@ -612,21 +649,49 @@ static void t_texgen()
 	t = tg_draw(1, v);
 	if (t)
 	{
-		CHECK_NEAR(t->v[0].tex[0][0], 0.75f, 1e-6f);
-		CHECK_NEAR(t->v[0].tex[0][1], 2.75f, 1e-6f);
+		CHECK_NEAR(t->v[0].tex[0][0], 0.75f / 2, 1e-6f);
+		CHECK_NEAR(t->v[0].tex[0][1], 2.75f / 2, 1e-6f);
 		CHECK_NEAR(t->v[0].tex[0][2], 2, 0);
 	}
-	//normalized first : (1.25 1.75 1) / |.| (= 2.3895606)
+	//normalized first : (1.25 1.75 1) 1/sqrt(5.625) , 12 bits of it : 3454/8192
 	xf_u(XF_POST, 2 | 0x100);
 	t = tg_draw(1, v);
 	if (t)
 	{
-		f32 l = sqrtf(1.25f * 1.25f + 1.75f * 1.75f + 1);
-		CHECK_NEAR(t->v[0].tex[0][0], 0.5f * 1.25f / l + 0.125f, 1e-5f);
-		CHECK_NEAR(t->v[0].tex[0][1], (1.75f + 1) / l, 1e-5f);
+		f32 l = 3454 / 8192.0f;
+		CHECK_NEAR(t->v[0].tex[0][0], (0.5f * 1.25f * l + 0.125f) / 2, 1e-6f);
+		CHECK_NEAR(t->v[0].tex[0][1], (1.75f + 1) * l / 2, 1e-6f);
 	}
 	//texgens past XF_NUM_TEXGENS are 0
 	CHECK_NEAR(cap[0].v[0].tex[1][0], 0, 0);
+	//emboss takes its source before the post transform
+	xf_u(XF_POST, 2);
+	t = tg_draw(2, v);
+	if (t)
+	{
+		CHECK_NEAR(t->v[0].tex[0][0], 0.75f / 2, 1e-6f);
+		CHECK_NEAR(t->v[0].tex[1][0], 1.25f + 0.5f * 4095 / 4096, 1e-6f);
+	}
+	//2 rows : a vertex of a position and one texcoord , one texgen : s t as they are , anything else : times rcp(1)
+	xf_u(XF_DUALTEX, 0);
+	xf_f(30 * 4, { 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0 });
+	v[0].tex[0][0] = 0.25f;
+	v[0].tex[0][1] = 3;
+	xf_u(XF_TEXGEN, TG_ROW(5));
+	xf_u(XF_TEXGEN + 1, TG_ROW(5));
+	for (u32 i = 0; i < 4; i++)
+	{
+		//the 4th : w/ a normal , 3rd : 3 rows
+		xf_u(XF_INVTXSPEC, i == 3 ? 0x14 : 0x10);
+		xf_u(XF_TEXGEN, TG_ROW(5) | (i == 2 ? TG_STQ | TG_ABC1 : 0));
+		t = tg_draw(i == 1 ? 2 : 1, v);
+		if (t)
+		{
+			CHECK(t->v[0].tex[0][0] == (i ? 0.25f * (f32)RCP1 : 0.25f));
+			CHECK(t->v[0].tex[0][1] == (i ? 3 - 1 / 4194304.0f : 3.0f));
+		}
+	}
+	xf_u(XF_INVTXSPEC, 0);
 }
 
 static void t_line_point()
@@ -695,9 +760,9 @@ static void t_line_point()
 			const gx_svtx& s = t.v[i];
 			CHECK(s.x == 661 * 12 || s.x == 663 * 12);
 			CHECK(s.y == 581 * 12 || s.y == 583 * 12);
-			CHECK_NEAR(s.tex[1][0], s.x > 662 * 12 ? 0.75f : 0.25f, 0);
-			CHECK_NEAR(s.tex[1][1], s.y > 582 * 12 ? 0.75f : 0.25f, 0);
-			CHECK_NEAR(s.tex[0][0], 0.25f, 0);
+			CHECK_NEAR(s.tex[1][0], s.x > 662 * 12 ? 0.75f : 0.25f * (f32)RCP1, 0);
+			CHECK_NEAR(s.tex[1][1], s.y > 582 * 12 ? 0.75f : 0.25f * (f32)RCP1, 0);
+			CHECK_NEAR(s.tex[0][0], 0.25f * (f32)RCP1, 0);
 		}
 	CHECK_NEAR((f32)area_sum(), 2.0f * 24 * 24, 0);
 	//the field aspect does nothing to a point
@@ -723,6 +788,7 @@ static int gx_xf_tests()
 	t_assembly();
 	t_clip();
 	t_light();
+	t_light_hw();
 	t_texgen();
 	t_line_point();
 	gxt_mode(true);

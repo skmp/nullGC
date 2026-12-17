@@ -8,8 +8,7 @@ enum
 {
 	MU_SU,//setup unit : per triangle
 	MU_SU_C,//per color channel
-	MU_SU_TA,//per texcoord , no divide
-	MU_SU_TP,//w/ a divide
+	MU_SU_T,//per texcoord
 	MU_ISP,//walker start : per prim and tile
 	MU_ATT,//attribute start : per prim and tile w/ spans
 	MU_DIV,//texcoord divide : per pixel
@@ -19,7 +18,7 @@ struct mdl_mstat
 {
 	u64 n[MU_N][2];//18x18 , 27x27
 	u32 wide;//operands that didn't fit
-	u64 sb[2][43];//the divide's s / t operand : signed bits it needed , [pixel not covered]
+	u64 sb[2][51];//the divide's s / t operand : signed bits it needed , [pixel not covered]
 };
 extern mdl_mstat mdl_ms;
 
