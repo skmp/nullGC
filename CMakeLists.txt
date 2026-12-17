@@ -453,6 +453,9 @@ if(NOT CMAKE_CROSSCOMPILING OR CMAKE_CROSSCOMPILING_EMULATOR)
 	set(NGC_HBF_3D_Light3_a grrlib/3D_Light3/3D_Light3.dol 102 "--rtc|0|--input|inline:20 a"
 		"vi: field 100 crc 0x5DEC5632\n(.*\n)*vi: field 101 crc 0x9034BD3C\n" "${md}" every inline)
 	list(APPEND hbf 3D_Light1_ab 3D_Light3_a)
+	#fast paths vs generic (_swcmp) : 2d (240p : copies , flat quads) and the 3d demos (opengx's clear quad , lighting ,
+	#textures , efb copies to textures)
+	set(hb_swcmp 240p_menu gl2gears cube_tex fbo 3D_CubedTileDemo 3D_Light1 3D_sample3 3D_sample5)
 	foreach(t ${hbf})
 		list(GET NGC_HBF_${t} 0 dol)
 		list(GET NGC_HBF_${t} 1 nf)
@@ -467,12 +470,13 @@ if(NOT CMAKE_CROSSCOMPILING OR CMAKE_CROSSCOMPILING_EMULATOR)
 		if(NOT EXISTS ${NGC_HB}/${dol})
 			continue()
 		endif()
+		#2 sw raster threads (not the host's default : ctest -j runs many of these at once , the _swthr tests pick their own)
 		foreach(m ${md})
 			set(n hb_${t})
-			set(a --gx-inline)
+			set(a --gx-inline --gx-sw-threads 2)
 			if(m STREQUAL threaded)
 				set(n hb_${t}_threaded)
-				set(a)
+				set(a --gx-sw-threads 2)
 			endif()
 			add_test(NAME ${n} COMMAND ${CMAKE_CROSSCOMPILING_EMULATOR} $<TARGET_FILE:nullGC_headless> ${a} ${xa}
 				--halt-on-invalid --frame-crc --frames ${nf} ${NGC_HB}/${dol})
@@ -499,6 +503,22 @@ if(NOT CMAKE_CROSSCOMPILING OR CMAKE_CROSSCOMPILING_EMULATOR)
 							PASS_REGULAR_EXPRESSION "${pass}" FAIL_REGULAR_EXPRESSION "not implemented;jit-lockstep: diverged;jit : [0-9]+ x ")
 					endif()
 				endif()
+			endif()
+			#the sw renderer's fast paths against --gx-sw-generic (gx/sw/sw_raster.cpp) : every field's crc the same , inline ,
+			#native only
+			if(m STREQUAL inline AND NOT hb_slow AND t IN_LIST hb_swcmp)
+				add_test(NAME ${n}_swcmp COMMAND sh -c "d=$1; shift; a=$(\"$@\" \"$d\" | grep 'vi: field'); b=$(\"$@\" --gx-sw-generic \"$d\" | grep 'vi: field'); if [ -n \"$a\" ] && [ \"$a\" = \"$b\" ]; then echo \"swcmp: $(echo \"$a\" | wc -l) fields the same\"; else echo 'swcmp: differ'; fi" sh
+					${NGC_HB}/${dol} $<TARGET_FILE:nullGC_headless> ${a} ${xa} --halt-on-invalid --frame-crc --frames ${nf})
+				set_tests_properties(${n}_swcmp PROPERTIES LABELS full TIMEOUT ${t_tmo}
+					PASS_REGULAR_EXPRESSION "swcmp: [0-9]+ fields the same" FAIL_REGULAR_EXPRESSION "swcmp: differ")
+			endif()
+			#the deferred tile parallel rasterization (gx/sw/sw_par.cpp , --gx-sw-threads) against the serial path : every
+			#field's crc the same , 1 thread vs 4 , inline and threaded , native only
+			if(NOT hb_slow AND t IN_LIST hb_swcmp)
+				add_test(NAME ${n}_swthr COMMAND sh -c "d=$1; shift; a=$(\"$@\" --gx-sw-threads 1 \"$d\" | grep 'vi: field'); b=$(\"$@\" --gx-sw-threads 4 \"$d\" | grep 'vi: field'); if [ -n \"$a\" ] && [ \"$a\" = \"$b\" ]; then echo \"swthr: $(echo \"$a\" | wc -l) fields the same\"; else echo 'swthr: differ'; fi" sh
+					${NGC_HB}/${dol} $<TARGET_FILE:nullGC_headless> ${a} ${xa} --halt-on-invalid --frame-crc --frames ${nf})
+				set_tests_properties(${n}_swthr PROPERTIES LABELS full TIMEOUT ${t_tmo}
+					PASS_REGULAR_EXPRESSION "swthr: [0-9]+ fields the same" FAIL_REGULAR_EXPRESSION "swthr: differ")
 			endif()
 			if(NGC_GX_WEBGPU AND m IN_LIST wmd)
 				foreach(wb webgpu cmp)

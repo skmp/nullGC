@@ -69,7 +69,11 @@ void (*tex_ram_read_hook)(u32 lo, u32 hi);
 static tex_img* cache[TEX_HASH];
 static u32 cache_bytes;
 //bumped whenever an image is freed , maps re-resolve then
-static u32 tex_epoch;
+static u32 epoch;
+//tex_hold : dropped images wait here (next) until tex_release
+static bool hold;
+static tex_img* grave;
+static u32 grave_bytes;
 
 //one texture map , decoded from the bp regs
 struct tex_map
@@ -83,6 +87,10 @@ struct tex_map
 	s32 minlod, maxlod;//1/16
 	mutable tex_img* img;
 	mutable u32 epoch;
+	//tex_copy : img is the map's image for good (no cache) ; priv : img is the copy's own (tex_private) , hit
+	//set by a sample / touch
+	bool frozen, priv;
+	mutable u8 hit;
 };
 
 struct tex_ctx
@@ -90,11 +98,49 @@ struct tex_ctx
 	tex_map map[8];
 };
 
+static void img_del(tex_img* i)
+{
+	free(i->px);
+	free(i);
+}
+
 static void img_free(tex_img* i)
 {
 	cache_bytes -= i->cost;
-	free(i->px);
-	free(i);
+	if (hold)
+	{
+		i->next = grave;
+		grave = i;
+		grave_bytes += i->cost;
+	}
+	else
+		img_del(i);
+}
+
+u32 tex_epoch()
+{
+	return epoch;
+}
+
+void tex_hold(bool on)
+{
+	hold = on;
+}
+
+void tex_release()
+{
+	while (grave)
+	{
+		tex_img* i = grave;
+		grave = i->next;
+		img_del(i);
+	}
+	grave_bytes = 0;
+}
+
+u32 tex_held()
+{
+	return grave_bytes;
 }
 
 //drops images : kind 0 ram ones , 1 tmem or ci ones , 3 all , 4 ram ones over [lo , hi)
@@ -134,7 +180,7 @@ static void cache_drop(u32 kind, u32 lo = 0, u32 hi = 0)
 		}
 	}
 	if (any)
-		tex_epoch++;
+		epoch++;
 }
 
 bool tex_init()
@@ -146,13 +192,14 @@ bool tex_init()
 void tex_reset()
 {
 	cache_drop(3);
-	tex_epoch++;
+	epoch++;
 	memset(tex_tmem, 0, sizeof(tex_tmem));
 }
 
 void tex_term()
 {
 	cache_drop(3);
+	tex_release();
 }
 
 //ram -> tmem , n 32 byte lines , dst wraps at 1mb
@@ -280,7 +327,6 @@ static tex_img* img_make(const u32* k)
 	if (tex_ram_read_hook && !s.tmem)
 		tex_ram_read_hook(im->lo, im->hi);
 	im->cost = tex_img_cost(fmt, w, h, im->nlev);
-	cache_bytes += im->cost;
 	return im;
 }
 
@@ -295,6 +341,7 @@ static tex_img* img_get(const u32* k)
 	tex_img* i = img_make(k);
 	if (i)
 	{
+		cache_bytes += i->cost;
 		i->next = cache[h];
 		cache[h] = i;
 	}
@@ -305,10 +352,16 @@ static tex_img* map_img(const tex_map* m)
 {
 	if (!m->ok)
 		return 0;
-	if (!m->img || m->epoch != tex_epoch)
+	if (m->frozen)
+	{
+		if (m->priv)
+			__atomic_store_n(&m->hit, 1, __ATOMIC_RELAXED);
+		return m->img;
+	}
+	if (!m->img || m->epoch != epoch)
 	{
 		m->img = img_get(m->key);
-		m->epoch = tex_epoch;
+		m->epoch = epoch;
 	}
 	return m->img;
 }
@@ -544,6 +597,115 @@ void tex_sample(const tex_ctx* t, u32 map, const s32 st[4][2], u32 mask, u8 out[
 		for (u32 c = 0; c < 4; c++)
 			out[i][c] = (u8)a[c];
 	}
+}
+
+void tex_touch(const tex_ctx* t, u32 map)
+{
+	map_img(&t->map[map & 7]);
+}
+
+bool tex_map_flat(const tex_ctx* t, u32 map)
+{
+	const tex_map* m = &t->map[map & 7];
+	return !m->ok || m->key[K_WH] == (1 | 1 << 16);
+}
+
+void tex_copy(tex_ctx* d, const tex_ctx* s)
+{
+	memcpy(d, s, sizeof(tex_ctx));
+	for (u32 n = 0; n < 8; n++)
+	{
+		d->map[n].frozen = true;
+		d->map[n].priv = false;
+		d->map[n].hit = 0;
+	}
+}
+
+static tex_img* img_find(const u32* k)
+{
+	for (tex_img* i = cache[key_hash(k)]; i; i = i->next)
+		if (!memcmp(i->key, k, sizeof(i->key)))
+			return i;
+	return 0;
+}
+
+bool tex_resolve(const tex_ctx* t, u32 map)
+{
+	const tex_map* m = &t->map[map & 7];
+	if (!m->ok || (m->img && m->epoch == epoch))
+		return true;
+	tex_img* i = img_find(m->key);
+	if (!i)
+		return false;
+	m->img = i;
+	m->epoch = epoch;
+	return true;
+}
+
+u32 tex_miss_cost(const tex_ctx* t, u32 map)
+{
+	const tex_map* m = &t->map[map & 7];
+	if (!m->ok || (m->img && m->epoch == epoch) || img_find(m->key))
+		return 0;
+	return tex_img_cost(m->key[K_FMT], m->key[K_WH] & 0xFFFF, m->key[K_WH] >> 16, m->key[K_NLEV]);
+}
+
+bool tex_room(u64 cost)
+{
+	return cache_bytes + cost <= TEX_BUDGET;
+}
+
+bool tex_private(tex_ctx* d, u32 map)
+{
+	tex_map* m = &d->map[map & 7];
+	if (!m->ok || m->priv)
+		return true;
+	if (m->img && m->epoch == epoch)
+		return true;
+	tex_img* i = img_find(m->key);
+	if (!i)
+	{
+		//another map of the copy w/ the same image
+		for (u32 n = 0; n < 8 && !i; n++)
+			if (d->map[n].priv && !memcmp(d->map[n].key, m->key, sizeof(m->key)))
+				i = d->map[n].img;
+		if (!i)
+			i = img_make(m->key);
+		if (!i)
+			return false;
+		m->priv = true;
+	}
+	m->img = i;
+	m->epoch = epoch;
+	return true;
+}
+
+bool tex_commit(tex_ctx* d)
+{
+	bool hit = false;
+	for (u32 n = 0; n < 8; n++)
+		hit = hit || (d->map[n].priv && __atomic_load_n(&d->map[n].hit, __ATOMIC_RELAXED));
+	for (u32 n = 0; n < 8; n++)
+	{
+		tex_map* m = &d->map[n];
+		if (!m->priv)
+			continue;
+		tex_img* i = m->img;
+		//once per image (maps sharing it)
+		for (u32 k = n; k < 8; k++)
+			if (d->map[k].priv && d->map[k].img == i)
+				d->map[k].priv = false;
+		if (hit)
+		{
+			u32 h = key_hash(i->key);
+			cache_bytes += i->cost;
+			i->next = cache[h];
+			cache[h] = i;
+		}
+		else
+			img_del(i);
+	}
+	return hit;
 }
 
 //source byte of texel (x , y) of a w wide level at base

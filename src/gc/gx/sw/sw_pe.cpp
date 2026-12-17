@@ -22,36 +22,12 @@
 #include "sw_int.h"
 #include "gc/gx/gx_cp.h"
 
-sw_pe_t sw_pe;
+sw_ds sw_ds0;
 sw_shade_fn* sw_shade_hook;
 
 void sw_efb_dec(u32 fmt, u32 v, u8 c[4])
 {
-	switch (fmt)
-	{
-	case SW_PF_RGBA6: {
-		u32 r = (v >> 18) & 63, g = (v >> 12) & 63, b = (v >> 6) & 63, a = v & 63;
-		c[0] = (u8)(r << 2 | r >> 4);
-		c[1] = (u8)(g << 2 | g >> 4);
-		c[2] = (u8)(b << 2 | b >> 4);
-		c[3] = (u8)(a << 2 | a >> 4);
-		break;
-	}
-	case SW_PF_RGB565: {
-		u32 r = (v >> 11) & 31, g = (v >> 5) & 63, b = v & 31;
-		c[0] = (u8)(r << 3 | r >> 2);
-		c[1] = (u8)(g << 2 | g >> 4);
-		c[2] = (u8)(b << 3 | b >> 2);
-		c[3] = 255;
-		break;
-	}
-	default:
-		c[0] = (u8)(v >> 16);
-		c[1] = (u8)(v >> 8);
-		c[2] = (u8)v;
-		c[3] = 255;
-		break;
-	}
+	sw_efb_dec_i(fmt, v, c);
 }
 
 u32 sw_efb_enc(u32 fmt, const u8 c[4])
@@ -70,7 +46,7 @@ u32 sw_efb_enc(u32 fmt, const u8 c[4])
 void sw_pe_setup(const gx_snap* st)
 {
 	const u32* bp = st->bp;
-	sw_pe_t& p = sw_pe;
+	sw_pe_t& p = sw_ds0.pe;
 	p.fmt = bp[BP_PE_CTRL] & 7;
 	p.z16 = p.fmt == SW_PF_RGB565;
 	p.early = (bp[BP_PE_CTRL] >> 6) & 1;
@@ -94,6 +70,7 @@ void sw_pe_setup(const gx_snap* st)
 	p.dsta_v = (u8)bp[BP_CONST_ALPHA];
 	p.lines = bp[BP_FIELD_MASK] & 3;
 	gx_fog_setup(&p.fog, st);
+	p.plain = !p.fog.type && !p.blend && !p.logic && !p.dither;
 }
 
 static INLINE bool ztest(u32 func, u32 z, u32 old)
@@ -120,9 +97,8 @@ static INLINE bool ztest(u32 func, u32 z, u32 old)
 }
 
 //z test + update for the pixels in mask , returns the passing ones
-static u32 zquad(const gx_quad* q, const u32* z, u32 mask)
+static u32 zquad(const sw_pe_t& p, const gx_quad* q, const u32* z, u32 mask)
 {
-	const sw_pe_t& p = sw_pe;
 	u32 out = 0;
 	for (u32 i = 0; i < 4; i++)
 	{
@@ -227,19 +203,33 @@ static INLINE u32 logic(u32 op, u32 s, u32 d)
 	return r & 255;
 }
 
-static void pixel(u32 x, u32 y, const u8* in, u32 z)
+//color of the pixel w/o fog , blending , logic op , dither (sw_pe_t plain)
+static INLINE u32 plain_enc(const sw_pe_t& p, const u8* in)
 {
-	const sw_pe_t& p = sw_pe;
+	u8 s[4] = { in[0], in[1], in[2], p.dsta ? p.dsta_v : in[3] };
+	return sw_efb_enc(p.fmt, s);
+}
+
+static void pixel(const sw_ds* ds, u32 x, u32 y, const u8* in, u32 z)
+{
+	const sw_pe_t& p = ds->pe;
+	if (p.plain && ds->fast)
+	{
+		//the steps below w/ every one but dst alpha off
+		u32* e = sw_efb + y * SW_EFB_W + x;
+		*e = (*e & ~p.wmask) | (plain_enc(p, in) & p.wmask);
+		return;
+	}
 	u8 s[4] = { in[0], in[1], in[2], in[3] };
 	if (p.fog.type)
 	{
-		u32 f = gx_fog_factor(&p.fog, (s32)x, sw_ofs_x, z);
+		u32 f = gx_fog_factor(&p.fog, (s32)x, ds->ofs_x, z);
 		for (u32 c = 0; c < 3; c++)
 			s[c] = (u8)((s[c] * (256 - f) + p.fog.clr[c] * f + 128) >> 8);
 	}
 	u32* e = sw_efb + y * SW_EFB_W + x;
 	u8 d[4], o[4];
-	sw_efb_dec(p.fmt, *e, d);
+	sw_efb_dec_i(p.fmt, *e, d);
 	if (p.blend && p.sub)
 	{
 		for (u32 c = 0; c < 4; c++)
@@ -277,9 +267,9 @@ static void pixel(u32 x, u32 y, const u8* in, u32 z)
 }
 
 //tm : the trace's masks (sw_pe_quad_t) , 0 (folded away) in sw_pe_quad
-static INLINE void pe_quad(gx_quad* q, u32* tm)
+static INLINE void pe_quad(const sw_ds* s, gx_quad* q, u32* tm)
 {
-	const sw_pe_t& p = sw_pe;
+	const sw_pe_t& p = s->pe;
 	if (tm)
 		tm[0] = tm[1] = tm[2] = tm[3] = 0;
 	//quads start on even lines : pixels 0 1 even , 2 3 odd
@@ -290,7 +280,7 @@ static INLINE void pe_quad(gx_quad* q, u32* tm)
 		return;
 	if (p.early && p.zen)
 	{
-		m = zquad(q, q->z, m);
+		m = zquad(p, q, q->z, m);
 		if (!m)
 			return;
 	}
@@ -301,25 +291,147 @@ static INLINE void pe_quad(gx_quad* q, u32* tm)
 	if (sw_shade_hook)
 		sw_shade_hook(q, &o);
 	else
-		tev_shade(sw_tev, sw_tex, q, &o);
+		tev_shade(s->tev, s->tex, q, &o);
 	m &= o.mask;
 	if (tm)
 		tm[2] = m;
 	if (!p.early && p.zen)
-		m = zquad(q, o.z, m);
+		m = zquad(p, q, o.z, m);
 	if (tm)
 		tm[3] = m;
 	for (u32 i = 0; i < 4; i++)
 		if (m >> i & 1)
-			pixel((u32)(q->x + GX_QUAD_PX(i)), (u32)(q->y + GX_QUAD_PY(i)), o.c[i], o.z[i]);
+			pixel(s, (u32)(q->x + GX_QUAD_PX(i)), (u32)(q->y + GX_QUAD_PY(i)), o.c[i], o.z[i]);
 }
 
 void sw_pe_quad(gx_quad* q)
 {
-	pe_quad(q, 0);
+	sw_ds0.tev = sw_tev;
+	sw_ds0.tex = sw_tex;
+	pe_quad(&sw_ds0, q, 0);
+}
+
+void sw_pe_quad_s(const sw_ds* s, gx_quad* q)
+{
+	pe_quad(s, q, 0);
 }
 
 void sw_pe_quad_t(gx_quad* q, u32 m[4])
 {
-	pe_quad(q, m);
+	sw_ds0.tev = sw_tev;
+	sw_ds0.tex = sw_tex;
+	pe_quad(&sw_ds0, q, m);
+}
+
+//constant tev output (sw_cst)
+//exact : tev_shade's pixels are independent but for the texture lod (all 4 coords) , each one's output is a
+//function of its ras colors , its texels , its z (z texture add only) and the regs . k's prims have the same ras
+//colors at every pixel (setup/ : sum bn_k C / D = C , D = sum bn_k) , tev_flat makes every sample the same
+//texel for any coords (or 0) and rules out z add , so the quad of k's colors gives every pixel's color , alpha
+//test and z (replace) . the pixels outside a quad's mask are never written , the tev's values for them don't
+//matter
+void sw_cst_tev(const sw_ds* s, sw_cst* k)
+{
+	if (k->ok)
+	{
+		if (k->n < 2)
+		{
+			tev_touch(s->tev, s->tex);
+			k->n++;
+		}
+		return;
+	}
+	gx_quad q;
+	memset(&q, 0, sizeof(q));
+	q.mask = 15;
+	for (u32 c = 0; c < 2; c++)
+		for (u32 i = 0; i < 4; i++)
+			memcpy(q.clr[c][i], k->clr[c], sizeof(k->clr[c]));
+	gx_quad_out o;
+	tev_shade(s->tev, s->tex, &q, &o);
+	memcpy(k->c, o.c[0], 4);
+	k->pass = o.mask & 1;
+	k->z = o.z[0];
+	k->v = plain_enc(s->pe, k->c);
+	k->ok = true;
+	k->n = 1;
+}
+
+void sw_pe_quad_c(const sw_ds* s, gx_quad* q, sw_cst* k)
+{
+	const sw_pe_t& p = s->pe;
+	u32 m = q->mask & ((p.lines & 2 ? 3 : 0) | (p.lines & 1 ? 12 : 0));
+	if (!m)
+		return;
+	if (p.early && p.zen)
+	{
+		m = zquad(p, q, q->z, m);
+		if (!m)
+			return;
+	}
+	sw_cst_tev(s, k);
+	if (!k->pass)
+		return;
+	u32 z[4];
+	for (u32 i = 0; i < 4; i++)
+		z[i] = k->zrep ? k->z : q->z[i];
+	if (!p.early && p.zen)
+		m = zquad(p, q, z, m);
+	for (u32 i = 0; i < 4; i++)
+	{
+		if (!(m >> i & 1))
+			continue;
+		u32 x = (u32)(q->x + GX_QUAD_PX(i)), y = (u32)(q->y + GX_QUAD_PY(i));
+		if (p.plain)
+		{
+			u32* e = sw_efb + y * SW_EFB_W + x;
+			*e = (*e & ~p.wmask) | (k->v & p.wmask);
+		}
+		else
+			pixel(s, x, y, k->c, z[i]);
+	}
+}
+
+//the pixels of a line one by one , in any order (a pixel only reads / writes its own efb words) , the steps of
+//sw_pe_quad_c
+void sw_pe_span_c(const sw_ds* s, s32 y, s32 xl, s32 xr, u32 z, const sw_cst* k)
+{
+	const sw_pe_t& p = s->pe;
+	bool ez = p.early && p.zen, lz = !p.early && p.zen;
+	if (!ez && !k->pass)
+		return;
+	u32 oz = k->zrep ? k->z : z;
+	u32 zze = p.z16 ? z & 0xFFFF00 : z, zzl = p.z16 ? oz & 0xFFFF00 : oz;
+	u32* e = sw_efb + y * SW_EFB_W;
+	u32* zb = SW_EFB_Z + y * SW_EFB_W;
+	u32 wm = p.wmask, v = k->v & wm;
+	if (!p.zen && p.plain)
+	{
+		for (s32 x = xl; x <= xr; x++)
+			e[x] = (e[x] & ~wm) | v;
+		return;
+	}
+	for (s32 x = xl; x <= xr; x++)
+	{
+		if (ez)
+		{
+			if (!ztest(p.zfunc, zze, zb[x]))
+				continue;
+			if (p.zupd)
+				zb[x] = zze;
+			if (!k->pass)
+				continue;
+		}
+		if (lz)
+		{
+			if (!ztest(p.zfunc, zzl, zb[x]))
+				continue;
+			if (p.zupd)
+				zb[x] = zzl;
+		}
+		if (p.plain)
+			e[x] = (e[x] & ~wm) | v;
+		else
+			pixel(s, (u32)x, (u32)y, k->c, oz);
+	}
 }

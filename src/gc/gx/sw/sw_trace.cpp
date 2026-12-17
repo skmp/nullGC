@@ -147,7 +147,7 @@ void sw_trc_close()
 static void state(const gx_snap* st)
 {
 	const u32* bp = st->bp;
-	const sw_pe_t& p = sw_pe;
+	const sw_pe_t& p = sw_ds0.pe;
 	u32 w[16 + TEV_FETCH_MAX + 1 + 8 * 7];
 	u32 n = 0;
 	w[n++] = ++t_st_id;

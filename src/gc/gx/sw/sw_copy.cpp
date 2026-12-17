@@ -23,6 +23,9 @@
 //  12 gb8/z16l (g << 8 | b) ; others are not copies (warn once)
 //clear (bit 11) : after the copy the source rect gets the clear color (BP_PE_CTRL format , the color/alpha
 //update bits of BP_BLEND apply) and the clear z (when BP_ZMODE update is set)
+//fast path (not --gx-sw-generic) : the same steps by lines , each efb line the copy reads decoded once (only the
+//columns it reads) , each source line filtered once (filt_row : filt for a run of x) , xfb lines the y scale
+//repeats converted once ; gx_swfast_test checks it against the pixel by pixel path
 #include "sw_int.h"
 #include "gc/gx/gx_cp.h"
 #include "gc/mem/gmem.h"
@@ -545,12 +548,17 @@ static const u8 gamma22[256] = {
 	255,
 };
 
-void sw_rgb_yuv(const u8 c[4], u8 yuv[3])
+static INLINE void rgb_yuv(const u8 c[4], u8 yuv[3])
 {
 	s32 r = c[0], g = c[1], b = c[2];
 	yuv[0] = (u8)((66 * r + 129 * g + 25 * b + 4224) >> 8);
 	yuv[1] = (u8)((112 * b - 38 * r - 74 * g + 32896) >> 8);
 	yuv[2] = (u8)((112 * r - 94 * g - 18 * b + 32896) >> 8);
+}
+
+void sw_rgb_yuv(const u8 c[4], u8 yuv[3])
+{
+	rgb_yuv(c, yuv);
 }
 
 static u32 c_fmt;
@@ -604,6 +612,94 @@ static void filt(s32 x, s32 y, u8 c[4])
 	}
 }
 
+//decoded efb lines (r g b a) , line y holds columns c_dx0 .. c_dx1 when c_lgen[y] is this copy's c_gen
+static u8 c_dec[SW_EFB_PIX][4];
+static u32 c_gen, c_lgen[SW_EFB_H];
+static s32 c_dx0, c_dx1;
+//line buffers : source pixels (half size texture copies read 2 per output pixel) , texture block lines
+#define C_ROW 2080
+static u8 c_ra[C_ROW][4], c_rb[C_ROW][4];
+static u8 c_trow[8][C_ROW / 2][4];
+
+//a new copy reading x in [xa , xb]
+static void dec_start(s32 xa, s32 xb)
+{
+	if (++c_gen == 0)
+	{
+		memset(c_lgen, 0, sizeof(c_lgen));
+		c_gen = 1;
+	}
+	c_dx0 = clampi(xa, 0, SW_EFB_W - 1);
+	c_dx1 = clampi(xb, 0, SW_EFB_W - 1);
+}
+
+//efb line y (in the efb) decoded
+static const u8 (*dec_line(s32 y))[4]
+{
+	u8(*d)[4] = c_dec + y * SW_EFB_W;
+	if (c_lgen[y] != c_gen)
+	{
+		const u32* e = sw_efb + y * SW_EFB_W;
+		switch (c_fmt)
+		{
+		case SW_PF_RGBA6:
+			for (s32 x = c_dx0; x <= c_dx1; x++)
+				sw_efb_dec_i(SW_PF_RGBA6, e[x], d[x]);
+			break;
+		case SW_PF_RGB565:
+			for (s32 x = c_dx0; x <= c_dx1; x++)
+				sw_efb_dec_i(SW_PF_RGB565, e[x], d[x]);
+			break;
+		default:
+			for (s32 x = c_dx0; x <= c_dx1; x++)
+				sw_efb_dec_i(SW_PF_RGB8, e[x], d[x]);
+			break;
+		}
+		c_lgen[y] = c_gen;
+	}
+	return d;
+}
+
+//filt(xa + i , y , out[i]) for i < n
+static void filt_row(s32 xa, s32 y, u32 n, u8 (*out)[4])
+{
+	if (c_z)
+	{
+		const u32* zl = SW_EFB_Z + clampi(y, 0, SW_EFB_H - 1) * SW_EFB_W;
+		for (u32 i = 0; i < n; i++)
+		{
+			u32 z = zl[clampi(xa + (s32)i, 0, SW_EFB_W - 1)];
+			out[i][0] = (u8)(z >> 16);
+			out[i][1] = (u8)(z >> 8);
+			out[i][2] = (u8)z;
+			out[i][3] = 255;
+		}
+		return;
+	}
+	s32 yp = y - 1, yn = y + 1;
+	if (c_ct && yp < c_y0)
+		yp = c_y0;
+	if (c_cb && yn > c_y1)
+		yn = c_y1;
+	const u8(*lp)[4] = dec_line(clampi(yp, 0, SW_EFB_H - 1));
+	const u8(*lc)[4] = dec_line(clampi(y, 0, SW_EFB_H - 1));
+	const u8(*ln)[4] = dec_line(clampi(yn, 0, SW_EFB_H - 1));
+	//0 0 21 22 21 0 0 : (c 64) >> 6 = c
+	bool id = c_wp == 0 && c_wn == 0 && c_wc == 64;
+	for (u32 i = 0; i < n; i++)
+	{
+		s32 x = clampi(xa + (s32)i, 0, SW_EFB_W - 1);
+		memcpy(out[i], lc[x], 4);
+		if (id)
+			continue;
+		for (u32 j = 0; j < 3; j++)
+		{
+			u32 v = (lp[x][j] * c_wp + lc[x][j] * c_wc + ln[x][j] * c_wn) >> 6;
+			out[i][j] = (u8)(v > 255 ? 255 : v);
+		}
+	}
+}
+
 static void copy_setup(const gx_snap* st, u32 ctrl)
 {
 	const u32* bp = st->bp;
@@ -638,6 +734,39 @@ static void copy_xfb(const gx_snap* st, u32 ctrl)
 	const u8* gt = ((ctrl >> 7) & 3) == 1 ? gamma17 : ((ctrl >> 7) & 3) == 2 ? gamma22
 	                                                                         : 0;
 	u32 pw = (w + 1) & ~1u;
+	if (!sw_generic)
+	{
+		//lines : yuv of the filtered (+ gamma) pixels , kept while the y scale repeats the source line
+		dec_start(c_x0, c_x0 + (s32)pw - 1);
+		s32 ly = -1;
+		for (u32 i = 0; i < oh; i++)
+		{
+			u32 sl = i * s >> 8;
+			s32 sy = c_y0 + (s32)(sl < h ? sl : h - 1);
+			u32 la = dst + i * stride;
+			if (!gx_ram_ok(la, pw * 2))
+				return;
+			if (sy != ly)
+			{
+				filt_row(c_x0, sy, pw, c_ra);
+				for (u32 x = 0; x < pw; x++)
+				{
+					if (gt)
+						for (u32 j = 0; j < 3; j++)
+							c_ra[x][j] = gt[c_ra[x][j]];
+					rgb_yuv(c_ra[x], c_rb[x]);
+				}
+				ly = sy;
+			}
+			for (u32 x = 0; x < pw; x += 2)
+			{
+				u32 u = (c_rb[x][1] + c_rb[x + 1][1] + 1) >> 1, v = (c_rb[x][2] + c_rb[x + 1][2] + 1) >> 1;
+				g_w32(la + x * 2, (u32)c_rb[x][0] << 24 | u << 16 | (u32)c_rb[x + 1][0] << 8 | v);
+			}
+			gmem_dirty(la, pw * 2);
+		}
+		return;
+	}
 	for (u32 i = 0; i < oh; i++)
 	{
 		u32 sl = i * s >> 8;
@@ -690,6 +819,97 @@ static void tex_px(bool half, u32 ox, u32 oy, u8 c[4])
 		c[i] = (u8)((p[0][i] + p[1][i] + p[2][i] + p[3][i] + 2) >> 2);
 }
 
+//tex_px(half , ox , oy) for ox < n
+static void tex_row(bool half, u32 oy, u32 n, u8 (*out)[4])
+{
+	if (!half)
+	{
+		filt_row(c_x0, c_y0 + (s32)oy, n, out);
+		return;
+	}
+	s32 y = c_y0 + (s32)oy * 2;
+	if (c_z)
+	{
+		const u32* z0 = SW_EFB_Z + clampi(y, 0, SW_EFB_H - 1) * SW_EFB_W;
+		const u32* z1 = SW_EFB_Z + clampi(y + 1, 0, SW_EFB_H - 1) * SW_EFB_W;
+		for (u32 i = 0; i < n; i++)
+		{
+			s32 x = c_x0 + (s32)i * 2;
+			s32 xa = clampi(x, 0, SW_EFB_W - 1), xb = clampi(x + 1, 0, SW_EFB_W - 1);
+			u32 z = (z0[xa] + z0[xb] + z1[xa] + z1[xb] + 2) >> 2;
+			out[i][0] = (u8)(z >> 16);
+			out[i][1] = (u8)(z >> 8);
+			out[i][2] = (u8)z;
+			out[i][3] = 255;
+		}
+		return;
+	}
+	filt_row(c_x0, y, n * 2, c_ra);
+	filt_row(c_x0, y + 1, n * 2, c_rb);
+	for (u32 i = 0; i < n; i++)
+		for (u32 j = 0; j < 4; j++)
+			out[i][j] = (u8)((c_ra[i * 2][j] + c_ra[i * 2 + 1][j] + c_rb[i * 2][j] + c_rb[i * 2 + 1][j] + 2) >> 2);
+}
+
+//pixel i of a texture block (row major in the block) , color c
+static void blk_px(u32 tf, bool inten, u8* blk, u32 i, const u8 c[4])
+{
+	u32 x = c[0];
+	if (inten)
+	{
+		u8 yuv[3];
+		sw_rgb_yuv(c, yuv);
+		x = yuv[0];
+	}
+	switch (tf)
+	{
+	case 0:
+		blk[i >> 1] |= (u8)((x >> 4) << ((i & 1) ? 0 : 4));
+		break;
+	case 1:
+		blk[i] = (u8)x;
+		break;
+	case 2:
+		blk[i] = (u8)((c[3] & 0xF0) | x >> 4);
+		break;
+	case 7:
+		blk[i] = c[3];
+		break;
+	case 8:
+		blk[i] = c[0];
+		break;
+	case 9:
+		blk[i] = c[1];
+		break;
+	case 10:
+		blk[i] = c[2];
+		break;
+	case 6:
+		blk[i * 2] = c[3];
+		blk[i * 2 + 1] = c[0];
+		blk[32 + i * 2] = c[1];
+		blk[32 + i * 2 + 1] = c[2];
+		break;
+	default: {
+		u32 v;
+		if (tf == 3)
+			v = (u32)c[3] << 8 | x;
+		else if (tf == 4)
+			v = (u32)(c[0] >> 3) << 11 | (u32)(c[1] >> 2) << 5 | (u32)(c[2] >> 3);
+		else if (tf == 5)
+			v = c[3] >= 0xE0 ? 0x8000 | (u32)(c[0] >> 3) << 10 | (u32)(c[1] >> 3) << 5 | (u32)(c[2] >> 3)
+			                 : (u32)(c[3] >> 5) << 12 | (u32)(c[0] >> 4) << 8 | (u32)(c[1] >> 4) << 4 | (u32)(c[2] >> 4);
+		else if (tf == 11)
+			v = (u32)c[0] << 8 | c[1];
+		else
+			v = (u32)c[1] << 8 | c[2];
+		blk[i * 2] = (u8)(v >> 8);
+		blk[i * 2 + 1] = (u8)v;
+		break;
+	}
+	}
+}
+
 static void copy_tex(const gx_snap* st, u32 ctrl)
 {
 	const u32* bp = st->bp;
@@ -734,11 +954,18 @@ static void copy_tex(const gx_snap* st, u32 ctrl)
 	u32 ow = half ? (w + 1) >> 1 : w, oh = half ? (h + 1) >> 1 : h;
 	u32 nbx = (ow + bw - 1) / bw, nby = (oh + bh - 1) / bh;
 	u32 bsz = bpp == 32 ? 64 : 32;
+	//fast path : a block row's bh output lines first (whole blocks , tw pixels a line)
+	u32 tw = nbx * bw;
+	if (!sw_generic)
+		dec_start(c_x0, c_x0 + (s32)(half ? tw * 2 : tw) - 1);
 	for (u32 by = 0; by < nby; by++)
 	{
 		u32 row = dst + by * stride;
 		if (!gx_ram_ok(row, nbx * bsz))
 			return;
+		if (!sw_generic)
+			for (u32 py = 0; py < bh; py++)
+				tex_row(half, by * bh + py, tw, c_trow[py]);
 		for (u32 bx = 0; bx < nbx; bx++)
 		{
 			u8 blk[64];
@@ -747,62 +974,11 @@ static void copy_tex(const gx_snap* st, u32 ctrl)
 				for (u32 px = 0; px < bw; px++)
 				{
 					u8 c[4];
-					tex_px(half, bx * bw + px, by * bh + py, c);
-					u32 x = c[0];
-					if (inten)
-					{
-						u8 yuv[3];
-						sw_rgb_yuv(c, yuv);
-						x = yuv[0];
-					}
-					u32 i = py * bw + px;
-					switch (tf)
-					{
-					case 0:
-						blk[i >> 1] |= (u8)((x >> 4) << ((i & 1) ? 0 : 4));
-						break;
-					case 1:
-						blk[i] = (u8)x;
-						break;
-					case 2:
-						blk[i] = (u8)((c[3] & 0xF0) | x >> 4);
-						break;
-					case 7:
-						blk[i] = c[3];
-						break;
-					case 8:
-						blk[i] = c[0];
-						break;
-					case 9:
-						blk[i] = c[1];
-						break;
-					case 10:
-						blk[i] = c[2];
-						break;
-					case 6:
-						blk[i * 2] = c[3];
-						blk[i * 2 + 1] = c[0];
-						blk[32 + i * 2] = c[1];
-						blk[32 + i * 2 + 1] = c[2];
-						break;
-					default: {
-						u32 v;
-						if (tf == 3)
-							v = (u32)c[3] << 8 | x;
-						else if (tf == 4)
-							v = (u32)(c[0] >> 3) << 11 | (u32)(c[1] >> 2) << 5 | (u32)(c[2] >> 3);
-						else if (tf == 5)
-							v = c[3] >= 0xE0 ? 0x8000 | (u32)(c[0] >> 3) << 10 | (u32)(c[1] >> 3) << 5 | (u32)(c[2] >> 3)
-							                 : (u32)(c[3] >> 5) << 12 | (u32)(c[0] >> 4) << 8 | (u32)(c[1] >> 4) << 4 | (u32)(c[2] >> 4);
-						else if (tf == 11)
-							v = (u32)c[0] << 8 | c[1];
-						else
-							v = (u32)c[1] << 8 | c[2];
-						blk[i * 2] = (u8)(v >> 8);
-						blk[i * 2 + 1] = (u8)v;
-						break;
-					}
-					}
+					if (sw_generic)
+						tex_px(half, bx * bw + px, by * bh + py, c);
+					else
+						memcpy(c, c_trow[py][bx * bw + px], 4);
+					blk_px(tf, inten, blk, py * bw + px, c);
 				}
 			u32 pa = row + bx * bsz;
 			for (u32 i = 0; i < bsz; i++)
