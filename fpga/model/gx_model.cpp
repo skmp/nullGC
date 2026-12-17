@@ -103,7 +103,7 @@ int main(int argc, char** argv)
 	gold_file g;
 	if (!gold_open(&g, path))
 	{
-		printf("gx_model: can't read %s\n", path);
+		gold_open_err(&g, "gx_model", path);
 		return 2;
 	}
 	if (g.hdr[3] != MDL_EFB_W || g.hdr[4] != MDL_EFB_H || g.hdr[5] != MDL_TS || g.hdr[2] > 0x4000000 || (g.hdr[2] & 31))

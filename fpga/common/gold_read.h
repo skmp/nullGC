@@ -27,6 +27,8 @@ struct gold_rec
 };
 
 bool gold_open(gold_file* g, const char* path);
+//why gold_open failed , one line : prog , the path
+void gold_open_err(const gold_file* g, const char* prog, const char* path);
 //false at the end of the file (g->err : it ended inside a record)
 bool gold_next(gold_file* g, gold_rec* r);
 void gold_close(gold_file* g);

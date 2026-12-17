@@ -123,7 +123,7 @@ The masks are nested: each one is a subset of the one before it. With early z of
 
 | Word | Content |
 |---|---|
-| 0 | bits 0-4 slot (index into the state's fetch plan), 5-7 map, 8-11 pixel mask (the quad's shaded pixels), 12-15 base mip level l0, 16-23 flags `GXT_F_*`, 24-27 texture format |
+| 0 | bits 0-4 slot (index into the state's fetch plan), 5-7 map, 8-11 pixel mask (a TEV stage: the quad's shaded pixels; an indirect stage: 15), 12-15 base mip level l0, 16-23 flags `GXT_F_*`, 24-27 texture format |
 | 1.. | tap addresses: for each pixel in the mask, the level l0 taps, then (trilinear only) the level l0+1 taps. Bilinear taps are in the order (s0,t0) (s1,t0) (s0,t1) (s1,t1). Taps per pixel = (LIN ? 4 : 1) x (TRI ? 2 : 1). |
 
 Fetch flags:
@@ -143,7 +143,7 @@ A tap address is the byte of the texel inside its block, so the 32-byte block is
 - **CMPR**: the 8x8 block of 32 bytes is four 4x4 sub-blocks of 8 bytes. The address is the byte holding the texel's 2-bit index, and the sub-block's colour words are the 4 bytes before it.
 - **CI formats**: only the index reads are listed. The palette lookups go to the TLUT in TMEM, which TLUT records load.
 
-The taps are exactly the texels `tex_sample` reads. The same wrap mode, level choice and filter choice code serves both, and the `gx_trace` unit test checks the texel values against the bytes at the tap addresses. The sampler reads only pixels in the mask, but the LOD always comes from all 4 quad coordinates. Duplicate taps within a quad (neighbouring pixels share texels) are not removed. Coalescing them is the cache model's job.
+The taps are exactly the texels `tex_sample` reads. The same wrap mode, level choice and filter choice code serves both, and the `gx_trace` unit test checks the texel values against the bytes at the tap addresses. The sampler reads only pixels in the mask, but the LOD always comes from all 4 quad coordinates. That is why an indirect stage samples all 4 pixels: their texels go into the coordinates of the TEV stages. Some of its taps therefore belong to pixels outside the quad's shaded mask. Duplicate taps within a quad (neighbouring pixels share texels) are not removed. Coalescing them is the cache model's job.
 
 **7 COPY**: an EFB copy (to XFB or to a texture) and/or a clear.
 
@@ -152,7 +152,7 @@ The taps are exactly the texels `tex_sample` reads. The same wrap mode, level ch
 | 0 | frame: XFB copies before this one |
 | 1-12 | raw BP: COPY (control), COPY_SRC, COPY_SIZE, COPY_DST, COPY_STRIDE, COPY_YSCALE, CLEAR_AR, CLEAR_GB, CLEAR_Z, PE_CTRL, ZMODE, BLEND |
 | 13 | source x bits 0-15, y bits 16-31 |
-| 14 | width bits 0-15, height bits 16-31 |
+| 14 | width bits 0-15, height bits 16-31 (a clear rounds the width up to a multiple of 4) |
 | 15 | destination byte address |
 
 COPY bit 14 means XFB (else texture), bit 11 means clear, bits 4-6 give the texture format and bit 3 selects red instead of y (see `sw_copy.cpp`). A copy is a barrier: all earlier draws touching the rectangle must be finished first. A copy to a texture can overwrite texels a later draw samples. The renderer invalidates its decoded-texture cache over the written range at that point.
@@ -195,5 +195,5 @@ A sync counts as observed by the CPU when a CPU event (3 or 4) comes after it an
 - `src/gc/pe/pe.cpp`: `pe_obs`, the PE event hook (a null pointer test when not tracing).
 - `src/gc/gx/tex/tex.cpp`: `tex_taps_get` (tap addresses) and `tex_map_get`, sharing the level selection with `tex_sample`.
 - `src/gc/gx/tev/tev.cpp`: `tev_fetch_plan` and `tev_atest_kills`.
-- `fpga/trace/`: the reader library, `gxt_stat`, and the `gx_trace` ctest (labels `full;fpga`). The test traces `cube_tex` frames 20 and 21 (XFB copies), checks the run's frame CRCs and runs `gxt_stat --check`.
+- `fpga/trace/`: the reader library, `gxt_stat`, and the `gx_trace` ctest (labels `full;fpga`). The test traces `cube_tex` frames 20 and 21 (XFB copies), checks the run's frame CRCs and runs `gxt_stat --check`. `gx_trace_ind` (label `fpga`) checks a trace of the `gx_ind` hardware test, whose indirect fetches include unshaded pixels.
 - `tests/gx_trace_test.cpp`: unit tests for tap addresses against sampled values (I4, I8, IA8 and RGBA8; RAM and TMEM; wrap modes; odd sizes; nearest, bilinear and trilinear mips) and for the fetch plan's dependent marks.

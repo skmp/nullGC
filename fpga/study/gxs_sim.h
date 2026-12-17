@@ -57,5 +57,7 @@ void gxs_tile_stream(const gxs_cfg& c, const gxs_frame& fr, const std::vector<ui
                      std::vector<gxs_px>& px, std::vector<gxs_grp>& g, std::vector<uint32_t>& syn, double isp0, double* isp_end);
 //efb copy destination bytes per source pixel
 double gxs_copy_bpp(const gxt_copy& cp);
+//a copy's source pixels in a tile , *clr : the ones it clears (the width rounded up to 4) , *whole : the whole tile
+uint32_t gxs_copy_px(const gxt_copy& cp, uint32_t tile, uint32_t* clr, bool* whole);
 //tiles of a window in the config's order
 void gxs_tile_order(int order, const bool* touched, std::vector<uint32_t>& out);

@@ -95,9 +95,6 @@ var<private> fbc: array<u32, 4>;
 var<private> fbz: array<u32, 4>;
 
 //64 bit integers : vec2<u32>(lo , hi) , two's complement
-fn l_i(a: i32) -> vec2<u32> {
-	return vec2<u32>(bitcast<u32>(a), select(0u, 0xFFFFFFFFu, a < 0));
-}
 fn l_add(a: vec2<u32>, b: vec2<u32>) -> vec2<u32> {
 	let lo = a.x + b.x;
 	return vec2<u32>(lo, a.y + b.y + select(0u, 1u, lo < a.x));
@@ -105,20 +102,8 @@ fn l_add(a: vec2<u32>, b: vec2<u32>) -> vec2<u32> {
 fn l_neg(a: vec2<u32>) -> vec2<u32> {
 	return l_add(~a, vec2<u32>(1u, 0u));
 }
-fn l_sub(a: vec2<u32>, b: vec2<u32>) -> vec2<u32> {
-	return l_add(a, l_neg(b));
-}
 fn l_isneg(a: vec2<u32>) -> bool {
 	return (a.y >> 31u) != 0u;
-}
-fn l_abs(a: vec2<u32>) -> vec2<u32> {
-	return select(a, l_neg(a), l_isneg(a));
-}
-fn l_lt(a: vec2<u32>, b: vec2<u32>) -> bool {
-	if (a.y != b.y) {
-		return bitcast<i32>(a.y) < bitcast<i32>(b.y);
-	}
-	return a.x < b.x;
 }
 fn l_eq0(a: vec2<u32>) -> bool {
 	return (a.x | a.y) == 0u;

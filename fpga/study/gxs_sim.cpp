@@ -93,8 +93,9 @@ static uint32_t pop4(uint32_t m)
 	return (m & 1) + (m >> 1 & 1) + (m >> 2 & 1) + (m >> 3 & 1);
 }
 
-//one shaded pixel : its texture groups
-static void emit(const gxs_cfg& c, const gxs_frame& fr, uint32_t qi, uint32_t b, uint32_t ntev, uint32_t tile,
+//pixel b of a quad , vis : the quad's pixels that get here : its texture groups . the first one also gets the indirect
+//groups of the pixels that don't (their texels are fetched for the lod)
+static void emit(const gxs_cfg& c, const gxs_frame& fr, uint32_t qi, uint32_t b, uint32_t vis, uint32_t ntev, uint32_t tile,
                  double avail, std::vector<gxs_px>& px, std::vector<gxs_grp>& g, std::vector<uint32_t>& syn)
 {
 	const gxs_quad& q = fr.quads[qi];
@@ -119,11 +120,21 @@ static void emit(const gxs_cfg& c, const gxs_frame& fr, uint32_t qi, uint32_t b,
 	for (uint32_t f = q.f0; f < q.f0 + q.nf; f++)
 	{
 		const gxs_fetch& fe = fr.fetches[f];
-		if (!(fe.mask >> b & 1) || (fe.flags & GXT_F_NONE))
+		if (fe.flags & GXT_F_NONE)
 			continue;
-		uint32_t k = pop4(fe.mask & ((1u << b) - 1));
-		gxs_grp x = { &fr.taps[fe.tap0 + k * fe.per], 0, fe.per, fe.fmt, fe.flags | (c.synth_ind ? GXT_F_DEP : 0) };
-		g.push_back(x);
+		uint32_t pm = 1u << b;
+		if ((fe.flags & GXT_F_IND) && !(vis & (pm - 1)))
+			pm |= ~vis & 15;
+		//its own group last , the dependent ones wait for it
+		for (uint32_t i = 1; i <= 4; i++)
+		{
+			uint32_t p4 = (b + i) & 3;
+			if (!(fe.mask & pm & 1u << p4))
+				continue;
+			uint32_t k = pop4(fe.mask & ((1u << p4) - 1));
+			gxs_grp x = { &fr.taps[fe.tap0 + k * fe.per], 0, fe.per, fe.fmt, fe.flags | (c.synth_ind ? GXT_F_DEP : 0) };
+			g.push_back(x);
+		}
 	}
 	p.ng = (uint32_t)g.size() - p.g0;
 	uint32_t cg = (p.ng + c.tsp_rate - 1) / c.tsp_rate, ct = (ntev + c.tev_clk - 1) / c.tev_clk;
@@ -175,9 +186,12 @@ void gxs_tile_stream(const gxs_cfg& c, const gxs_frame& fr, const std::vector<ui
 		{
 			if (wq[pos] < 0)
 				continue;
-			emit(c, fr, (uint32_t)wq[pos], wb[pos], fr.draws[cdraw[wd[pos]]].ntev, tile, isp, px, g, syn);
-			wq[pos] = -1;
+			uint32_t q0 = pos & ~33u, vis = 0;
+			for (uint32_t b = 0; b < 4; b++)
+				vis |= (uint32_t)(wq[q0 + (b >> 1) * 32 + (b & 1)] == wq[pos]) << b;
+			emit(c, fr, (uint32_t)wq[pos], wb[pos], vis, fr.draws[cdraw[wd[pos]]].ntev, tile, isp, px, g, syn);
 		}
+		memset(wq, -1, sizeof(wq));
 		chunk.clear();
 		cdraw.clear();
 	};
@@ -209,7 +223,7 @@ void gxs_tile_stream(const gxs_cfg& c, const gxs_frame& fr, const std::vector<ui
 				const gxs_quad& q = fr.quads[qi];
 				for (uint32_t b = 0; b < 4; b++)
 					if (q.shaded >> b & 1)
-						emit(c, fr, qi, b, d.ntev, tile, isp, px, g, syn);
+						emit(c, fr, qi, b, q.shaded, d.ntev, tile, isp, px, g, syn);
 			}
 		}
 	}
@@ -278,18 +292,16 @@ double gxs_copy_bpp(const gxt_copy& cp)
 	return (cp.ctrl >> 9 & 1) ? b / 4 : b;
 }
 
-static uint32_t rect_px(const gxt_copy& cp, uint32_t tile, bool* whole)
+uint32_t gxs_copy_px(const gxt_copy& cp, uint32_t tile, uint32_t* clr, bool* whole)
 {
-	int tx = (int)(tile % 20 * 32), ty = (int)(tile / 20 * 32);
+	int tx = (int)(tile % 20 * 32), ty = (int)(tile / 20 * 32), ty1 = std::min(ty + 32, 528);
 	int x0 = std::max(tx, (int)cp.x), x1 = std::min(tx + 32, (int)(cp.x + cp.w));
-	int y0 = std::max(ty, (int)cp.y), y1 = std::min(ty + 32, (int)(cp.y + cp.h));
-	if (x1 <= x0 || y1 <= y0)
-	{
-		*whole = false;
-		return 0;
-	}
-	*whole = x0 == tx && y0 == ty && x1 == tx + 32 && y1 == ty + 32;
-	return (uint32_t)((x1 - x0) * (y1 - y0));
+	int cx1 = std::min(tx + 32, (int)(cp.x + ((cp.w - 1) | 3) + 1));
+	int y0 = std::max(ty, (int)cp.y), y1 = std::min(ty1, (int)(cp.y + cp.h));
+	int h = std::max(y1 - y0, 0);
+	*clr = cp.clear ? (uint32_t)(std::max(cx1 - x0, 0) * h) : 0;
+	*whole = *clr && x0 == tx && cx1 == tx + 32 && h == ty1 - ty;
+	return (uint32_t)(std::max(x1 - x0, 0) * h);
 }
 
 namespace
@@ -376,10 +388,8 @@ void gxs_run::copy_after(const gxt_copy* cp, const bool* fused)
 		if (fused && fused[tile])
 			continue;
 		bool whole;
-		uint32_t n = rect_px(*cp, tile, &whole);
-		if (!n)
-			continue;
-		if (S->tstate[tile] == 0)
+		uint32_t cn, n = gxs_copy_px(*cp, tile, &cn, &whole);
+		if (n && S->tstate[tile] == 0)
 		{
 			uint32_t b = n * c.fb_bpp;
 			int r = 0;
@@ -389,11 +399,14 @@ void gxs_run::copy_after(const gxt_copy* cp, const bool* fused)
 			S->s.fb_st_c_used += S->st_pend[tile][0];
 			S->st_pend[tile][0] = 0;
 		}
-		uint32_t w = (uint32_t)(n * bpp);
-		S->m[0].enq(1, cp->dst + dst_b, w, true, 0x80000003, S->t);
-		dst_b += w;
-		S->s.dd_copy_wr += w;
-		if (cp->clear)
+		if (n)
+		{
+			uint32_t w = (uint32_t)(n * bpp);
+			S->m[0].enq(1, cp->dst + dst_b, w, true, 0x80000003, S->t);
+			dst_b += w;
+			S->s.dd_copy_wr += w;
+		}
+		if (cn)
 		{
 			if (whole && c.fb_skip_clear)
 			{
@@ -403,7 +416,7 @@ void gxs_run::copy_after(const gxt_copy* cp, const bool* fused)
 			else
 			{
 				int r = 0;
-				uint32_t b = n * c.fb_bpp;
+				uint32_t b = cn * c.fb_bpp;
 				fb_xfer(fb, c.fb_mem, 0x1800000 + tile * 4096, b, true, 0x80000003, S->t, &r);
 				fb_xfer(fb, c.fb_mem, 0x1C00000 + tile * 4096, b, true, 0x80000003, S->t, &r);
 				(c.fb_mem ? S->s.sd_fb_wr : S->s.dd_fb_wr) += 2 * b;
@@ -520,10 +533,10 @@ void gxs_run::window(const std::vector<uint32_t>& wd, const gxt_copy* cp)
 		j.ld_c = clr || (c.fb_cover && cov_c) ? 0 : tb;
 		j.ld_z = !zen || clr || (c.fb_cover && cov_z) ? 0 : tb;
 		bool whole = false;
-		uint32_t n = cp ? rect_px(*cp, tile, &whole) : 0;
+		uint32_t cn = 0, n = cp ? gxs_copy_px(*cp, tile, &cn, &whole) : 0;
 		j.cp_w = fuse && n ? (uint32_t)(n * bpp) : 0;
 		fused[tile] = fuse && n;
-		bool gone = fused[tile] && cp->clear && whole && c.fb_skip_clear;//copied out , then cleared
+		bool gone = fused[tile] && whole && c.fb_skip_clear;//copied out , then cleared
 		uint32_t dirty = 0;
 		for (int y = 0; y < 32; y++)
 			dirty += pop4(chunks[y] & 15);
@@ -534,7 +547,7 @@ void gxs_run::window(const std::vector<uint32_t>& wd, const gxt_copy* cp)
 			j.st_c = dirty * 8 * c.fb_bpp;
 		j.st_z = gone || !zw ? 0 : tb;
 		//leaving the cleared state (or a partial clear after a fused copy) : both planes go to memory
-		if ((M.tstate[tile] == 1 && (j.st_c || j.st_z)) || (fused[tile] && cp->clear && !gone))
+		if ((M.tstate[tile] == 1 && (j.st_c || j.st_z)) || (fused[tile] && cn && !gone))
 			j.st_c = j.st_z = tb;
 		j.nstate = M.tstate[tile];
 		if (gone)

@@ -124,7 +124,7 @@ int main(int argc, char** argv)
 	gold_file g;
 	if (!gold_open(&g, path))
 	{
-		printf("gold_replay: can't read %s\n", path);
+		gold_open_err(&g, "gold_replay", path);
 		return 2;
 	}
 	gc_config_init(&gc_cfg);

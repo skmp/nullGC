@@ -397,8 +397,19 @@ static int t_golden()
 	gx_be_sw.reset();
 	if (out == tmp)
 	{
+		//another version : refused , w/ the version it has (gold_open_err prints it)
+		FILE* f = fopen(tmp, "r+b");
+		CHECK(f);
+		if (f)
+		{
+			fseek(f, 4, SEEK_SET);
+			fputc(GV_VERSION - 1, f);
+			fclose(f);
+		}
+		CHECK(!gold_open(&g, tmp) && !g.f && g.err);
+		CHECK_EQ(g.hdr[1], GV_VERSION - 1);
 		remove(tmp);
-		FILE* f = fopen(tmp, "rb");
+		f = fopen(tmp, "rb");
 		CHECK(!f);
 		if (f)
 			fclose(f);

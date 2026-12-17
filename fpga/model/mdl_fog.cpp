@@ -345,7 +345,7 @@ u32 mdl_fog_factor(const gx_fog* f, s32 x, s32 ofs_x, u32 z)
 				m = p >> 23 ? p >> 12 : p >> 11;
 				ex = (u32)mdl_clampi((s32)ex + 16 + (s32)kn - 9 + (s32)(p >> 23), 1, 256) - 1;
 			}
-			else//0 works as 1/16
+			else//0 works as 1/4096 , 1/16 of the last bit
 				ex = (u32)mdl_clampi((s32)ex + 16 - 12, 1, 256) - 1;
 		}
 		else

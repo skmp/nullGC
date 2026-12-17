@@ -70,8 +70,8 @@ Then records until the end of the file:
 | 1 | n, payload words |
 | 2 .. n + 1 | payload |
 
-Readers skip types they do not know. The constants are in `src/gc/gx/sw/sw_gold_fmt.h` (the writer and all
-readers share it; no includes).
+Readers refuse a file of another version and print both versions. They skip types they do not know. The
+constants are in `src/gc/gx/sw/sw_gold_fmt.h` (the writer and all readers share it; no includes).
 
 ## 3. Records
 
