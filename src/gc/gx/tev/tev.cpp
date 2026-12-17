@@ -64,13 +64,20 @@ struct tev_ctx
 	u8 aref[2], acmp[2], alogic;
 	u32 zbias, zfmt, zop;
 	tev_sampler* sample;
+	bool fast;
+	u32 used;//stages whose texels are used (an input reads them , the z texture)
+	tev_deps deps;
+	u32 tc_all;//deps.tc w/o skipping : every stage w/ a texture samples
 };
 
 tev_ctx* tev_create()
 {
 	tev_ctx* t = (tev_ctx*)calloc(1, sizeof(tev_ctx));
 	if (t)
+	{
 		t->sample = tex_sample;
+		t->fast = true;
+	}
 	return t;
 }
 
@@ -82,6 +89,61 @@ void tev_destroy(tev_ctx* t)
 void tev_set_sampler(tev_ctx* t, tev_sampler* fn)
 {
 	t->sample = fn ? fn : tex_sample;
+}
+
+void tev_set_fast(tev_ctx* t, bool on)
+{
+	t->fast = on;
+}
+
+void tev_get_deps(const tev_ctx* t, tev_deps* d)
+{
+	*d = t->deps;
+	if (!t->fast || t->sample != tex_sample)
+		d->tc = t->tc_all;
+}
+
+//what the stages read (end of tev_setup) . a stage's texels (tex) only reach its own inputs (color 8 , 9 ,
+//alpha 4) and , at the last stage , the z texture ; a stage w/o texture zeroes tex . its coordinates (st) also
+//reach the next stage w/ add prev . ras is the stage's channel (0 , 1 : the quad's color ; others are bump
+//alpha or 0)
+static void deps_setup(tev_ctx* t)
+{
+	tev_deps* d = &t->deps;
+	d->zop = t->zop == 1 || t->zop == 2 ? t->zop : 0;
+	d->tc = d->ras = 0;
+	d->tex = false;
+	t->used = 0;
+	for (u32 k = 0; k < t->nind; k++)
+	{
+		d->tc |= 1 << t->icoord[k];
+		d->tex = true;
+	}
+	t->tc_all = d->tc;
+	u32 chain = 0;
+	for (u32 si = 0; si < t->n; si++)
+	{
+		const tev_stage* s = &t->s[si];
+		const u8 ci[4] = { s->ca, s->cb, s->cc, s->cd }, ai[4] = { s->aa, s->ab, s->ac, s->ad };
+		bool tex = si == t->n - 1 && d->zop, ras = false;
+		for (u32 k = 0; k < 4; k++)
+		{
+			tex |= ci[k] == 8 || ci[k] == 9 || ai[k] == 4;
+			ras |= ci[k] == 10 || ci[k] == 11 || ai[k] == 5;
+		}
+		if (ras && s->chan < 2)
+			d->ras |= 1 << s->chan;
+		chain = 1 << s->coord | (s->addprev ? chain : 0);
+		if (!s->tex)
+			continue;
+		d->tex = true;
+		t->tc_all |= chain;
+		if (tex)
+		{
+			t->used |= 1 << si;
+			d->tc |= chain;
+		}
+	}
 }
 
 static INLINE s32 sext11(u32 v)
@@ -192,6 +254,59 @@ void tev_setup(tev_ctx* t, const gx_snap* st)
 	t->zbias = bp[BP_ZTEX0] & 0xFFFFFF;
 	t->zfmt = bp[BP_ZTEX1] & 3;
 	t->zop = (bp[BP_ZTEX1] >> 2) & 3;
+	deps_setup(t);
+}
+
+bool tev_flat(const tev_ctx* t, const tex_ctx* tx)
+{
+	if (t->sample != tex_sample || t->nind || t->zop == 1)
+		return false;
+	for (u32 si = 0; si < t->n; si++)
+		if ((t->used >> si & 1) && !tex_map_flat(tx, t->s[si].map))
+			return false;
+	return true;
+}
+
+void tev_touch(const tev_ctx* t, const tex_ctx* tx)
+{
+	for (u32 k = 0; k < t->nind; k++)
+		tex_touch(tx, t->imap[k]);
+	for (u32 si = 0; si < t->n; si++)
+		if (t->s[si].tex)
+			tex_touch(tx, t->s[si].map);
+}
+
+void tev_copy(tev_ctx* d, const tev_ctx* s)
+{
+	memcpy(d, s, sizeof(tev_ctx));
+}
+
+u32 tev_maps(const tev_ctx* t, u8* out)
+{
+	u32 n = 0;
+	for (u32 k = 0; k < t->nind; k++)
+		out[n++] = t->imap[k];
+	for (u32 si = 0; si < t->n; si++)
+		if (t->s[si].tex)
+			out[n++] = t->s[si].map;
+	return n;
+}
+
+bool tev_sampler_default(const tev_ctx* t)
+{
+	return t->sample == tex_sample;
+}
+
+bool tev_resolve(const tev_ctx* t, const tex_ctx* tx)
+{
+	if (t->sample != tex_sample)
+		return false;
+	u8 m[20];
+	u32 n = tev_maps(t, m);
+	for (u32 i = 0; i < n; i++)
+		if (!tex_resolve(tx, m[i]))
+			return false;
+	return true;
 }
 
 u32 tev_fetch_plan(const tev_ctx* t, tev_fetch* out)
@@ -398,6 +513,8 @@ void tev_shade(const tev_ctx* t, const tex_ctx* tx, const gx_quad* in, gx_quad_o
 		memcpy(reg[p], t->reg, sizeof(t->reg));
 	s32 prev_tc[4][2];
 	memset(prev_tc, 0, sizeof(prev_tc));
+	//texels no input reads : the stage just touches its map (tev_set_fast)
+	bool skip = t->fast && t->sample == tex_sample;
 	u8 tex[4][4];
 	memset(tex, 0, sizeof(tex));
 	u32 last_c = 0, last_a = 0;
@@ -455,7 +572,9 @@ void tev_shade(const tev_ctx* t, const tex_ctx* tx, const gx_quad* in, gx_quad_o
 			}
 		}
 
-		if (s->tex)
+		if (s->tex && skip && !(t->used >> si & 1))
+			tex_touch(tx, s->map);
+		else if (s->tex)
 		{
 			u8 raw[4][4];
 			memset(raw, 0, sizeof(raw));

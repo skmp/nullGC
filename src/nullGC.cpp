@@ -8,6 +8,7 @@
 #include "gc/bootrom/boot.h"
 #include "gc/gx/backend.h"
 #include "gc/pe/pe.h"
+#include "platform/plat.h"
 #ifdef NGC_FRONTEND_SDL
 #include "frontend/sdl/sdl_frontend.h"
 #endif
@@ -51,6 +52,9 @@ static void usage()
 	printf("  --gx-trace-frames s:n  trace only after s xfb copies , n of them (0 : to the end)\n");
 	printf("  --gx-golden file    sw backend : write fpga golden vectors there (docs/fpga/GOLDEN.md)\n");
 	printf("  --gx-golden-frames s:n  golden vectors after s xfb copies , n of them (0 : to the end)\n");
+	printf("  --gx-sw-generic     sw backend : no fast paths (the same bits , slower , to check them)\n");
+	printf("  --gx-sw-threads n   sw backend : raster threads (deferred , tile parallel , the same bits) , 1 serial ,\n");
+	printf("                      default the host cpus left after the cpu (and gx) thread , at most 8\n");
 	printf("  --disc image        gcm disc image , boots it when no dol is given\n");
 	printf("  --wav file          write the audio output there\n");
 }
@@ -200,6 +204,13 @@ int main(int argc, char* argv[])
 			cfg->gx_golden = argv[++i];
 		else if (strcmp(a, "--gx-golden-frames") == 0 && more && sscanf(argv[i + 1], "%u:%u", &cfg->gx_golden_skip, &cfg->gx_golden_count) == 2)
 			i++;
+		else if (strcmp(a, "--gx-sw-generic") == 0)
+			cfg->gx_sw_generic = true;
+		else if (strcmp(a, "--gx-sw-threads") == 0 && more && num_arg(argv[i + 1], &n) && n >= 1 && n <= 64)
+		{
+			cfg->gx_sw_threads = (u32)n;
+			i++;
+		}
 		else if (strcmp(a, "--max-cycles") == 0 && more && num_arg(argv[i + 1], &n))
 		{
 			max_cycles = n;
@@ -263,6 +274,17 @@ int main(int argc, char* argv[])
 	{
 		usage();
 		return 2;
+	}
+
+	//sw raster threads : the cpus the cpu thread (and the gx consumer) leave , 1 (serial) w/ 1-2 cpus inline ,
+	//1-3 threaded (mister's 2 cores : the sw backend is a fallback there , serial stays lean) ; at most 8 (a frame
+	//has ~340 tiles , more threads mostly add wake ups : gl2gears runs slower on 8 than on 2)
+	if (!cfg->gx_sw_threads)
+	{
+		u32 nc = plat_cpu_count(), used = cfg->gx_inline ? 1 : 2;
+		cfg->gx_sw_threads = nc > used ? nc - used : 1;
+		if (cfg->gx_sw_threads > 8)
+			cfg->gx_sw_threads = 8;
 	}
 
 	//tests must end , even if they never reach 'b .'

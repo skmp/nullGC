@@ -70,6 +70,7 @@ static void check(const char* what)
 	if (bad)
 		return;
 	nchk++;
+	sw_wait();
 	wg_fb_copy(wfb);
 	const u32 np = GX_EFB_W * GX_EFB_H;
 	u32 first = ~0u, cnt = 0;

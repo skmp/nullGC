@@ -35,6 +35,8 @@ struct gc_config
 	u32 pe_finish_delay;//--pe-finish-delay N : cycles from a draw done taken by the cpu to the pe finish , default PE_FINISH_DELAY
 	const char* gx_golden;//--gx-golden file : fpga golden vectors from the sw renderer (docs/fpga/GOLDEN.md) , 0 = off
 	u32 gx_golden_skip, gx_golden_count;//--gx-golden-frames skip:count : xfb copies before recording , how many it keeps (0 all)
+	bool gx_sw_generic;//--gx-sw-generic : the sw renderer w/o its fast paths (same bits , for comparing them)
+	u32 gx_sw_threads;//--gx-sw-threads n : sw renderer raster threads (deferred , tile parallel) , 0/1 serial ; the frontend's default : host cpus - the cpu (and gx) thread , <= 8
 
 	//di
 	const char* disc_file;//--disc image : gcm image

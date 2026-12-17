@@ -13,7 +13,7 @@ nullGC_headless --gx-inline --frames 31 --gx-trace out.gxt [--gx-trace-frames sk
 gxt_stat out.gxt [--check]
 ```
 
-- `--gx-trace file` writes the trace. Only the `sw` backend (and `sw+webgpu`, which runs it) writes a trace.
+- `--gx-trace file` writes the trace. Only the `sw` backend (and `sw+webgpu`, which runs it) writes a trace. It traces the serial rasterizer: `--gx-trace` turns off the deferred tile-parallel queue (`--gx-sw-threads`).
 - `--gx-trace-frames skip:count` counts frames as XFB copies. Recording starts after `skip` XFB copies and stops after `count` more (0 means to the end). The XFB copy that ends the last recorded frame is in the trace. The render state is written again when recording starts, but the EFB contents at that point are not in the trace.
 - Use `--gx-inline` for a reproducible trace. The threaded GX consumer should give the same records (it gives the same frames), but this has not been checked.
 - `gxt_stat` (built in `fpga/trace/`) prints per-frame counts and checks that the file is consistent. `--check` makes it exit with 1 on any problem.

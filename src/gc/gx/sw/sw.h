@@ -29,5 +29,9 @@ extern u32* sw_efb;
 typedef void sw_shade_fn(const gx_quad* in, gx_quad_out* out);
 extern sw_shade_fn* sw_shade_hook;
 
+//the deferred draws (--gx-sw-threads) are in the efb when this returns : whoever reads sw_efb outside the backend
+//calls (tests , the sw+webgpu compare) . no-op on the serial path
+void sw_wait();
+
 //rgb -> y u v , what efb copies use (xfb , intensity formats) , bt.601 studio range , 8 bit fixed point
 void sw_rgb_yuv(const u8 c[4], u8 yuv[3]);

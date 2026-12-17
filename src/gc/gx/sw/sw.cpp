@@ -29,17 +29,23 @@ static bool sw_init()
 	sw_tev = tev_create();
 	if (!sw_tex || !sw_tev)
 		return false;
+	sw_generic = gc_cfg.gx_sw_generic;
 	if (gc_cfg.gx_trace)
 		sw_trc_open(gc_cfg.gx_trace, gc_cfg.gx_trace_skip, gc_cfg.gx_trace_count);
 	if (gc_cfg.gx_golden)
 		sw_gold_open(gc_cfg.gx_golden, gc_cfg.gx_golden_skip, gc_cfg.gx_golden_count);
+	//the trace / golden vectors record the serial path's order (tiles , quads , texture reads)
+	if (gc_cfg.gx_sw_threads > 1 && !gc_cfg.gx_trace && !gc_cfg.gx_golden && !sw_par_init(gc_cfg.gx_sw_threads))
+		printf("gx: no sw raster threads , drawing serially\n");
 	return true;
 }
 
 static void sw_reset()
 {
+	sw_wait();
 	memset(sw_efb, 0, SW_EFB_WORDS * 4);
 	tex_reset();
+	tex_release();
 	sw_seq_ok = false;
 	sw_trc_reset();
 	if (sw_gold)
@@ -48,6 +54,7 @@ static void sw_reset()
 
 static void sw_term()
 {
+	sw_par_term();
 	sw_trc_close();
 	sw_gold_close();
 	if (sw_tev)
@@ -81,11 +88,22 @@ static void sw_draw(const gx_snap* st, const gx_tri* t, u32 n)
 		sw_trc_draw(st, n);
 	if (sw_gold)
 		sw_gold_draw(st, t, n);
-	sw_raster(t, n);
+	u32 k = 0;
+	if (sw_par)
+	{
+		k = sw_par_draw(st, t, n);
+		if (k == n)
+			return;
+		sw_wait();
+	}
+	sw_raster(t + k, n - k);
 }
 
 static void sw_op(const gx_snap* st, u32 reg)
 {
+	//tmem loads , invalidates change the cache , not what queued draws sample (sw_par.cpp)
+	if (reg == BP_COPY)
+		sw_wait();
 	if (sw_trc || reg == BP_COPY)
 		sw_trc_op(st, reg);
 	if (sw_gold)
@@ -111,6 +129,8 @@ static void sw_op(const gx_snap* st, u32 reg)
 
 static void sw_sync()
 {
+	if (sw_par)
+		sw_par_sync();
 	if (sw_trc)
 		sw_trc_sync();
 	if (sw_gold)
@@ -121,6 +141,7 @@ static u32 sw_peek(u32 x, u32 y, bool z)
 {
 	if (x >= SW_EFB_W || y >= SW_EFB_H)
 		return 0;
+	sw_wait();
 	u32 i = y * SW_EFB_W + x;
 	if (z)
 	{
@@ -147,6 +168,7 @@ static void sw_poke(u32 x, u32 y, bool z, u32 v)
 {
 	if (x >= SW_EFB_W || y >= SW_EFB_H)
 		return;
+	sw_wait();
 	u32 i = y * SW_EFB_W + x;
 	if (sw_trc)
 		sw_trc_efb(x, y, z, true, v);

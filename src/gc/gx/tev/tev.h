@@ -28,6 +28,35 @@ void tev_shade(const tev_ctx* t, const tex_ctx* tx, const gx_quad* in, gx_quad_o
 //texture sampling , tex_sample unless a test installs its own (fake textures w/ known coordinates)
 typedef void tev_sampler(const tex_ctx* t, u32 map, const s32 st[4][2], u32 mask, u8 out[4][4]);
 void tev_set_sampler(tev_ctx* t, tev_sampler* fn);
+//samples w/ tex_sample (no test sampler)
+bool tev_sampler_default(const tev_ctx* t);
+
+//sw fast paths (the same bits as w/o them) :
+//on (default) and sampling w/ tex_sample , a stage whose texels no input reads (nor the z texture) doesn't
+//sample , it tex_touch-es the map instead (the cache sees the same calls) . a test sampler (its calls may be
+//the point , the fpga model's timing) always samples
+void tev_set_fast(tev_ctx* t, bool on);
+//what a quad's output depends on (from tev_setup)
+struct tev_deps
+{
+	u32 tc;//texcoords (bit c) the samples made read : indirect stages , stages whose texels are used (+ add prev chains)
+	u32 ras;//color channels (bit c) an input of a stage reads (ras color / alpha)
+	u32 zop;//z texture : 1 add , 2 replace , else none
+	bool tex;//a tev_shade samples or touches a map
+};
+void tev_get_deps(const tev_ctx* t, tev_deps* d);
+//every pixel w/ the same ras colors gets the same tev output (color , alpha test , z when zop 2) : tex_sample ,
+//no indirect stages , no z texture add , every sampled map tex_map_flat
+bool tev_flat(const tev_ctx* t, const tex_ctx* tx);
+//the cache side of one tev_shade (what it would sample , in its order , tex_touch)
+void tev_touch(const tev_ctx* t, const tex_ctx* tx);
+//the sw deferred queue (sw/sw_par.cpp) : t copied (a tev_shade w/ the copy is one w/ t)
+void tev_copy(tev_ctx* d, const tev_ctx* s);
+//the maps a tev_shade samples or touches , in its order (indirect stages , then stages w/ a texture) , out 20
+u32 tev_maps(const tev_ctx* t, u8* out);
+//every map tev_shade samples or touches has its image w/o the cache changing (tex_resolve) , so tev_shade w/ a
+//tex_copy of tx only reads . false : some map would decode , or a test sampler
+bool tev_resolve(const tev_ctx* t, const tex_ctx* tx);
 
 //sw trace (sw/sw_trace.cpp) : the samples tev_shade makes for a quad , in call order : the indirect stages
 //(ind 1) , then the tev stages w/ a texture . dep : the coordinates depend on an indirect texel (an offset

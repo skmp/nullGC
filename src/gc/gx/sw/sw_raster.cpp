@@ -9,11 +9,28 @@
 //
 //binning : a draw's triangles go into 32x32 efb tiles by their scissored bbox , each tile then runs its
 //triangles in order (the pixel order per pixel is the submission order , same result as no binning)
+//
+//fast paths (sw_ds fast , the same bits as the quad loop , checked against it by gx_swfast_test and
+//--gx-sw-generic) , chosen per prim :
+//  attributes : a quad gets only what its pe / tev reads (z for z test / fog , the color channels a stage
+//    input reads , the texcoords the samples made read , tev_get_deps) ; a color component or z the same at
+//    the 3 vertices is that value at every pixel (setup/ : sum bn_k C / D w/ D = sum bn_k is C ; sum e_k Z / A
+//    is Z where e_k sum to A , checked per pixel : the edge values don't wrap) , no divide
+//  coverage : edge values step per pixel (the same 32 bit sums as gx_px_edges) ; a tile rect whose 4 corners
+//    are in (w/o wrap : the 64 bit edge values there fit 32 bits , so every pixel's does , they're affine)
+//    skips the per pixel test
+//  constant shading (sw_cst , tev_flat + constant ras colors) : the tev runs once a prim ; then the quads only
+//    need z (z test , fog) , or no quads : spans
+//  spans (constant shading , z the same everywhere or unused , and no samples or no early z , so every quad
+//    w/ a pixel on a field line reaches the tev , counted for sw_cst_tev) : each line of the tile rect is
+//    the x range where every edge value is >= its bias (solved in 64 bits , no wrap on the rect) , the
+//    whole line when the rect is in , written by sw_pe_span_c . a pixel reads / writes only its own efb
+//    words , so the order of pixels in a prim doesn't matter , prims still go in order per tile
 #include "sw_int.h"
 #include "gc/gx/setup/setup.h"
 #include "sw_trace.h"
 
-s32 sw_ofs_x, sw_ofs_y;
+bool sw_generic;
 
 static gx_rs r_rs;
 
@@ -23,11 +40,13 @@ static gx_bins r_bins;
 //trace : prims set up in the draw so far , bin batches
 static u32 r_nprim, r_batch;
 
+static sw_fp r_f[SW_BATCH];
+
 void sw_raster_setup(const gx_snap* st)
 {
 	gx_rs_setup(&r_rs, st);
-	sw_ofs_x = r_rs.ofs_x;
-	sw_ofs_y = r_rs.ofs_y;
+	sw_ds0.ofs_x = r_rs.ofs_x;
+	sw_ds0.ofs_y = r_rs.ofs_y;
 }
 
 void sw_raster_term()
@@ -57,8 +76,297 @@ static void quad_attr(const gx_prim* p, gx_quad* q, const s32 e[4][3])
 	}
 }
 
+//the draw's fast path inputs (state set up)
+void sw_fp_setup()
+{
+	sw_ds& s = sw_ds0;
+	s.tev = sw_tev;
+	s.tex = sw_tex;
+	s.fast = !sw_generic && !sw_trc && !sw_shade_hook;
+	tev_set_fast(sw_tev, !sw_generic);
+	if (!s.fast)
+		return;
+	const sw_pe_t& pe = s.pe;
+	tev_get_deps(sw_tev, &s.dep);
+	s.flat = tev_flat(sw_tev, sw_tex);
+	//the rasterized z : read by z tests and fog , and the tev passes it on (but w/ z replace)
+	s.zq = pe.zen || pe.fog.type;
+	//constant shading : early z , then late z / fog w/ the tev's z (replace) or the rasterized one
+	s.zc = (pe.zen && pe.early) || (s.zq && s.dep.zop != 2);
+	s.span = s.flat && !(s.dep.tex && pe.zen && pe.early);
+}
+
+static INLINE s32 clamp255(s32 v)
+{
+	return v < 0 ? 0 : v > 255 ? 255
+	                           : v;
+}
+
+static void fp_prim(const sw_ds* s, const gx_prim* p, sw_fp* f)
+{
+	const tev_deps& d_dep = s->dep;
+	u32 ncol = (p->flags >> GX_PF_NCOL_SH) & 3, ntex = p->flags & GX_PF_NTEX;
+	u32 need = 0;
+	for (u32 c = 0; c < ncol; c++)
+		if (d_dep.ras >> c & 1)
+			need |= 15u << (c * 4);
+	f->cst = 0;
+	memset(f->cv, 0, sizeof(f->cv));
+	for (u32 c = 0; c < ncol; c++)
+		for (u32 j = 0; j < 4; j++)
+			if (p->c[c][j][0] == p->c[c][j][1] && p->c[c][j][0] == p->c[c][j][2])
+			{
+				f->cst |= 1u << (c * 4 + j);
+				f->cv[c][j] = clamp255((p->c[c][j][0] + 128) >> 8);
+			}
+	f->col = need & ~f->cst;
+	f->tc = d_dep.tc & ((1u << ntex) - 1);
+	f->wts = f->col || (f->tc & ~(p->flags >> 8));
+	f->zc = p->z[0] == p->z[1] && p->z[0] == p->z[2];
+	s32 z = (p->z[0] + 8) >> 4;
+	f->zv = z < 0 ? 0 : z > 0xFFFFFF ? 0xFFFFFF
+	                                 : (u32)z;
+	f->kind = FP_QUAD;
+	f->z = s->zq;
+	if (!s->flat || f->col)
+		return;
+	//constant shading : the colors a stage reads are constant (ones past ncol are 0 , like the quads')
+	f->kind = s->span && (f->zc || !s->zc) ? FP_SPAN : FP_CST;
+	f->z = s->zc;
+	memcpy(f->k.clr, f->cv, sizeof(f->cv));
+	f->k.ok = false;
+	f->k.zrep = d_dep.zop == 2;
+}
+
+//64 bit edge values at (x , y) , what gx_px_edges wraps to 32 bits
+static INLINE void edges64(const gx_prim* p, s32 x, s32 y, s64 e[3])
+{
+	for (u32 k = 0; k < 3; k++)
+		e[k] = (s64)p->e[k] + (s64)p->dx[k] * (x - p->x0) + (s64)p->dy[k] * (y - p->y0);
+}
+
+//the rect [x0 , x1] x [y0 , y1] : 0 some edge value wraps , 1 no wrap , 2 no wrap and every pixel in
+static u32 rect_in(const gx_prim* p, s32 x0, s32 y0, s32 x1, s32 y1)
+{
+	bool in = true;
+	for (u32 c = 0; c < 4; c++)
+	{
+		s64 e[3];
+		edges64(p, c & 1 ? x1 : x0, c & 2 ? y1 : y0, e);
+		for (u32 k = 0; k < 3; k++)
+		{
+			if (e[k] != (s32)e[k])
+				return 0;
+			in = in && e[k] >= (s64)(p->bias >> k & 1);
+		}
+	}
+	return in ? 2 : 1;
+}
+
+//z of pixel w/ edge values e
+static INLINE u32 fp_z(const gx_prim* p, const sw_fp* f, const s32 e[3])
+{
+	if (f->zc && (s64)e[0] + e[1] + e[2] == (s64)p->area)
+		return f->zv;
+	return gx_px_z(p, e);
+}
+
+//the attributes the pixels need (quad_attr's , FP_QUAD)
+static void quad_attr_fp(const gx_prim* p, const sw_fp* f, gx_quad* q, const s32 e[4][3])
+{
+	u32 cc = f->cst, tc0 = p->flags >> 8;
+	for (u32 c = 0; c < 2; c++)
+		for (u32 j = 0; j < 4; j++)
+			if (cc >> (c * 4 + j) & 1)
+				for (u32 i = 0; i < 4; i++)
+					q->clr[c][i][j] = f->cv[c][j];
+	for (u32 i = 0; i < 4; i++)
+	{
+		if (f->z)
+			q->z[i] = fp_z(p, f, e[i]);
+		if (!f->wts)
+			continue;
+		s32 bn[3];
+		s32 d = gx_px_weights(p, e[i], bn);
+		for (u32 c = 0; c < 2; c++)
+			for (u32 j = 0; j < 4; j++)
+				if (f->col >> (c * 4 + j) & 1)
+					q->clr[c][i][j] = gx_px_color(p->c[c][j], bn, d);
+		for (u32 t = 0; t < 8; t++)
+		{
+			if (!(f->tc >> t & 1))
+				continue;
+			if (tc0 >> t & 1)
+				q->tc[t][i][0] = q->tc[t][i][1] = 0;
+			else
+				gx_px_tc(p->t[t], bn, p->tsh >> (t * 4) & 15, q->tc[t][i]);
+		}
+	}
+}
+
+//FP_QUAD , FP_CST on the rect (x0 , y0 , x1 , y1)
+static void tile_quads(const sw_ds* s, const gx_prim* p, const sw_fp* f, sw_cst* k, s32 x0, s32 y0, s32 x1, s32 y1)
+{
+	bool all = rect_in(p, x0, y0, x1, y1) == 2;
+	gx_quad q;
+	memset(&q, 0, sizeof(q));
+	for (s32 qy = y0 & ~1; qy <= y1; qy += 2)
+	{
+		s32 er[3];
+		gx_px_edges(p, x0 & ~1, qy, er);
+		for (s32 qx = x0 & ~1; qx <= x1; qx += 2)
+		{
+			s32 e[4][3];
+			u32 mask = 0;
+			for (u32 i = 0; i < 4; i++)
+			{
+				s32 px = qx + GX_QUAD_PX(i), py = qy + GX_QUAD_PY(i);
+				for (u32 k = 0; k < 3; k++)
+					e[i][k] = (s32)((u32)er[k] + (u32)p->dx[k] * GX_QUAD_PX(i) + (u32)p->dy[k] * GX_QUAD_PY(i));
+				bool in = px >= x0 && px <= x1 && py >= y0 && py <= y1 && (all || gx_px_in(p, e[i]));
+				mask |= (u32)in << i;
+			}
+			for (u32 k = 0; k < 3; k++)
+				er[k] = (s32)((u32)er[k] + (u32)p->dx[k] * 2);
+			if (!mask)
+				continue;
+			q.x = qx;
+			q.y = qy;
+			q.mask = mask;
+			if (f->kind == FP_QUAD)
+			{
+				quad_attr_fp(p, f, &q, e);
+				sw_pe_quad_s(s, &q);
+			}
+			else
+			{
+				if (f->z)
+					for (u32 i = 0; i < 4; i++)
+						q.z[i] = fp_z(p, f, e[i]);
+				sw_pe_quad_c(s, &q, k);
+			}
+		}
+	}
+}
+
+//efb line y has its pixels written (BP_FIELD_MASK : bit 1 even lines , 0 odd)
+static INLINE bool line_on(const sw_ds* s, s32 y)
+{
+	return (s->pe.lines >> (~y & 1)) & 1;
+}
+
+//the covered pixels of line y in [x0 , x1] (no wrap there) , false : none
+static bool span(const gx_prim* p, s32 y, s32 x0, s32 x1, s32* l, s32* r)
+{
+	s64 e[3];
+	edges64(p, x0, y, e);
+	s64 a = x0, b = x1;
+	for (u32 k = 0; k < 3; k++)
+	{
+		//e + d t >= bias , t = x - x0 >= 0 : d t >= m
+		s64 d = p->dx[k], m = (s64)(p->bias >> k & 1) - e[k];
+		if (m <= 0)
+		{
+			//in at x0 , d < 0 : t <= -m / -d
+			if (d < 0)
+			{
+				s64 t = x0 + -m / -d;
+				b = t < b ? t : b;
+			}
+		}
+		else
+		{
+			if (d <= 0)
+				return false;
+			s64 t = x0 + (m + d - 1) / d;
+			a = t > a ? t : a;
+		}
+	}
+	*l = (s32)a;
+	*r = (s32)b;
+	return a <= b;
+}
+
+//the deferred queue (sw_par.cpp) : p has a pixel on a field line (lines : sw_pe_t lines) : 1 yes , 0 no , -1 not
+//known (edge values wrap on the bbox) . covered pixels on field lines are what reaches the tev w/o early z
+s32 sw_prim_covered(const gx_prim* p, u32 lines)
+{
+	if (!rect_in(p, p->x0, p->y0, p->x1, p->y1))
+		return -1;
+	for (s32 y = p->y0; y <= p->y1; y++)
+	{
+		s32 l, r;
+		if ((lines >> (~y & 1)) & 1 && span(p, y, p->x0, p->x1, &l, &r))
+			return 1;
+	}
+	return 0;
+}
+
+//FP_SPAN on the rect (x0 , y0 , x1 , y1)
+static void tile_spans(const sw_ds* s, const gx_prim* p, const sw_fp* f, sw_cst* k, s32 x0, s32 y0, s32 x1, s32 y1)
+{
+	u32 in = rect_in(p, x0, y0, x1, y1);
+	if (!in)
+	{
+		tile_quads(s, p, f, k, x0, y0, x1, y1);
+		return;
+	}
+	for (s32 qy = y0 & ~1; qy <= y1; qy += 2)
+	{
+		s32 l[2], r[2];
+		bool any = false;
+		for (u32 i = 0; i < 2; i++)
+		{
+			s32 y = qy + (s32)i;
+			bool on = y >= y0 && y <= y1 && line_on(s, y);
+			if (on && in == 2)
+			{
+				l[i] = x0;
+				r[i] = x1;
+			}
+			else if (!on || !span(p, y, x0, x1, &l[i], &r[i]))
+			{
+				l[i] = 1;
+				r[i] = 0;
+			}
+			any |= l[i] <= r[i];
+		}
+		if (!any)
+			continue;
+		//the quads of the 2 lines that reach the tev (as many as sw_cst_tev needs)
+		u32 n = 0;
+		for (u32 i = 0; i < 2; i++)
+			if (l[i] <= r[i])
+				n += (u32)((r[i] >> 1) - (l[i] >> 1) + 1);
+		if (l[0] <= r[0] && l[1] <= r[1])
+		{
+			s32 a = (l[0] > l[1] ? l[0] : l[1]) >> 1, b = (r[0] < r[1] ? r[0] : r[1]) >> 1;
+			n -= a <= b ? (u32)(b - a + 1) : 0;
+		}
+		for (u32 i = 0; i < n && i < 2; i++)
+			sw_cst_tev(s, k);
+		for (u32 i = 0; i < 2; i++)
+			if (l[i] <= r[i])
+				sw_pe_span_c(s, qy + (s32)i, l[i], r[i], f->zv, k);
+	}
+}
+
+//the part of prim p inside the tile [tx0 , tx1] x [ty0 , ty1] , fast paths
+static void tri_tile_fp(const sw_ds* s, const gx_prim* p, const sw_fp* f, sw_cst* k, s32 tx0, s32 ty0, s32 tx1, s32 ty1)
+{
+	s32 x0 = p->x0 > tx0 ? p->x0 : tx0, x1 = p->x1 < tx1 ? p->x1 : tx1;
+	s32 y0 = p->y0 > ty0 ? p->y0 : ty0, y1 = p->y1 < ty1 ? p->y1 : ty1;
+	if (x0 > x1 || y0 > y1)
+		return;
+	k->n = 0;
+	if (f->kind == FP_SPAN)
+		tile_spans(s, p, f, k, x0, y0, x1, y1);
+	else
+		tile_quads(s, p, f, k, x0, y0, x1, y1);
+}
+
 //the part of prim p inside the tile [tx0 , tx1] x [ty0 , ty1]
-static void tri_tile(const gx_prim* p, s32 tx0, s32 ty0, s32 tx1, s32 ty1)
+static void tri_tile(const sw_ds* s, const gx_prim* p, s32 tx0, s32 ty0, s32 tx1, s32 ty1)
 {
 	s32 x0 = p->x0 > tx0 ? p->x0 : tx0, x1 = p->x1 < tx1 ? p->x1 : tx1;
 	s32 y0 = p->y0 > ty0 ? p->y0 : ty0, y1 = p->y1 < ty1 ? p->y1 : ty1;
@@ -87,14 +395,41 @@ static void tri_tile(const gx_prim* p, s32 tx0, s32 ty0, s32 tx1, s32 ty1)
 			if (sw_trc)
 				sw_trc_quad(&q);
 			else
-				sw_pe_quad(&q);
+				sw_pe_quad_s(s, &q);
 		}
 }
 
 void sw_raster_tile(const gx_prim* p, u32 tile)
 {
 	s32 tx0 = (s32)(tile % GX_TILES_X) * GX_TILE, ty0 = (s32)(tile / GX_TILES_X) * GX_TILE;
-	tri_tile(p, tx0, ty0, tx0 + GX_TILE - 1, ty0 + GX_TILE - 1);
+	sw_fp_setup();
+	if (sw_ds0.fast)
+	{
+		sw_fp f;
+		fp_prim(&sw_ds0, p, &f);
+		tri_tile_fp(&sw_ds0, p, &f, &f.k, tx0, ty0, tx0 + GX_TILE - 1, ty0 + GX_TILE - 1);
+	}
+	else
+		tri_tile(&sw_ds0, p, tx0, ty0, tx0 + GX_TILE - 1, ty0 + GX_TILE - 1);
+}
+
+bool sw_prim(const gx_tri* t, gx_prim* p, sw_fp* f)
+{
+	if (!gx_prim_setup(&r_rs, t, p))
+		return false;
+	if (sw_ds0.fast)
+		fp_prim(&sw_ds0, p, f);
+	return true;
+}
+
+//the tile's sw_cst is the caller's : the memo (k ok) is per tile here , the serial path keeps it for the prim's
+//other tiles , the same values (tev_shade of the same quad)
+void sw_tile_prim(const sw_ds* s, const gx_prim* p, const sw_fp* f, sw_cst* k, s32 tx0, s32 ty0)
+{
+	if (s->fast)
+		tri_tile_fp(s, p, f, k, tx0, ty0, tx0 + GX_TILE - 1, ty0 + GX_TILE - 1);
+	else
+		tri_tile(s, p, tx0, ty0, tx0 + GX_TILE - 1, ty0 + GX_TILE - 1);
 }
 
 static void raster_batch(const gx_tri* t, u32 n)
@@ -104,6 +439,10 @@ static void raster_batch(const gx_tri* t, u32 n)
 		m += gx_prim_setup(&r_rs, &t[i], &r_prim[m]);
 	if (!m || !gx_bin(&r_bins, r_prim, m))
 		return;
+	const sw_ds* s = &sw_ds0;
+	if (s->fast)
+		for (u32 i = 0; i < m; i++)
+			fp_prim(s, &r_prim[i], &r_f[i]);
 	for (u32 b = r_bins.lo; b <= r_bins.hi; b++)
 	{
 		s32 tx0 = (s32)(b % GX_TILES_X) * GX_TILE, ty0 = (s32)(b / GX_TILES_X) * GX_TILE;
@@ -114,7 +453,10 @@ static void raster_batch(const gx_tri* t, u32 n)
 		{
 			if (sw_trc)
 				sw_trc_prim(r_nprim + l[j], &r_prim[l[j]], tx0, ty0, tx0 + GX_TILE - 1, ty0 + GX_TILE - 1);
-			tri_tile(&r_prim[l[j]], tx0, ty0, tx0 + GX_TILE - 1, ty0 + GX_TILE - 1);
+			if (s->fast)
+				tri_tile_fp(s, &r_prim[l[j]], &r_f[l[j]], &r_f[l[j]].k, tx0, ty0, tx0 + GX_TILE - 1, ty0 + GX_TILE - 1);
+			else
+				tri_tile(s, &r_prim[l[j]], tx0, ty0, tx0 + GX_TILE - 1, ty0 + GX_TILE - 1);
 		}
 	}
 	r_nprim += m;
@@ -125,6 +467,7 @@ void sw_raster(const gx_tri* t, u32 n)
 {
 	if (gx_rs_empty(&r_rs))
 		return;
+	sw_fp_setup();
 	r_nprim = r_batch = 0;
 	while (n)
 	{

@@ -33,6 +33,37 @@ void tex_setup(tex_ctx* t, const gx_snap* st);
 //the lod comes from the 4 coords (all 4 are valid coords even for pixels outside mask) ,
 //out[i] = r g b a for the pixels in mask
 void tex_sample(const tex_ctx* t, u32 map, const s32 st[4][2], u32 mask, u8 out[4][4]);
+//the sw fast paths (tev/ , sw/) : a sample w/o the texels , what tex_sample does to the cache (it may decode the
+//map's image , drop the cache) w/o reading it , so skipping a sample whose texels nobody uses keeps the cache
+//(and what a later sample sees) as it was
+void tex_touch(const tex_ctx* t, u32 map);
+//the map gives the same texel for every coordinate : not a usable map (samples read 0) or 1x1 (one level , any
+//wrap/filter/lod reads texel 0 : nearest wraps every index to 0 , linear's 4 taps are that texel , weights
+//summing to 2^14 , (v 2^14 + 2^13) >> 14 = v) . from the regs alone , no decode
+bool tex_map_flat(const tex_ctx* t, u32 map);
+//the sw deferred queue (sw/sw_par.cpp) :
+//tex_resolve : map's image found w/o changing the cache (not a usable map , or its image is cached : a sample only
+//  looks it up) , the map keeps it ; false : a sample would decode it (and maybe drop the cache) , nothing changed
+//tex_copy : a frozen copy of t's map state : its maps sample the images t's maps had (resolved ones) , never the
+//  cache , so samples from it only read (any thread) , and the images stay while the cache drops them (tex_hold)
+//tex_miss_cost : what a sample of map would add to the cache (tex_img_cost , 0 : not a miss) ; tex_room : that
+//  many more bytes fit w/o a miss dropping the cache
+//tex_private : a frozen copy's map w/o its image gets one decoded now (the same bits a miss would decode now) ,
+//  the copy's own ; false : no memory . tex_commit : the copy's own images go into the cache if a sample / touch
+//  used one (what the misses would have done , no drop : tex_room) , else they're freed ; true : used
+//tex_hold : on , images the cache drops are freed at tex_release only (frozen copies may still read them) ,
+//  tex_held : their bytes (not in the cache's , the queue keeps cache + held w/in the budget)
+bool tex_resolve(const tex_ctx* t, u32 map);
+void tex_copy(tex_ctx* d, const tex_ctx* s);
+u32 tex_miss_cost(const tex_ctx* t, u32 map);
+bool tex_room(u64 cost);
+bool tex_private(tex_ctx* d, u32 map);
+bool tex_commit(tex_ctx* d);
+void tex_hold(bool on);
+void tex_release();
+u32 tex_held();
+//bumped whenever the cache drops images (a map resolved before may resolve to another image now)
+u32 tex_epoch();
 
 //sw trace (sw/sw_trace.cpp , off the normal path) : the texels tex_sample reads for the same arguments , as
 //source byte addresses (the texel's byte in its block : the 32 byte block is a >> 5 ; rgba8 : the a r byte ,

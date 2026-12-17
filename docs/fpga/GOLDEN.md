@@ -176,4 +176,5 @@ checks (8 KB per tile) plus INIT and the final check (about 6.5 MB together).
   before the copy, so they compare equal.
 - A capture taken with the threaded GX consumer may see guest RAM at a different time than the renderer did
   (section 1).
-- Only the sw backend records.
+- Only the sw backend records, from its serial rasterizer: `--gx-golden` turns off the deferred tile-parallel
+  queue (`--gx-sw-threads`).
