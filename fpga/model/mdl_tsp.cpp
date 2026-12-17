@@ -1,5 +1,5 @@
-//tsp : a span -> its quads -> attributes of all 4 pixels (mdl_att_*) -> tev (tev_shade , the reference combiner ,
-//its texture samples go to the model's texture unit) -> pe : late z (PEZ prims) , fog , blend / logic ,
+//tsp : a span -> its quads -> attributes of all 4 pixels (mdl_att_*) -> tev (mdl_tev.cpp , its samples go to the texture
+//unit) -> pe : late z (PEZ prims) , fog (the factor : mdl_fog.cpp) , blend / logic ,
 //dst alpha , dither , format encode , write mask merge into the tile buffer (sw_pe.cpp's pixel() , COMMANDS.md 6.6)
 #include "mdl.h"
 
@@ -85,6 +85,7 @@ static INLINE bool ztest(u32 func, u32 z, u32 old)
 	}
 }
 
+//8 bits , used as 0-256
 static INLINE u32 bfac(u32 f, const u8* s, const u8* d, u32 ch, bool src)
 {
 	u32 v;
@@ -93,7 +94,7 @@ static INLINE u32 bfac(u32 f, const u8* s, const u8* d, u32 ch, bool src)
 	case 0:
 		return 0;
 	case 1:
-		return 256;
+		return 255;
 	case 2:
 		v = src ? d[ch] : s[ch];
 		break;
@@ -113,7 +114,13 @@ static INLINE u32 bfac(u32 f, const u8* s, const u8* d, u32 ch, bool src)
 		v = 255 - d[3];
 		break;
 	}
-	return v + (v >> 7);
+	return v;
+}
+
+//v (f + (f >> 7)) : 8x8 and an adder
+static INLINE u32 bmul(u32 v, u32 f)
+{
+	return (u32)mul(MU_PE, v, -8, f, -8) + (f >> 7 ? v : 0);
 }
 
 static INLINE u32 logic(u32 op, u32 s, u32 d)
@@ -176,17 +183,19 @@ static INLINE u32 logic(u32 op, u32 s, u32 d)
 //pe : one pixel (x , y efb) into the tile buffer , f the quad's fog factor (0 : no fog)
 void mdl_pe_px(mdl* m, const mdl_state* s, u32 x, u32 y, const u8* in, u32 f)
 {
+	//fog : s + ((fog - s) f + 128 >> 8) , a 16 bit sum , 8 bit adder
 	u8 sc[4] = { in[0], in[1], in[2], in[3] };
 	for (u32 c = 0; c < 3; c++)
-		sc[c] = (u8)((sc[c] * (256 - f) + s->fog.clr[c] * f + 128) >> 8);
+		sc[c] = (u8)(sc[c] + (u32)(cuts((s32)mul(MU_PE, s->fog.clr[c] - sc[c], 9, f, -9) + 128, 16) >> 8));
 	u32* e = &m->tb_c[(y & 31) * 32 + (x & 31)];
 	u8 d[4], o[4];
 	mdl_efb_dec(s->fmt, *e, d);
 	if (s->blend)
 	{
+		//one 17 bit sum
 		for (u32 c = 0; c < 4; c++)
 		{
-			u32 v = (sc[c] * bfac(s->sf, sc, d, c, true) + d[c] * bfac(s->df, sc, d, c, false)) >> 8;
+			u32 v = cutu(bmul(sc[c], bfac(s->sf, sc, d, c, true)) + bmul(d[c], bfac(s->df, sc, d, c, false)), 17) >> 8;
 			o[c] = (u8)(v > 255 ? 255 : v);
 		}
 	}
@@ -219,9 +228,8 @@ void mdl_pe_px(mdl* m, const mdl_state* s, u32 x, u32 y, const u8* in, u32 f)
 //stages w/ a texture , tev_fetch_plan)
 static const mdl_state* cur_st;
 
-static void sampler(const tex_ctx* t, u32 map, const s32 st[4][2], u32 mask, u8 out[4][4])
+static void sampler(mdl* m, u32 map, const s32 st[4][2], u32 mask, u8 out[4][4])
 {
-	mdl* m = (mdl*)(void*)t;
 	mdl_req r;
 	r.n = r.nmiss = 0;
 	u32 k = (u32)m->qreq.size();
@@ -236,7 +244,6 @@ static void sampler(const tex_ctx* t, u32 map, const s32 st[4][2], u32 mask, u8 
 
 void mdl_tsp_state(mdl_state* s)
 {
-	tev_set_sampler(s->tev, sampler);
 	s->nfetch = tev_fetch_plan(s->tev, s->plan);
 }
 
@@ -287,13 +294,13 @@ double mdl_tsp_span(mdl* m, const mdl_span* sp)
 		u32 fm = (u32)(sp->fm >> (qx * 4)) & 15;
 		bool zt = s->zop == 1 || s->zop == 2;
 		q.mask = s->fog.type && zt ? fm : mask;
-		mdl_att_quad(&m->at, p, qx, sp->row, mask, &q);
+		u32 two = mdl_att_quad(&m->at, p, qx, sp->row, mask, &q);
 		//tev + texture unit
 		m->qreq.clear();
 		gx_quad_out o;
-		tev_shade(s->tev, (const tex_ctx*)(void*)m, &q, &o);
+		mdl_tev_shade(&s->tv, m, sampler, &q, &o);
 		u32 pm = mask & o.mask;
-		u32 ff = s->fog.type ? gx_fog_factor(&s->fog, q.x, s->ofs_x, zt ? o.zf : gx_fog_z(q.zf, fm)) : 0;
+		u32 ff = s->fog.type ? mdl_fog_factor(&s->fog, q.x, s->ofs_x, zt ? o.zf : gx_fog_z(q.zf, fm)) : 0;
 		if (m->hk)
 			for (u32 i = 0; i < 4; i++)
 				if (pm >> i & 1)
@@ -324,7 +331,9 @@ double mdl_tsp_span(mdl* m, const mdl_span* sp)
 				mdl_pe_px(m, s, (u32)(q.x + GX_QUAD_PX(i)), (u32)(q.y + GX_QUAD_PY(i)), o.c[i], ff);
 
 		//timing : front end (attributes , addresses) 1 quad a clock , the texture queue , the tev back end
+		//a divide w/ a second pass holds it for one more
 		double f = m->tsp_f + 1 > sp->t ? m->tsp_f + 1 : sp->t, fi;
+		f += two != 0;
 		double rdy = mdl_tex_time(m, f, &fi);
 		double b0 = m->tsp_b + bc, b1 = fi + m->c.tsp_pipe;
 		double nb = b0 > b1 ? b0 : b1;

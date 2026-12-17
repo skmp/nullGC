@@ -315,6 +315,7 @@ static mdl_state* state_get(mdl* m, u32 hdr)
 	gs.snap.seq = (u32)(m->st_use + 1);
 	tev_setup(tv, &gs.snap);
 	mdl_tsp_state(v);
+	mdl_tev_setup(&v->tv, &gs.snap);
 	for (u32 n = 0; n < 8; n++)
 		mdl_tex_setup(&v->map[n], &gs.snap, n, m);
 	mdl_pe_setup(v, &gs.snap);

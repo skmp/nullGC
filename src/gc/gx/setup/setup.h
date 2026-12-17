@@ -39,11 +39,10 @@
 //a gx_pl / gx_plc is a plane in 2^-15 units at the bbox's first quad : k (the value w/o o) , Sx , Sy , so for quad (i , j) from
 //there v = k + 24 i Sx + 24 j Sy + (o << 14) , all mod 2^64 (mod 2^32 for colors) , >> 15 at the end . (o << 14) is
 //(+-6 (Sx & ~(2^c - 1)) +-6 ..) & ~0x3FFF
-//widths : su 14 bits , deltas 15 + sign , |A| 29 , m 25 + sign , w 25 + sign , nx 52 , slopes up to 2^54 (z , texcoords :
-//an area of 1/144 px2) , 2^37 (colors : stored mod 2^32) . at covered pixels |v| < 2^47 for z and texcoords (the weights'
-//cut can put a sliver's plane 2^31 z units off) , < 2^31 for colors (2^16 levels off at most) , so z needs 48 bit adders ,
-//colors 32 ; texcoords of uncovered pixels (lod) can need 60 on such slivers (64 here) . what the hw does past its own
-//widths isn't known
+//widths (the fewest that give these bits , proven , docs/fpga/COMMANDS.md 6.8 ; w/ the sign) : su 14 , deltas 15 (lines 16) ,
+//A 29 , m 26 , w 25 (lines 26) , nx 49 for z , 33 colors , 50 texcoords . planes at covered pixels : z 46 , colors 30 ,
+//texcoords 47 (the weights' cut can put a sliver's plane 2^29 z units off) ; texcoords of uncovered pixels (lod) 60 . stored
+//in 64 and 32 here . what the hw does past its own widths isn't known
 //
 //texcoords (s/q , t/q in texels , the BP_TC_SCALE size n folded in) : planes of s W , t W and W , W = rcp(w) q (xf_fp.h ; the
 //xf has s t multiplied by rcp(q) already)

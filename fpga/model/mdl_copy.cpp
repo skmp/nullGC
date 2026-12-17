@@ -57,10 +57,11 @@ struct cpy
 
 static void rgb_yuv(const u8 c[4], u8 yuv[3])
 {
+	//16 bit sums
 	s32 r = c[0], g = c[1], b = c[2];
-	yuv[0] = (u8)((66 * r + 129 * g + 25 * b + 4224) >> 8);
-	yuv[1] = (u8)((112 * b - 38 * r - 74 * g + 32896) >> 8);
-	yuv[2] = (u8)((112 * r - 94 * g - 18 * b + 32896) >> 8);
+	yuv[0] = (u8)(cutu((u32)(66 * r + 129 * g + 25 * b + 4224), 16) >> 8);
+	yuv[1] = (u8)(cutu((u32)(112 * b - 38 * r - 74 * g + 32896), 16) >> 8);
+	yuv[2] = (u8)(cutu((u32)(112 * r - 94 * g - 18 * b + 32896), 16) >> 8);
 }
 
 static INLINE u32 src_z(cpy* c, s32 x, s32 y)
@@ -98,7 +99,8 @@ static void filt(cpy* c, s32 x, s32 y, u8 o[4])
 	src_c(c, x, yn, n);
 	for (u32 i = 0; i < 3; i++)
 	{
-		u32 v = ((p[i] * c->wp + o[i] * c->wc + n[i] * c->wn) >> 6) & 511;
+		//coefficients 7 8 7 bits , the sum keeps 15 (the measured & 511)
+		u32 v = cutu((u32)(mul(MU_CP, p[i], -8, c->wp, -7) + mul(MU_CP, o[i], -8, c->wc, -8) + mul(MU_CP, n[i], -8, c->wn, -7)), 15) >> 6;
 		o[i] = (u8)(v > 255 ? 255 : v);
 	}
 }
@@ -140,16 +142,12 @@ static u32 copy_xfb(cpy* c, const gx_snap* st, u32 ctrl)
 		if (!s)
 			s = 256;
 	}
-	u32 oh = (h - 1) * 256 / s + 1;
 	u32 pw = (w + 1) & ~1u;
-	for (u32 i = 0; i < oh; i++)
+	//the line position n s , 19 bits : the stop test reads the next one , up to 2^18 and more for 1024 lines
+	for (u32 pos = 0, la = dst; pos <= (h - 1) << 8; pos = cutu(pos + s, 19), la += stride)
 	{
 		//2 lines of the source , lerped
-		u32 t = i * s, l0 = t >> 8, l1 = l0 + 1;
-		l0 = l0 < h ? l0 : h - 1;
-		l1 = l1 < h ? l1 : h - 1;
-		t &= 255;
-		u32 la = dst + i * stride;
+		u32 t = pos & 255, l0 = pos >> 8, l1 = l0 + 1 < h ? l0 + 1 : l0;
 		if (!mdl_ram_ok(m, la, pw * 2))
 			break;
 		for (u32 x = 0; x < pw; x += 2)
@@ -158,7 +156,7 @@ static u32 copy_xfb(cpy* c, const gx_snap* st, u32 ctrl)
 			xfb_pair(c, x, c->y0 + (s32)l0, a);
 			xfb_pair(c, x, c->y0 + (s32)l1, b);
 			for (u32 k = 0; k < 4; k++)
-				m->ram[la + x * 2 + k] = (u8)((a[k] * (256 - t) + b[k] * t + 128) >> 8);
+				m->ram[la + x * 2 + k] = (u8)(a[k] + (u32)((mul(MU_CP, b[k] - a[k], 9, t, -8) + 128) >> 8));
 		}
 		wr += pw * 2;
 	}

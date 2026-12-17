@@ -121,7 +121,7 @@ void mdl_isp_prim(mdl* m, u32 pi)
 		//field mask : bit 1 even rows , bit 0 odd rows
 		if (!(lines & ((y & 1) ? 1 : 2)))
 			continue;
-		u32 lz[32], in = mdl_walk_row(&w, p, lz);
+		u32 lz[32], in = mdl_walk_row(&w, lz);
 		for (s32 x = x0; x <= x1; x++)
 		{
 			if (!(in >> (x - X0) & 1))

@@ -55,9 +55,9 @@ fn rs_zclamp(v: vec2<u32>) -> u32 {
 	let z = select((v.x >> 15u) | (v.y << 17u), 0xFFFFFFu, v.y >= 0x80u);
 	return select(z, 0u, l_isneg(v));
 }
-//gx_fz_clamp , 48 bits
+//gx_fz_clamp , 46 bits
 fn rs_fzclamp(v: vec2<u32>) -> u32 {
-	return rs_zclamp(vec2<u32>(v.x, bitcast<u32>(bitcast<i32>(v.y << 16u) >> 16u)));
+	return rs_zclamp(vec2<u32>(v.x, bitcast<u32>(bitcast<i32>(v.y << 18u) >> 18u)));
 }
 //z of the 4 pixels , gx_pl_ofs + gx_z_clamp , and the fog's (gx_fz_set)
 fn rs_z(p: u32, n: vec2<i32>) {

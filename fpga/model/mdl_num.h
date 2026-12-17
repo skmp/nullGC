@@ -12,13 +12,19 @@ enum
 	MU_ISP,//walker start : per prim and tile
 	MU_ATT,//attribute start : per prim and tile w/ spans
 	MU_DIV,//texcoord divide : per pixel
+	MU_TEX,//texture filter
+	MU_IND,//indirect matrices
+	MU_TEV,//combiner
+	MU_FOG,//fog factor : per quad
+	MU_PE,//fog and blend of the colors
+	MU_CP,//copies
 	MU_N
 };
 struct mdl_mstat
 {
 	u64 n[MU_N][2];//18x18 , 27x27
 	u32 wide;//operands that didn't fit
-	u64 sb[2][51];//the divide's s / t operand : signed bits it needed , [pixel not covered]
+	u64 div[2][2];//divides by [pixel not covered][second pass]
 };
 extern mdl_mstat mdl_ms;
 
@@ -36,19 +42,29 @@ static INLINE s64 mul(u32 u, s64 a, s32 wa, s64 b, s32 wb)
 	return (s64)((u64)a * (u64)b);
 }
 
-//the low w bits of a two's complement v times b (wb bits) , 27 bits of v at a time
+//the low w bits (48 at most) of a two's complement v times b (wb bits) : 27 + 18 bits of v . a rest of up to 3 bits is
+//rows of adders (only b mod 8 counts there)
 static INLINE u64 mulw(u32 u, u64 v, u32 w, s64 b, s32 wb)
 {
-	u64 r = 0;
-	for (u32 i = 0; i < w; i += 27)
-	{
-		u32 n = w - i < 27 ? w - i : 27;
-		r += (u64)mul(u, (s64)(v >> i & (((u64)1 << n) - 1)), -(s32)n, b, wb) << i;
-	}
-	return r;
+	v &= ~(u64)0 >> (64 - w);
+	if (w <= 27)
+		return (u64)mul(u, (s64)v, -(s32)w, b, wb);
+	u32 n = w - 27 < 18 ? w - 27 : 18;
+	u64 r = (u64)mul(u, (s64)(v & 0x7FFFFFF), -27, b, wb);
+	r += (u64)mul(u, (s64)(v >> 27 & 0x3FFFF), -(s32)n, b, wb) << 27;
+	return r + ((v >> 45) * ((u64)b & 7) << 45);
 }
 
 static INLINE s64 mdl_sx(u64 v, u32 w)
 {
 	return (s64)(v << (64 - w)) >> (64 - w);
+}
+//a value kept in w bits , signed / unsigned : what doesn't fit is lost , so a width that's too small gives other pixels
+static INLINE s32 cuts(s32 v, u32 w)
+{
+	return (s32)((u32)v << (32 - w)) >> (32 - w);
+}
+static INLINE u32 cutu(u32 v, u32 w)
+{
+	return v & ~0u >> (32 - w);
 }

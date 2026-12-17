@@ -39,10 +39,10 @@ u32 gx_fog_factor(const gx_fog* f, s32 x, s32 ofs_x, u32 z);
 //center w/o it
 #define GX_FZ_C 4
 #define GX_FZ_FLOOR 5
-//the plane is 48 bits (setup.h : covered pixels fit , the center of a sliver's quad that isn't full may wrap)
+//the plane is 46 bits (setup.h : covered pixels fit , the center of a sliver's quad that isn't full may wrap (*))
 static INLINE u32 gx_fz_clamp(u64 v)
 {
-	return gx_z_clamp((s64)(v << 16) >> 16);
+	return gx_z_clamp((s64)(v << 18) >> 18);
 }
 //c the quad's value w/o the pixel offsets o (gx_pl_ofs)
 static INLINE void gx_fz_set(u32 zf[6], s64 c, const s64 o[4])

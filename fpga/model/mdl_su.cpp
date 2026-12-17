@@ -35,13 +35,20 @@ static su_f fdec(f32 v)
 	return { (b >> 31) != 0, (b & 0x7FFFFF) | 0x800000, (s32)x - 150 };
 }
 
-//1/a , a 25 bits : the table (9x8) , a newton step in two products (25x16 , 27x16) . sh 14 : the xf's , 13 : the setup's
+//1/a , a 25 bits : the table (64x14 , the slope is the difference of two entries , 16384 after the last , 9x8) , a newton step
+//on the residual : d = floor((2^39 - 1 - a g) / 2^sh) is small (14 bits signed , the setup's 15) , so only bits sh .. 27 of a g
+//count (25x15) and g (2^(39 - sh) + d) is a shift and a 15x15 . sh 14 : the xf's , 13 : the setup's
 static u32 rcp(u32 u, u32 a, u32 sh)
 {
-	u32 f = (a >> 10) - 16384;
-	u32 g = (gx_rcp_tab[f >> 8][0] * 256u - (u32)mul(u, gx_rcp_tab[f >> 8][1], -9, f & 255, -8)) >> 8;
-	u64 c = (((u64)1 << 40) - 1 - (u64)mul(u, a, -25, g, -16)) >> sh;
-	return (u32)((u64)mul(u, (s64)c, -27, g, -16) >> 16);
+	u32 f = (a >> 10) - 16384, i = f >> 8, b = gx_rcp_tab[i][0], s = b - (i < 63 ? gx_rcp_tab[i + 1][0] : 16384);
+	u32 g = (b * 256u - (u32)mul(u, s, -9, f & 255, -8)) >> 8;
+	s32 d = cuts((s32) ~(u32)mul(u, a, -25, g, -15), 28) >> sh;
+	return (g << (23 - sh)) + (u32)(s32)(mul(u, d, sh == 14 ? 14 : 15, g, -15) >> 16);
+}
+
+u32 mdl_rcp25(u32 a, bool su)
+{
+	return rcp(MU_SU, a, su ? 13 : 14);
 }
 
 //the xf's 1/w and product on floats (xf_fp.h)
@@ -90,16 +97,16 @@ static f32 f_mul(u32 u, f32 a, f32 b)
 struct su_t
 {
 	s32 x0, y0, ex;
-	s64 w[4];//26 bits signed
+	s64 w[4];//25 bits signed , 26 for lines
 	s32 qx, qy;
 };
 
-//slopes : d 27 bits , four products . n fraction bits under 2^-15 : 16 for the colors
-static void slopes(const su_t* t, u32 u, const s32 q[3], s32 wd, s32 n, s64* sx, s64* sy)
+//slopes : d 27 bits , four products , sums of ws bits . n fraction bits under 2^-15 : 16 for the colors
+static void slopes(const su_t* t, u32 u, const s32 q[3], s32 wd, u32 ws, s32 n, s64* sx, s64* sy)
 {
 	s64 d1 = (s64)q[1] - q[0], d2 = (s64)q[2] - q[0];
-	*sx = shr(mul(u, d1, wd, t->w[0], 26) + mul(u, d2, wd, t->w[1], 26), t->ex - 5 - n);
-	*sy = shr(mul(u, d1, wd, t->w[2], 26) + mul(u, d2, wd, t->w[3], 26), t->ex - 5 - n);
+	*sx = shr(mdl_sx((u64)(mul(u, d1, wd, t->w[0], 26) + mul(u, d2, wd, t->w[1], 26)), ws), t->ex - 5 - n);
+	*sy = shr(mdl_sx((u64)(mul(u, d1, wd, t->w[2], 26) + mul(u, d2, wd, t->w[3], 26)), ws), t->ex - 5 - n);
 }
 //a constant : the plane from v0 to the first quad's anchor (cx , cy : 16 bits) , less the bits the floor to 2^-1 at v0 drops
 //(the low 14 of Sx x0 + Sy y0 + r)
@@ -107,7 +114,7 @@ static u64 konst(const su_t* t, u32 u, s32 q0, u64 sx, u64 sy, u64 r, bool tc, u
 {
 	s32 cx = (tc ? 12 * (t->qx & ~1) + 6 : 12 * (t->qx | 1)) - t->x0, cy = (tc ? 12 * (t->qy & ~1) + 6 : 12 * (t->qy | 1)) - t->y0;
 	u32 lo = (u32)mul(u, sx & 0x3FFF, -14, t->x0 & 0x3FFF, -14) + (u32)mul(u, sy & 0x3FFF, -14, t->y0 & 0x3FFF, -14) + (u32)r;
-	u64 c = w == 32 ? (u64)mul(u, sx & 0xFFFF, -16, cx, 16) + ((u64)mul(u, (s16)(sx >> 16), 16, cx, 16) << 16) + (u64)mul(u, sy & 0xFFFF, -16, cy, 16) + ((u64)mul(u, (s16)(sy >> 16), 16, cy, 16) << 16)
+	u64 c = w <= 32 ? (u64)mul(u, sx & 0xFFFF, -16, cx, 16) + ((u64)mul(u, (s16)(sx >> 16), 16, cx, 16) << 16) + (u64)mul(u, sy & 0xFFFF, -16, cy, 16) + ((u64)mul(u, (s16)(sy >> 16), 16, cy, 16) << 16)
 	                : mulw(u, sx, w, cx, 16) + mulw(u, sy, w, cy, 16);
 	return ((u64)(s64)q0 << 15) + c - r - ((0 - lo) & 0x3FFF);
 }
@@ -120,21 +127,21 @@ static void put64(u32 o[2], u64 v)
 static void plane(const su_t* t, u32 u, const s32 q[3], bool tc, gx_pl* o)
 {
 	s64 sx, sy;
-	u32 w = tc ? 64 : MDL_ZW;
-	slopes(t, u, q, tc ? 27 : 25, 0, &sx, &sy);
-	//z : 48 bits are kept , sign extended in the record
+	u32 w = tc ? MDL_TW : MDL_ZW;
+	slopes(t, u, q, tc ? 27 : 25, tc ? 50 : 49, 0, &sx, &sy);
+	//texcoords : the whole slopes , the uncovered pixels' offsets need them
 	put64(o->k, (u64)mdl_sx(konst(t, u, q[0], (u64)sx, (u64)sy, 0, tc, w), w));
-	put64(o->sx, (u64)mdl_sx((u64)sx, w));
-	put64(o->sy, (u64)mdl_sx((u64)sy, w));
+	put64(o->sx, (u64)(tc ? sx : mdl_sx((u64)sx, w)));
+	put64(o->sy, (u64)(tc ? sy : mdl_sx((u64)sy, w)));
 }
 static void plane_c(const su_t* t, const s32 q[3], gx_plc* o)
 {
 	s64 fx, fy;
-	slopes(t, MU_SU_C, q, 9, 16, &fx, &fy);
+	slopes(t, MU_SU_C, q, 9, 33, 16, &fx, &fy);
 	s64 r = (mul(MU_SU_C, fx & 0xFFFF, -16, t->x0, 16) + mul(MU_SU_C, fy & 0xFFFF, -16, t->y0, 16) + 0xFFFF) >> 16;
-	o->sx = (s32)(fx >> 16);
-	o->sy = (s32)(fy >> 16);
-	o->k = (s32)konst(t, MU_SU_C, q[0], (u64)(s64)o->sx, (u64)(s64)o->sy, (u64)r, false, 32);
+	o->sx = cuts((s32)(fx >> 16), MDL_CW);
+	o->sy = cuts((s32)(fy >> 16), MDL_CW);
+	o->k = cuts((s32)konst(t, MU_SU_C, q[0], (u64)(s64)o->sx, (u64)(s64)o->sy, (u64)r, false, MDL_CW), MDL_CW);
 }
 
 //one component of a texcoord : s n (25x17) , wrapped to 38 bits as T n of setup.h is , w : 1/w q , 25 bits and a sign ->
@@ -225,8 +232,7 @@ bool mdl_su_prim(const gx_rs* rs, const gx_tri* t, gx_prim* p)
 	const u32 u = MU_SU;
 	memset(p, 0, sizeof(*p));
 	s32 x[3] = { v[0].x, v[1].x, v[2].x }, y[3] = { v[0].y, v[1].y, v[2].y };
-	//30 bits signed
-	s32 area = (s32)(mul(u, x[1] - x[0], 16, y[2] - y[0], 16) - mul(u, x[2] - x[0], 16, y[1] - y[0], 16));
+	s32 area = cuts((s32)(mul(u, x[1] - x[0], 16, y[2] - y[0], 16) - mul(u, x[2] - x[0], 16, y[1] - y[0], 16)), 29);
 	if (!area)
 		return false;
 	s32 x0 = x[0], x1 = x[0], y0 = y[0], y1 = y[0];
@@ -261,7 +267,7 @@ bool mdl_su_prim(const gx_rs* rs, const gx_tri* t, gx_prim* p)
 	su.w[3] = mul(u, x[1] - x[0], 16, m, 26) >> 15;
 	su.qx = (p->x0 & ~1) + rs->ofs_x;
 	su.qy = (p->y0 & ~1) + rs->ofs_y;
-	//edges : v1 , v2 swapped when the area is negative
+	//edges : v1 , v2 swapped when the area is negative . the three add up to |area|
 	s32 rx = (p->x0 + rs->ofs_x) * GX_SU_ONE + GX_SU_HALF, ry = (p->y0 + rs->ofs_y) * GX_SU_ONE + GX_SU_HALF;
 	for (u32 k = 0; k < 3; k++)
 	{
@@ -269,7 +275,7 @@ bool mdl_su_prim(const gx_rs* rs, const gx_tri* t, gx_prim* p)
 		//edge k goes from the vertex after k to the one before it
 		u32 b = k && area < 0 ? 3 - k : k, i = next[area < 0][b], j = next[area > 0][b];
 		s32 dx = x[j] - x[i], dy = y[j] - y[i];
-		p->e[k] = (s32)(u32)(mul(u, dx, 16, ry - y[i], 16) - mul(u, dy, 16, rx - x[i], 16));
+		p->e[k] = k < 2 ? (s32)(mul(u, dx, 16, ry - y[i], 16) - mul(u, dy, 16, rx - x[i], 16)) : (s32)(a - (u32)p->e[0] - (u32)p->e[1]);
 		p->dx[k] = -dy * GX_SU_ONE;
 		p->dy[k] = dx * GX_SU_ONE;
 		p->bias |= (u32) !(dy < 0 || (dy == 0 && dx > 0)) << k;
