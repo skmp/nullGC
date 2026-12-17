@@ -17,7 +17,7 @@ On 2026-12-17 a token interrupt and a draw done were sent with both enables on a
 | write what is read, with bit 2 set | 0x0003 | 0x00010501 |
 | write what is read, with bit 3 set | 0x0003 | 0x00010101 |
 
-A second run without the two steps in the middle gave the same values for the others. Each sequence ran once.
+A second run without the two steps in the middle gave the same values for the others. `hw-tests/wii/pe.py` ran both again later the same day, with the same enables and PI lines at every step.
 
 So:
 
@@ -27,7 +27,7 @@ So:
 
 ## Repeating it
 
-`hw-tests/wii/pe.py` runs these two sequences, and four more that follow from the rules but were not part of the measurement: one enable at a time, the finish acknowledged first, acknowledging while disabled, and writing the value back unchanged. The output labels them `wii` and `rule`. The script was written after the measurement and **has not run on a Wii yet**, because the monitor had stopped answering. ctest runs it on nullGC (`wii_pe`).
+`hw-tests/wii/pe.py` runs these two sequences, and four more that were predicted from the rules first: one enable at a time, the finish acknowledged first, acknowledging while disabled, and writing the value back unchanged. The output labels them `wii` and `rule`. All six ran on the Wii once and every step came out as predicted. ctest runs the script on nullGC (`wii_pe`).
 
 The hw-tests `gx_fifo` and `gx_pe_irq` check the same behaviour, with the interrupts really taken. They have never passed on a Wii, see `hw-tests/README.md`.
 

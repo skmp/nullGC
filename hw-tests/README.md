@@ -85,5 +85,5 @@ Load the DOL with any DOL loader (Swiss, an SD Gecko, etc). It runs with no OS a
 - `NGC_HW_WII` links the tests at 0x80004000 (IOS keeps writing to 0x800031A0) and makes them return to the monitor. nullGC runs the normal build.
 - `sys_tau` expects other values there: the Wii's CPU has the thermal registers but no sensor, so TIN stays 0.
 - All the `smoke_*`, `int_*`, `br_*`, `ext_*`, `ls_*`, `sys_*`, `fp_*` and `ps_*` tests pass on a Wii.
-- The `gx_*` and the phase 3 tests do not pass there yet. The last try of `gx_fifo` failed, and `gx_pe_irq` hung the console. The cause is not known. The PE register's behaviour itself was measured separately, see `docs/hw/PE.md`. `wii/pe.py` repeats that, but has not run on a Wii yet.
+- The `gx_*` and the phase 3 tests do not pass there yet. The last try of `gx_fifo` failed, and `gx_pe_irq` hung the console. The cause is not known. The PE register's behaviour itself was measured separately, see `docs/hw/PE.md`. `wii/pe.py` repeats that, and passes on a Wii.
 - `fp_vec.inc` and `fp_mem.inc` hold operands and the results a Wii gave for them. `docs/hw/FPU.md` describes the rules behind them.

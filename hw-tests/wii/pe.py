@@ -13,7 +13,7 @@ TOKEN, FINISH = 0x200, 0x400
 BOTH = TOKEN | FINISH
 
 #(step , isr , pi lines)
-#wii : a wii gave these (docs/hw/PE.md) , rule : what follows from them , not run on one yet
+#wii : a wii gave these (docs/hw/PE.md) , rule : what follows from them , predicted first , then a wii gave the same
 SEQ = {
 	"wii , acks": ((RD, 3, BOTH), (OR | 4, 3, FINISH), (OR | 8, 3, 0)),
 	"wii , disabled between": ((RD, 3, BOTH), (0, 0, 0), (3, 3, BOTH), (OR | 4, 3, FINISH), (OR | 8, 3, 0)),
