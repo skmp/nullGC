@@ -9,7 +9,7 @@
 //readers skip types they don't know
 
 #define GV_MAGIC 0x56474E4E//"NNGV"
-#define GV_VERSION 2//2 : plane prim records
+#define GV_VERSION 3//2 : plane prim records , 3 : GV_ISP_EARLY , no subtract
 
 enum
 {
@@ -92,6 +92,7 @@ enum
 #define GV_ISP_PEZ 0x4000
 #define GV_ISP_READS_DST 0x8000
 #define GV_ISP_ATRIV 0x10000
+#define GV_ISP_EARLY 0x20000//early z : the fog counts the pixels left after the depth test
 
 //state groups (COMMANDS.md 5.5) : bp address per word , GV_PAD pad words (raw 0xFF000000)
 #define GV_PAD 0xFF
@@ -179,13 +180,13 @@ static inline unsigned gv_isp_word(const unsigned* bp)
 	unsigned zm = bp[0x40], bm = bp[0x41], pc = bp[0x43];
 	unsigned zen = zm & 1, early = (pc >> 6) & 1, zop = (bp[0xF5] >> 2) & 3, fmt = pc & 7;
 	bool atriv = gv_atriv(bp[0xF3]);
-	bool blend = bm & 1, logic = (bm >> 1) & 1, sub = (bm >> 11) & 1;
+	bool blend = bm & 1, logic = (bm >> 1) & 1;
 	unsigned df = (bm >> 5) & 7, sf = (bm >> 8) & 7, lop = (bm >> 12) & 15;
-	bool rd = blend ? (sub || df != 0 || sf == 2 || sf == 3 || sf == 6 || sf == 7)
+	bool rd = blend ? (df != 0 || sf == 2 || sf == 3 || sf == 6 || sf == 7)
 	                : (logic && lop != 0 && lop != 3 && lop != 12 && lop != 15);
 	bool ispz = zen && (early || (atriv && zop == 0));
 	bool pez = zen && !ispz;
 	bool noshade = gv_wmask(pc, bm) == 0 && !pez;
 	bool batch = !rd && atriv && !pez && !noshade;
-	return zen | ((zm >> 1) & 7) << GV_ISP_ZFUNC_SH | (zm & 0x10) | (ispz ? GV_ISP_ISPZ : 0) | (fmt == 2 ? GV_ISP_Z16 : 0) | (bp[0x44] & 3) << GV_ISP_LINES_SH | fmt << GV_ISP_FMT_SH | (batch ? GV_ISP_BATCH : 0) | (noshade ? GV_ISP_NOSHADE : 0) | (pez ? GV_ISP_PEZ : 0) | (rd ? GV_ISP_READS_DST : 0) | (atriv ? GV_ISP_ATRIV : 0);
+	return zen | ((zm >> 1) & 7) << GV_ISP_ZFUNC_SH | (zm & 0x10) | (ispz ? GV_ISP_ISPZ : 0) | (fmt == 2 ? GV_ISP_Z16 : 0) | (bp[0x44] & 3) << GV_ISP_LINES_SH | fmt << GV_ISP_FMT_SH | (batch ? GV_ISP_BATCH : 0) | (noshade ? GV_ISP_NOSHADE : 0) | (pez ? GV_ISP_PEZ : 0) | (rd ? GV_ISP_READS_DST : 0) | (atriv ? GV_ISP_ATRIV : 0) | (early ? GV_ISP_EARLY : 0);
 }

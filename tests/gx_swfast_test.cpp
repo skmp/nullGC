@@ -133,7 +133,13 @@ static void state()
 		bp(BP_FOG0, rnd() & 0xFFFFF);
 		bp(BP_FOG0 + 1, rnd() & 0xFFFFFF);
 		bp(BP_FOG0 + 2, rn(32));
-		bp(BP_FOG0 + 3, (rnd() & 0x1FFFFF) | (2 + rn(6)) << 21);
+		bp(BP_FOG0 + 3, (rnd() & 0x1FFFFF) | (1 + rn(7)) << 21);
+		if (rb(60))
+		{
+			//a ramp over all of z , so each quad's z and K show
+			bp(BP_FOG0, 127 << 11 | rn(2048));
+			bp(BP_FOG0 + 3, rnd() % (125 << 11) | 1 << 20 | (1 + rn(7)) << 21);
+		}
 		bp(BP_FOG_RANGE, rnd() & 0x7FF);
 		for (u32 i = 0; i < 5; i++)
 			bp(BP_FOG_RANGE_K + i, rnd() & 0xFFFFFF);
@@ -506,7 +512,7 @@ static void t_copy()
 		bp(BP_CLEAR_AR, rnd() & 0xFFFF);
 		bp(BP_CLEAR_GB, rnd() & 0xFFFF);
 		bp(BP_CLEAR_Z, rnd() & 0xFFFFFF);
-		u32 ctrl = (rnd() & 3) | rn(3) << 7 | (rb(30) ? 1 << 11 : 0);
+		u32 ctrl = (rnd() & 3) | rn(4) << 7 | (rb(30) ? 1 << 11 : 0);
 		u32 lines, stride;
 		if (rb(40))
 		{
@@ -525,7 +531,7 @@ static void t_copy()
 		else
 		{
 			u32 tf = rn(16);
-			ctrl |= (tf & 7) << 4 | (tf >> 3) << 3 | (rb(50) ? 1 << 9 : 0) | (rb(30) ? 1 << 15 : 0);
+			ctrl |= (tf & 7) << 4 | (tf >> 3) << 3 | (rb(50) ? 1 << 9 : 0) | (rb(30) ? 1 << 15 : 0) | (rb(30) ? 1 << 16 : 0);
 			u32 ow = ctrl & 1 << 9 ? (w + 1) >> 1 : w, oh = ctrl & 1 << 9 ? (h + 1) >> 1 : h;
 			stride = ((ow + 3) / 4) * 64;
 			lines = (oh + 3) / 4;

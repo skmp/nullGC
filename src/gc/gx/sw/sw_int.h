@@ -4,6 +4,7 @@
 #include "gc/gx/tex/tex.h"
 #include "gc/gx/tev/tev.h"
 #include "gc/gx/setup/setup.h"
+#include "gc/gx/setup/fog.h"
 
 //sw renderer internals (raster sw_raster.cpp , pe sw_pe.cpp , efb copies sw_copy.cpp , glue sw.cpp)
 
@@ -26,13 +27,13 @@ struct sw_pe_t
 	bool z16;//rgb565_z16 : 16 bit z
 	bool zen, zupd, early;
 	u32 zfunc;
-	bool blend, logic, sub, dither;
+	bool blend, logic, dither;
 	u32 sf, df, lop;
 	u32 wmask;//efb color bits a pixel write may change (color/alpha update , format)
 	bool dsta;
 	u8 dsta_v;
 	u32 lines;//field mask , bit 0 odd lines , bit 1 even
-	gx_fog fog;//setup/ , fog.type 0 : off
+	gx_fog fog;//setup/fog.h , fog.type 0 : off
 	bool plain;//no fog , blend , logic op , dither : a pixel is its tev color (+ dst alpha) encoded
 };
 
@@ -78,15 +79,16 @@ struct sw_cst
 	u8 c[4];
 	bool pass;//alpha test
 	bool zrep;//z texture replace : z for late z / fog
-	u32 z;
+	u32 z, zf;//zf : for the fog
 	u32 v;//c encoded (BP_PE_CTRL format , dst alpha) , for plain pixels
 };
 //one more quad reached the tev
 void sw_cst_tev(const sw_ds* s, sw_cst* k);
 //sw_pe_quad w/ the tev's result from k
 void sw_pe_quad_c(const sw_ds* s, gx_quad* q, sw_cst* k);
-//pixels xl..xr of efb line y (covered , on a field line) in one prim of k , z the rasterized z , k->ok
-void sw_pe_span_c(const sw_ds* s, s32 y, s32 xl, s32 xr, u32 z, const sw_cst* k);
+//pixels xl..xr of efb line y (covered , on a field line) in one prim of k , z the rasterized z , zf the
+//fog's , k->ok
+void sw_pe_span_c(const sw_ds* s, s32 y, s32 xl, s32 xr, u32 z, u32 zf, const sw_cst* k);
 
 //a prim's fast path (sw_fp_prim)
 #define FP_QUAD 0//quads w/ the attributes they need
@@ -100,6 +102,7 @@ struct sw_fp
 	s32 cv[2][4];
 	u32 tc;//texcoords computed
 	bool z, zc;//z computed , the same at every vertex (zv)
+	bool zf;//the fog's z computed
 	u32 zv;
 	sw_cst k;
 };

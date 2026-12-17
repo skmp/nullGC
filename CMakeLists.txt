@@ -408,10 +408,10 @@ if(NOT CMAKE_CROSSCOMPILING OR CMAKE_CROSSCOMPILING_EMULATOR)
 	#name : dol , fields , extra args (| separated) , pass regex , modes (inline|threaded) , webgpu compare mode ,
 	#modes w/ the webgpu runs
 	set(NGC_HBF_240p_menu 240p/240pSuite-1.10b.dol 141 ""
-		"vi: field 120 crc 0xDBE4B19D\n(.*\n)*vi: field 139 crc 0x687136A3\n(.*\n)*vi: field 140 crc 0x687136A3\n"
+		"vi: field 120 crc 0xB1AC8DD3\n(.*\n)*vi: field 139 crc 0xBEDA1B93\n(.*\n)*vi: field 140 crc 0xBEDA1B93\n"
 		"inline|threaded" every "inline|threaded")
 	set(NGC_HBF_swiss swiss/swiss_r2174.dol 128 "--rtc|0"
-		"vi: field 125 crc 0x51AD432A\n(.*\n)*vi: field 126 crc 0xD3C79EDF\n(.*\n)*vi: field 127 crc 0x51AD432A\n"
+		"vi: field 125 crc 0x08F68A83\n(.*\n)*vi: field 126 crc 0xCAD44015\n(.*\n)*vi: field 127 crc 0x08F68A83\n"
 		"inline|threaded" every "inline|threaded")
 	set(hbf 240p_menu swiss)
 	#3d demos (grrlib/opengx , see hw-tests/homebrew) : two fields of the 3d scene , the first ~30 fields in (everything is
@@ -421,20 +421,20 @@ if(NOT CMAKE_CROSSCOMPILING OR CMAKE_CROSSCOMPILING_EMULATOR)
 	#the threaded consumer gives the same fields) . under qemu or a sanitizer (~20x slower) the demos run inline only and
 	#unlimited3d not at all
 	set(hb3d
-		"3D_CubedTileDemo grrlib/3D_CubedTileDemo/3D_CubedTileDemo.dol 31 29 0x7A2F8D70 30 0xE1758773 inline|threaded sync"
-		"3D_Light1 grrlib/3D_Light1/3D_Light1.dol 31 29 0xA0DA5CB1 30 0x7DBD613F inline|threaded every"
-		"3D_Light2 grrlib/3D_Light2/3D_Light2.dol 31 29 0x2869B1A4 30 0xF25DD3CF inline|threaded every"
-		"3D_Light3 grrlib/3D_Light3/3D_Light3.dol 31 29 0xD758A914 30 0xBA717CD5 inline|threaded every"
-		"3D_Light4 grrlib/3D_Light4/3D_Light4.dol 31 29 0x2D46EF4C 30 0xF2980419 inline|threaded every"
-		"3D_sample1 grrlib/3D_sample1/3D_sample1.dol 31 29 0x3C7F6D38 30 0x8432DE33 inline|threaded every"
-		"3D_sample2 grrlib/3D_sample2/3D_sample2.dol 31 29 0x8E7E881B 30 0x3F79B98D inline|threaded every"
-		"3D_sample3 grrlib/3D_sample3/3D_sample3.dol 31 29 0x0448747F 30 0xE209B6F1 inline|threaded sync"
+		"3D_CubedTileDemo grrlib/3D_CubedTileDemo/3D_CubedTileDemo.dol 31 29 0x06CED9E2 30 0x2E15D241 inline|threaded sync"
+		"3D_Light1 grrlib/3D_Light1/3D_Light1.dol 31 29 0x805144D1 30 0xA5D6E914 inline|threaded every"
+		"3D_Light2 grrlib/3D_Light2/3D_Light2.dol 31 29 0xF4D829A1 30 0x86F3F138 inline|threaded every"
+		"3D_Light3 grrlib/3D_Light3/3D_Light3.dol 31 29 0xEE569F97 30 0xE2489812 inline|threaded every"
+		"3D_Light4 grrlib/3D_Light4/3D_Light4.dol 31 29 0xF086B411 30 0xCAC7A9F7 inline|threaded every"
+		"3D_sample1 grrlib/3D_sample1/3D_sample1.dol 31 29 0x1CECB7CD 30 0x8226E57A inline|threaded every"
+		"3D_sample2 grrlib/3D_sample2/3D_sample2.dol 31 29 0xDE381DA9 30 0x914B027A inline|threaded every"
+		"3D_sample3 grrlib/3D_sample3/3D_sample3.dol 31 29 0x83B7126D 30 0xF22E531C inline|threaded sync"
 		"3D_sample4 grrlib/3D_sample4/3D_sample4.dol 31 29 0x897D183B 30 0x1F845109 inline|threaded every"
-		"3D_sample5 grrlib/3D_sample5/3D_sample5.dol 31 29 0x81FA43F7 30 0xE8682D9C inline|threaded every"
-		"unlimited3d grrlib/unlimited3d/unlimited3d.dol 401 399 0x8CFD0CEF 400 0xDAF2C5B1 inline sync"
-		"cube_tex opengx/cube_tex/cube_tex.dol 31 29 0xCD8D2139 30 0x0B47B7A0 inline|threaded every"
-		"fbo opengx/fbo/fbo.dol 31 29 0x78BF01EC 30 0x4010A70E inline|threaded every"
-		"gl2gears opengx/gl2gears/gl2gears.dol 31 29 0x9B8C9A29 30 0xF878FADA inline|threaded every"
+		"3D_sample5 grrlib/3D_sample5/3D_sample5.dol 31 29 0x1ECE725F 30 0xFF803EB1 inline|threaded every"
+		"unlimited3d grrlib/unlimited3d/unlimited3d.dol 401 399 0x14768CB5 400 0x64569D41 inline sync"
+		"cube_tex opengx/cube_tex/cube_tex.dol 31 29 0x1C65793F 30 0x9A6217DD inline|threaded every"
+		"fbo opengx/fbo/fbo.dol 31 29 0x3886AE59 30 0x17B6A813 inline|threaded every"
+		"gl2gears opengx/gl2gears/gl2gears.dol 31 29 0xBC97D80B 30 0x9A9D4EA4 inline|threaded every"
 	)
 	foreach(e ${hb3d})
 		string(REPLACE " " ";" e "${e}")
@@ -463,9 +463,9 @@ if(NOT CMAKE_CROSSCOMPILING OR CMAKE_CROSSCOMPILING_EMULATOR)
 		set(md inline)
 	endif()
 	set(NGC_HBF_3D_Light1_ab grrlib/3D_Light1/3D_Light1.dol 102 "--rtc|0|--input|inline:20 a+b"
-		"vi: field 40 crc 0x1F0D622A\n(.*\n)*vi: field 100 crc 0xC47B2D31\n" "${md}" every inline)
+		"vi: field 40 crc 0x5F4537BC\n(.*\n)*vi: field 100 crc 0x525DDE26\n" "${md}" every inline)
 	set(NGC_HBF_3D_Light3_a grrlib/3D_Light3/3D_Light3.dol 102 "--rtc|0|--input|inline:20 a"
-		"vi: field 100 crc 0x59A6A4B9\n(.*\n)*vi: field 101 crc 0xACF6E377\n" "${md}" every inline)
+		"vi: field 100 crc 0x81781F1F\n(.*\n)*vi: field 101 crc 0x53D4A5BA\n" "${md}" every inline)
 	list(APPEND hbf 3D_Light1_ab 3D_Light3_a)
 	#fast paths vs generic (_swcmp) : 2d (240p : copies , flat quads) and the 3d demos (opengx's clear quad , lighting ,
 	#textures , efb copies to textures)

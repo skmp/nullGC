@@ -165,6 +165,7 @@ void mdl_att_quad(const mdl_att* a, const gx_prim* p, u32 qx, u32 qy, u32 mask, 
 	u64 v = pl_quad(&a->z, qx, qy);
 	for (u32 i = 0; i < 4; i++)
 		q->z[i] = gx_z_clamp(mdl_sx(v + a->z.o[i], MDL_ZW));
+	gx_fz_set(q->zf, (s64)v, (const s64*)a->z.o);
 	for (u32 c = 0; c < a->ncol; c++)
 		for (u32 k = 0; k < 4; k++)
 		{

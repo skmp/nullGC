@@ -1,9 +1,10 @@
-//pixel engine : z test (early/late) , shading (tev) , fog , blend/logic/subtract , dst alpha , dither ,
+//pixel engine : z test (early/late) , shading (tev) , fog , blend/logic , dst alpha , dither ,
 //update masks , efb formats
 //
 //BP_ZMODE : bit 0 enable , 1-3 func (never less equal lequal greater nequal gequal always) , 4 update
 //BP_BLEND : 0 blend , 1 logic op , 2 dither , 3 color update , 4 alpha update , 5-7 dst factor ,
-//  8-10 src factor , 11 subtract , 12-15 logic op . subtract wins over blend , blend over logic
+//  8-10 src factor , 12-15 logic op . blend wins over logic . bit 11 (subtract in the docs) does nothing on a wii ,
+//  w/ or w/o blending (measured)
 //BP_CONST_ALPHA : 0-7 alpha , 8 enable (dst alpha : the alpha written to the efb)
 //BP_PE_CTRL : 0-2 pixel format , 3-5 z format , 6 z compare before texturing (early z)
 //BP_FIELD_MASK : bit 0 odd lines , bit 1 even lines are written (efb y counted from 0 , even = 0 2 4 ..)
@@ -11,14 +12,13 @@
 //z : early (BP_PE_CTRL bit 6) tests + updates w/ the rasterized z before the tev , so a pixel the alpha
 //test kills later still wrote z (the documented hw behaviour) ; late tests + updates after the tev / alpha
 //test w/ the tev's z (z texturing) . z off : no test , no write . rgb565_z16 compares/stores the top 16 bits
-//blend : factors 0-255 taken as 0-256 (f + (f >> 7)) , (s * sf + d * df + 128) >> 8 , clamped ;
-//subtract : d - s clamped at 0 ; logic ops on all 4 channels . formats w/o alpha read dst alpha as 255
+//blend : factors 0-255 taken as 0-256 (f + (f >> 7)) , (s * sf + d * df) >> 8 , one sum , cut , clamped ;
+//logic ops on all 4 channels . formats w/o alpha read dst alpha as 255
 //dither (BP_BLEND bit 2 , rgba6/rgb565 only) : 2x2 ordered (bayer 0 2 / 3 1) , v + (d << (k-2)) - (v >> (8-k))
-//before dropping k bits , so 0 and 255 stay put . alpha is not dithered
-//fog (BP 0xEE-0xF2 , 0xE8-0xED) : ze = a / (b - zs) (perspective) or a * zs (ortho) w/ the regs' scaling ,
-//range adjust ze *= k[|x - center| / 32] / 256 , f = ze - c , then by type : linear f , exp 1 - 2^-8f ,
-//exp2 1 - 2^-8f^2 , backexp 2^-8(1-f) , backexp2 2^-8(1-f)^2 (f clamped 0-1 first) , applied to rgb as
-//f * 256 rounded : (c (256 - f) + fog f + 128) >> 8 . the integer model is setup/setup.h's (gx_fog_factor)
+//before dropping k bits , so 0 and 255 stay put . alpha is not dithered . rgb565 : not
+//measured
+//fog (BP 0xEE-0xF2 , 0xE8-0xED) : one factor a quad , from the z of its pixels that got to the tev (setup/fog.h) ,
+//rgb : (c (256 - f) + fog f + 128) >> 8
 #include "sw_int.h"
 #include "gc/gx/gx_cp.h"
 
@@ -60,7 +60,6 @@ void sw_pe_setup(const gx_snap* st)
 	p.dither = ((bm >> 2) & 1) && (p.fmt == SW_PF_RGBA6 || p.fmt == SW_PF_RGB565);
 	p.df = (bm >> 5) & 7;
 	p.sf = (bm >> 8) & 7;
-	p.sub = (bm >> 11) & 1;
 	p.lop = (bm >> 12) & 15;
 	u32 cm = p.fmt == SW_PF_RGBA6 ? 0xFFFFC0 : p.fmt == SW_PF_RGB565 ? 0xFFFF
 	                                                                 : 0xFFFFFF;
@@ -210,7 +209,8 @@ static INLINE u32 plain_enc(const sw_pe_t& p, const u8* in)
 	return sw_efb_enc(p.fmt, s);
 }
 
-static void pixel(const sw_ds* ds, u32 x, u32 y, const u8* in, u32 z)
+//f : the fog factor
+static void pixel(const sw_ds* ds, u32 x, u32 y, const u8* in, u32 f)
 {
 	const sw_pe_t& p = ds->pe;
 	if (p.plain && ds->fast)
@@ -222,24 +222,16 @@ static void pixel(const sw_ds* ds, u32 x, u32 y, const u8* in, u32 z)
 	}
 	u8 s[4] = { in[0], in[1], in[2], in[3] };
 	if (p.fog.type)
-	{
-		u32 f = gx_fog_factor(&p.fog, (s32)x, ds->ofs_x, z);
 		for (u32 c = 0; c < 3; c++)
 			s[c] = (u8)((s[c] * (256 - f) + p.fog.clr[c] * f + 128) >> 8);
-	}
 	u32* e = sw_efb + y * SW_EFB_W + x;
 	u8 d[4], o[4];
 	sw_efb_dec_i(p.fmt, *e, d);
-	if (p.blend && p.sub)
-	{
-		for (u32 c = 0; c < 4; c++)
-			o[c] = (u8)(d[c] > s[c] ? d[c] - s[c] : 0);
-	}
-	else if (p.blend)
+	if (p.blend)
 	{
 		for (u32 c = 0; c < 4; c++)
 		{
-			u32 v = (s[c] * bfac(p.sf, s, d, c, true) + d[c] * bfac(p.df, s, d, c, false) + 128) >> 8;
+			u32 v = (s[c] * bfac(p.sf, s, d, c, true) + d[c] * bfac(p.df, s, d, c, false)) >> 8;
 			o[c] = (u8)(v > 255 ? 255 : v);
 		}
 	}
@@ -299,9 +291,12 @@ static INLINE void pe_quad(const sw_ds* s, gx_quad* q, u32* tm)
 		m = zquad(p, q, o.z, m);
 	if (tm)
 		tm[3] = m;
+	if (!m)
+		return;
+	u32 f = p.fog.type ? gx_fog_factor(&p.fog, q->x, s->ofs_x, o.zf) : 0;
 	for (u32 i = 0; i < 4; i++)
 		if (m >> i & 1)
-			pixel(s, (u32)(q->x + GX_QUAD_PX(i)), (u32)(q->y + GX_QUAD_PY(i)), o.c[i], o.z[i]);
+			pixel(s, (u32)(q->x + GX_QUAD_PX(i)), (u32)(q->y + GX_QUAD_PY(i)), o.c[i], f);
 }
 
 void sw_pe_quad(gx_quad* q)
@@ -352,6 +347,7 @@ void sw_cst_tev(const sw_ds* s, sw_cst* k)
 	memcpy(k->c, o.c[0], 4);
 	k->pass = o.mask & 1;
 	k->z = o.z[0];
+	k->zf = o.zf;
 	k->v = plain_enc(s->pe, k->c);
 	k->ok = true;
 	k->n = 1;
@@ -372,11 +368,17 @@ void sw_pe_quad_c(const sw_ds* s, gx_quad* q, sw_cst* k)
 	sw_cst_tev(s, k);
 	if (!k->pass)
 		return;
-	u32 z[4];
-	for (u32 i = 0; i < 4; i++)
-		z[i] = k->zrep ? k->z : q->z[i];
+	u32 zf = k->zrep ? k->zf : gx_fog_z(q->zf, m);
 	if (!p.early && p.zen)
+	{
+		u32 z[4];
+		for (u32 i = 0; i < 4; i++)
+			z[i] = k->zrep ? k->z : q->z[i];
 		m = zquad(p, q, z, m);
+	}
+	if (!m)
+		return;
+	u32 f = p.fog.type ? gx_fog_factor(&p.fog, q->x, s->ofs_x, zf) : 0;
 	for (u32 i = 0; i < 4; i++)
 	{
 		if (!(m >> i & 1))
@@ -388,13 +390,13 @@ void sw_pe_quad_c(const sw_ds* s, gx_quad* q, sw_cst* k)
 			*e = (*e & ~p.wmask) | (k->v & p.wmask);
 		}
 		else
-			pixel(s, x, y, k->c, z[i]);
+			pixel(s, x, y, k->c, f);
 	}
 }
 
 //the pixels of a line one by one , in any order (a pixel only reads / writes its own efb words) , the steps of
 //sw_pe_quad_c
-void sw_pe_span_c(const sw_ds* s, s32 y, s32 xl, s32 xr, u32 z, const sw_cst* k)
+void sw_pe_span_c(const sw_ds* s, s32 y, s32 xl, s32 xr, u32 z, u32 zf, const sw_cst* k)
 {
 	const sw_pe_t& p = s->pe;
 	bool ez = p.early && p.zen, lz = !p.early && p.zen;
@@ -411,8 +413,16 @@ void sw_pe_span_c(const sw_ds* s, s32 y, s32 xl, s32 xr, u32 z, const sw_cst* k)
 			e[x] = (e[x] & ~wm) | v;
 		return;
 	}
+	//the fog factor changes every quad , w/ range adjust only
+	u32 f = 0;
+	zf = k->zrep ? k->zf : zf;
+	if (p.fog.type)
+		f = gx_fog_factor(&p.fog, xl, s->ofs_x, zf);
+	bool fr = p.fog.type && p.fog.range;
 	for (s32 x = xl; x <= xr; x++)
 	{
+		if (fr && !(x & 1) && x != xl)
+			f = gx_fog_factor(&p.fog, x, s->ofs_x, zf);
 		if (ez)
 		{
 			if (!ztest(p.zfunc, zze, zb[x]))
@@ -432,6 +442,6 @@ void sw_pe_span_c(const sw_ds* s, s32 y, s32 xl, s32 xr, u32 z, const sw_cst* k)
 		if (p.plain)
 			e[x] = (e[x] & ~wm) | v;
 		else
-			pixel(s, (u32)x, (u32)y, k->c, oz);
+			pixel(s, (u32)x, (u32)y, k->c, f);
 	}
 }

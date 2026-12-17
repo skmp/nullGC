@@ -230,6 +230,9 @@ static void fuzz_su(u32 iters)
 					continue;
 				gx_quad q;
 				mdl_att_quad(&a, &p, qx, qy, m, &q);
+				u32 zf[6];
+				gx_px_zf(&p, X0 + (s32)qx * 2, Y0 + (s32)qy * 2, zf);
+				nb += memcmp(zf, q.zf, sizeof(zf)) != 0;
 				for (u32 k = 0; k < 4; k++)
 				{
 					s32 x = X0 + (s32)(qx * 2 + GX_QUAD_PX(k)), y = Y0 + (s32)(qy * 2 + GX_QUAD_PY(k)), tc[2];
@@ -301,12 +304,13 @@ void mdl_mults()
 
 //pe : random pe / fog state , dst words and tev outputs , one quad
 static u8 pe_c[4][4];
-static u32 pe_z[4];
+static u32 pe_z[4], pe_zf;
 
 static void pe_hook(const gx_quad* in, gx_quad_out* out)
 {
 	memcpy(out->c, pe_c, sizeof(pe_c));
 	memcpy(out->z, pe_z, sizeof(pe_z));
+	out->zf = pe_zf;
 	out->mask = in->mask;
 }
 
@@ -352,11 +356,13 @@ static void fuzz_pe(mdl* m, u32 iters)
 				pe_c[i][c] = (u8)(rn(4) ? rnd() : rn(2) * 255);
 			pe_z[i] = rnd() & 0xFFFFFF;
 		}
+		pe_zf = rn(2) ? rnd() & 0xFFFFFF : (st.bp[0xEF] >> (st.bp[0xF0] & 31)) + rn(64);
 		sw_pe_quad(&q);
+		u32 f = s.fog.type ? gx_fog_factor(&s.fog, q.x, s.ofs_x, pe_zf) : 0;
 		for (u32 i = 0; i < 4; i++)
 		{
 			u32 x = (u32)q.x + GX_QUAD_PX(i), y = (u32)q.y + GX_QUAD_PY(i);
-			mdl_pe_px(m, &s, x, y, pe_c[i], pe_z[i]);
+			mdl_pe_px(m, &s, x, y, pe_c[i], f);
 			u32 a = sw_efb[y * SW_EFB_W + x], b = m->tb_c[(y & 31) * 32 + (x & 31)];
 			if (a != b)
 			{
@@ -433,7 +439,7 @@ static void fuzz_copy(mdl* m, u32 iters)
 		st.bp[BP_PE_CTRL] = rn(4);
 		st.bp[BP_BLEND] = rnd() & 0x18;
 		st.bp[BP_ZMODE] = rnd() & 0x10;
-		st.bp[BP_COPY] = rnd() & 0xCFFB;
+		st.bp[BP_COPY] = rnd() & 0x1CFFB;
 		sw_copy(&st);
 		mdl_copy(m, &st);
 		//guest ram around the destination , the efb

@@ -3,24 +3,30 @@
 //  0x4D destination stride (32 byte units : a line of the xfb / a row of texture blocks) ;
 //  0x4E xfb y scale (256 / scale , 9 bits) ; 0x4F/0x50 clear color (a r / g b) ; 0x51 clear z ;
 //  0x53/0x54 vertical filter , 7 6 bit coefficients (0x53 : c0-c3 , 0x54 : c4-c6)
-//BP_COPY : 0 clamp top , 1 clamp bottom , 3-6 texture format (bits 4-6 the low 3 , bit 3 the high one) ,
-//  7-8 gamma (1.0 1.7 2.2) , 9 2x box downscale (texture) , 10 y scale (xfb) , 11 clear , 12-13 field mode ,
-//  14 to the xfb (else a texture) , 15 intensity (I formats : y of yuv instead of r)
+//BP_COPY : 0 clamp top , 1 clamp bottom , 3 r instead of y (i formats) , 4-6 texture format , 7-8 gamma (1.0 1.7 2.2
+//  2.2) , 9 2x box downscale (texture) , 10 y scale (xfb) , 11 clear , 12-13 field mode , 14 to the xfb (else a
+//  texture) . 15 16 do nothing on a wii . color copies of rgb8 and rgba6 are what a wii does , measured (docs/hw/
+//  GX_RASTER.md) , (*) : not measured
 //
 //source : the efb color in the BP_PE_CTRL format as r g b a 8 bit , or the z buffer when the format is z24
 //(the sdk switches BP_PE_CTRL to z24 around a z copy) , z as color : r = z 23-16 , g = 15-8 , b = 7-0 , a = 255
-//vertical filter (color only) : out = (prev (c0 + c1) + this (c2 + c3 + c4) + next (c5 + c6)) >> 6 , clamped ,
-//on r g b , the line above/below clamped to the rect when bit 0/1 is set (else the efb line , efb clamped) ;
-//0 0 21 22 21 0 0 is the identity . alpha is not filtered
-//xfb : out lines = (h - 1) * 256 / s + 1 w/ y scale (line i reads source line i * s >> 8 , nearest) ,
-//gamma on r g b (round (255 (c / 255) ^ (1 / g)) tables) , then y u v (bt.601 studio range) , yuyv per
-//pixel pair (y0 u y1 v bytes , u v the rounded mean of the pair's) , progressive only (field mode ignored)
-//texture : the box filter (2x2 mean , rounded) when bit 9 , written in the format's block tiling
-//(4 bpp 8x8 , 8 bpp 8x4 , 16 bpp 4x4 , rgba8 4x4 as 32 bytes a r + 32 bytes g b) , a row of blocks every
-//stride bytes , then tex_ram_written . formats (the 4 bit value) :
-//  0 r4/i4/z4 , 1 r8/i8/z8 , 2 ra4/ia4 (a << 4 | r) , 3 ra8/ia8 (a << 8 | r , z source : z16) ,
-//  4 rgb565 , 5 rgb5a3 , 6 rgba8/z24x8 , 7 a8 , 8 r8 , 9 g8/z8m , 10 b8/z8l , 11 rg8/z16 (r << 8 | g) ,
-//  12 gb8/z16l (g << 8 | b) ; others are not copies (warn once)
+//color , in this order :
+//  vertical filter : ((prev (c0 + c1) + this (c2 + c3 + c4) + next (c5 + c6)) >> 6) & 511 , then at most 255 , on r g b ,
+//    the line above/below clamped to the rect when bit 0/1 is set (else the efb line ; outside the efb the nearest (*) ,
+//    undefined on a wii) ; 0 0 21 22 21 0 0 is the identity . alpha is not filtered
+//  gamma on r g b (round (255 (c / 255) ^ (1 / g)) tables)
+//  y u v (bt.601 studio range) : xfb , and y for the i formats w/o bit 3
+//  xfb : yuyv per pixel pair (y0 u y1 v bytes) , u v (left + 2 even + odd) >> 2 , left the pixel before the pair , the
+//    even one again for the first pair
+//    w/ y scale lines = (h - 1) * 256 / s + 1 , line i : t = i s , source lines t >> 8 and the next (the last one again) ,
+//    (a (256 - (t & 255)) + b (t & 255) + 128) >> 8 on the bytes . progressive only (field mode ignored (*))
+//  texture : w/ bit 9 the box filter , (a + b + c + d) >> 2 of the stored 8 bit values (y , not its r g b) , then the
+//    format's bits . odd rects (*)
+//texture blocks : 4 bpp 8x8 , 8 bpp 8x4 , 16 bpp 4x4 , rgba8 4x4 as 32 bytes a r + 32 bytes g b , a row of blocks
+//every stride bytes , then tex_ram_written . formats , x : y or r :
+//  0 x4 , 1 x8 , 2 a4x4 , 3 a8x8 , 4 rgb565 , 5 rgb5a3 , 6 rgba8 , 7 a8
+//  z (*) , bit 3 is the format's high bit , no filter , gamma , y , the box of the z rounded : 0 z4 , 1 8 z8 , 3 11 z16
+//  (r << 8 | g) , 6 z24x8 , 9 z8m , 10 z8l , 12 z16l (g << 8 | b) , others as color or not copies (warn once)
 //clear (bit 11) : after the copy the source rect gets the clear color (BP_PE_CTRL format , the color/alpha
 //update bits of BP_BLEND apply) and the clear z (when BP_ZMODE update is set)
 //fast path (not --gx-sw-generic) : the same steps by lines , each efb line the copy reads decoded once (only the
@@ -566,6 +572,7 @@ static bool c_z;
 static s32 c_x0, c_y0, c_x1, c_y1;//source rect , inclusive
 static u32 c_wp, c_wc, c_wn;//filter weights
 static bool c_ct, c_cb;
+static const u8* c_gt;//gamma table , 0 : none
 static bool warn_fmt;
 
 static INLINE s32 clampi(s32 v, s32 lo, s32 hi)
@@ -607,7 +614,7 @@ static void filt(s32 x, s32 y, u8 c[4])
 	src_c(x, yn, n);
 	for (u32 i = 0; i < 3; i++)
 	{
-		u32 v = (p[i] * c_wp + c[i] * c_wc + n[i] * c_wn) >> 6;
+		u32 v = ((p[i] * c_wp + c[i] * c_wc + n[i] * c_wn) >> 6) & 511;
 		c[i] = (u8)(v > 255 ? 255 : v);
 	}
 }
@@ -694,7 +701,7 @@ static void filt_row(s32 xa, s32 y, u32 n, u8 (*out)[4])
 			continue;
 		for (u32 j = 0; j < 3; j++)
 		{
-			u32 v = (lp[x][j] * c_wp + lc[x][j] * c_wc + ln[x][j] * c_wn) >> 6;
+			u32 v = ((lp[x][j] * c_wp + lc[x][j] * c_wc + ln[x][j] * c_wn) >> 6) & 511;
 			out[i][j] = (u8)(v > 255 ? 255 : v);
 		}
 	}
@@ -715,6 +722,59 @@ static void copy_setup(const gx_snap* st, u32 ctrl)
 	c_wn = ((f1 >> 6) & 63) + ((f1 >> 12) & 63);
 	c_ct = ctrl & 1;
 	c_cb = (ctrl >> 1) & 1;
+	u32 g = (ctrl >> 7) & 3;
+	c_gt = g == 0 ? 0 : g == 1 ? gamma17
+	                           : gamma22;
+}
+
+static INLINE void gamma(u8 c[4])
+{
+	if (c_gt)
+		for (u32 j = 0; j < 3; j++)
+			c[j] = c_gt[c[j]];
+}
+
+static INLINE u32 ylerp(u32 a, u32 b, u32 t)
+{
+	return (a * (256 - t) + b * t + 128) >> 8;
+}
+
+//xfb bytes y0 u y1 v of the pair at column x (even , from the rect's) , efb line y
+static void xfb_pair(u32 x, s32 y, u8 o[4])
+{
+	u8 yuv[3][3];//left , even , odd
+	for (u32 k = 0; k < 3; k++)
+	{
+		u8 c[4];
+		filt(c_x0 + (s32)(x + k) - (k || x ? 1 : 0), y, c);
+		gamma(c);
+		sw_rgb_yuv(c, yuv[k]);
+	}
+	o[0] = yuv[1][0];
+	o[1] = (u8)((yuv[0][1] + 2 * yuv[1][1] + yuv[2][1]) >> 2);
+	o[2] = yuv[2][0];
+	o[3] = (u8)((yuv[0][2] + 2 * yuv[1][2] + yuv[2][2]) >> 2);
+}
+
+//xfb_pair of a whole line , pw columns
+static void xfb_row(s32 y, u32 pw, u8* o)
+{
+	filt_row(c_x0, y, pw, c_ra);
+	for (u32 x = 0; x < pw; x++)
+	{
+		gamma(c_ra[x]);
+		rgb_yuv(c_ra[x], c_rb[x]);
+	}
+	const u8* l = c_rb[0];
+	for (u32 x = 0; x < pw; x += 2, o += 4)
+	{
+		const u8 *a = c_rb[x], *b = c_rb[x + 1];
+		o[0] = a[0];
+		o[1] = (u8)((l[1] + 2 * a[1] + b[1]) >> 2);
+		o[2] = b[0];
+		o[3] = (u8)((l[2] + 2 * a[2] + b[2]) >> 2);
+		l = b;
+	}
 }
 
 static void copy_xfb(const gx_snap* st, u32 ctrl)
@@ -731,73 +791,89 @@ static void copy_xfb(const gx_snap* st, u32 ctrl)
 			s = 256;
 	}
 	u32 oh = (h - 1) * 256 / s + 1;
-	const u8* gt = ((ctrl >> 7) & 3) == 1 ? gamma17 : ((ctrl >> 7) & 3) == 2 ? gamma22
-	                                                                         : 0;
 	u32 pw = (w + 1) & ~1u;
 	if (!sw_generic)
 	{
-		//lines : yuv of the filtered (+ gamma) pixels , kept while the y scale repeats the source line
+		//the 2 source lines of the y scale , kept while output lines use them
+		static u8 yl[2][C_ROW];
 		dec_start(c_x0, c_x0 + (s32)pw - 1);
-		s32 ly = -1;
+		u32 have[2] = { ~0u, ~0u };
 		for (u32 i = 0; i < oh; i++)
 		{
-			u32 sl = i * s >> 8;
-			s32 sy = c_y0 + (s32)(sl < h ? sl : h - 1);
-			u32 la = dst + i * stride;
+			u32 t = i * s, la = dst + i * stride;
 			if (!gx_ram_ok(la, pw * 2))
 				return;
-			if (sy != ly)
+			u32 n[2] = { t >> 8, (t >> 8) + 1 };
+			t &= 255;
+			const u8* l[2];
+			for (u32 k = 0; k < 2; k++)
 			{
-				filt_row(c_x0, sy, pw, c_ra);
-				for (u32 x = 0; x < pw; x++)
+				n[k] = n[k] < h ? n[k] : h - 1;
+				//consecutive lines , or the same one
+				u32 b = n[k] & 1;
+				l[k] = yl[b];
+				if (have[b] != n[k] && (k == 0 || t))
 				{
-					if (gt)
-						for (u32 j = 0; j < 3; j++)
-							c_ra[x][j] = gt[c_ra[x][j]];
-					rgb_yuv(c_ra[x], c_rb[x]);
+					xfb_row(c_y0 + (s32)n[k], pw, yl[b]);
+					have[b] = n[k];
 				}
-				ly = sy;
 			}
-			for (u32 x = 0; x < pw; x += 2)
+			u8 out[C_ROW];
+			const u8* o = l[0];
+			if (t)
 			{
-				u32 u = (c_rb[x][1] + c_rb[x + 1][1] + 1) >> 1, v = (c_rb[x][2] + c_rb[x + 1][2] + 1) >> 1;
-				g_w32(la + x * 2, (u32)c_rb[x][0] << 24 | u << 16 | (u32)c_rb[x + 1][0] << 8 | v);
+				for (u32 x = 0; x < pw * 2; x++)
+					out[x] = (u8)ylerp(l[0][x], l[1][x], t);
+				o = out;
 			}
+			for (u32 x = 0; x < pw * 2; x += 4)
+				g_w32(la + x, (u32)o[x] << 24 | (u32)o[x + 1] << 16 | (u32)o[x + 2] << 8 | o[x + 3]);
 			gmem_dirty(la, pw * 2);
 		}
 		return;
 	}
 	for (u32 i = 0; i < oh; i++)
 	{
-		u32 sl = i * s >> 8;
-		s32 sy = c_y0 + (s32)(sl < h ? sl : h - 1);
-		u32 la = dst + i * stride;
+		u32 t = i * s, la = dst + i * stride;
 		if (!gx_ram_ok(la, pw * 2))
 			return;
+		u32 na = t >> 8, nb = na + 1;
+		na = na < h ? na : h - 1;
+		nb = nb < h ? nb : h - 1;
 		for (u32 x = 0; x < pw; x += 2)
 		{
-			u8 c[2][4], yuv[2][3];
-			for (u32 k = 0; k < 2; k++)
-			{
-				filt(c_x0 + (s32)(x + k), sy, c[k]);
-				if (gt)
-					for (u32 j = 0; j < 3; j++)
-						c[k][j] = gt[c[k][j]];
-				sw_rgb_yuv(c[k], yuv[k]);
-			}
-			u32 u = (yuv[0][1] + yuv[1][1] + 1) >> 1, v = (yuv[0][2] + yuv[1][2] + 1) >> 1;
-			g_w32(la + x * 2, (u32)yuv[0][0] << 24 | u << 16 | (u32)yuv[1][0] << 8 | v);
+			u8 a[4], b[4];
+			xfb_pair(x, c_y0 + (s32)na, a);
+			xfb_pair(x, c_y0 + (s32)nb, b);
+			u32 v = 0;
+			for (u32 k = 0; k < 4; k++)
+				v = v << 8 | ylerp(a[k], b[k], t & 255);
+			g_w32(la + x * 2, v);
 		}
 		gmem_dirty(la, pw * 2);
 	}
 }
 
+//gamma , y (in r) : what a texture copy stores of a color pixel
+static INLINE void tex_c(bool inten, u8 c[4])
+{
+	gamma(c);
+	if (inten)
+	{
+		u8 yuv[3];
+		rgb_yuv(c, yuv);
+		c[0] = yuv[0];
+	}
+}
+
 //output pixel (ox , oy) of a texture copy , r g b a (z source : z as color)
-static void tex_px(bool half, u32 ox, u32 oy, u8 c[4])
+static void tex_px(bool half, bool inten, u32 ox, u32 oy, u8 c[4])
 {
 	if (!half)
 	{
 		filt(c_x0 + (s32)ox, c_y0 + (s32)oy, c);
+		if (!c_z)
+			tex_c(inten, c);
 		return;
 	}
 	s32 x = c_x0 + (s32)ox * 2, y = c_y0 + (s32)oy * 2;
@@ -816,15 +892,20 @@ static void tex_px(bool half, u32 ox, u32 oy, u8 c[4])
 	filt(x, y + 1, p[2]);
 	filt(x + 1, y + 1, p[3]);
 	for (u32 i = 0; i < 4; i++)
-		c[i] = (u8)((p[0][i] + p[1][i] + p[2][i] + p[3][i] + 2) >> 2);
+		tex_c(inten, p[i]);
+	for (u32 i = 0; i < 4; i++)
+		c[i] = (u8)((p[0][i] + p[1][i] + p[2][i] + p[3][i]) >> 2);
 }
 
-//tex_px(half , ox , oy) for ox < n
-static void tex_row(bool half, u32 oy, u32 n, u8 (*out)[4])
+//tex_px(.. , ox , oy) for ox < n
+static void tex_row(bool half, bool inten, u32 oy, u32 n, u8 (*out)[4])
 {
 	if (!half)
 	{
 		filt_row(c_x0, c_y0 + (s32)oy, n, out);
+		if (!c_z && (c_gt || inten))
+			for (u32 i = 0; i < n; i++)
+				tex_c(inten, out[i]);
 		return;
 	}
 	s32 y = c_y0 + (s32)oy * 2;
@@ -846,21 +927,21 @@ static void tex_row(bool half, u32 oy, u32 n, u8 (*out)[4])
 	}
 	filt_row(c_x0, y, n * 2, c_ra);
 	filt_row(c_x0, y + 1, n * 2, c_rb);
+	if (c_gt || inten)
+		for (u32 i = 0; i < n * 2; i++)
+		{
+			tex_c(inten, c_ra[i]);
+			tex_c(inten, c_rb[i]);
+		}
 	for (u32 i = 0; i < n; i++)
 		for (u32 j = 0; j < 4; j++)
-			out[i][j] = (u8)((c_ra[i * 2][j] + c_ra[i * 2 + 1][j] + c_rb[i * 2][j] + c_rb[i * 2 + 1][j] + 2) >> 2);
+			out[i][j] = (u8)((c_ra[i * 2][j] + c_ra[i * 2 + 1][j] + c_rb[i * 2][j] + c_rb[i * 2 + 1][j]) >> 2);
 }
 
-//pixel i of a texture block (row major in the block) , color c
-static void blk_px(u32 tf, bool inten, u8* blk, u32 i, const u8 c[4])
+//pixel i of a texture block (row major in the block) , color c (y in r)
+static void blk_px(u32 tf, u8* blk, u32 i, const u8 c[4])
 {
 	u32 x = c[0];
-	if (inten)
-	{
-		u8 yuv[3];
-		sw_rgb_yuv(c, yuv);
-		x = yuv[0];
-	}
 	switch (tf)
 	{
 	case 0:
@@ -913,8 +994,10 @@ static void blk_px(u32 tf, bool inten, u8* blk, u32 i, const u8 c[4])
 static void copy_tex(const gx_snap* st, u32 ctrl)
 {
 	const u32* bp = st->bp;
-	u32 tf = ((ctrl >> 4) & 7) | ((ctrl >> 3) & 1) << 3;
-	bool inten = ((ctrl >> 15) & 1) && !c_z && tf <= 3;
+	u32 tf = (ctrl >> 4) & 7;
+	bool inten = !c_z && tf <= 3 && !((ctrl >> 3) & 1);
+	if (c_z)
+		tf |= ctrl & 8;
 	bool half = (ctrl >> 9) & 1;
 	if (c_z && tf == 3)
 		tf = 11;
@@ -965,7 +1048,7 @@ static void copy_tex(const gx_snap* st, u32 ctrl)
 			return;
 		if (!sw_generic)
 			for (u32 py = 0; py < bh; py++)
-				tex_row(half, by * bh + py, tw, c_trow[py]);
+				tex_row(half, inten, by * bh + py, tw, c_trow[py]);
 		for (u32 bx = 0; bx < nbx; bx++)
 		{
 			u8 blk[64];
@@ -975,10 +1058,10 @@ static void copy_tex(const gx_snap* st, u32 ctrl)
 				{
 					u8 c[4];
 					if (sw_generic)
-						tex_px(half, bx * bw + px, by * bh + py, c);
+						tex_px(half, inten, bx * bw + px, by * bh + py, c);
 					else
 						memcpy(c, c_trow[py][bx * bw + px], 4);
-					blk_px(tf, inten, blk, py * bw + px, c);
+					blk_px(tf, blk, py * bw + px, c);
 				}
 			u32 pa = row + bx * bsz;
 			for (u32 i = 0; i < bsz; i++)

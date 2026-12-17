@@ -156,7 +156,7 @@ static void state(const gx_snap* st)
 	                              BP_ZTEX1, BP_FIELD_MASK, BP_FOG0 + 3, BP_SCISSOR_TL, BP_SCISSOR_BR, BP_SCISSOR_OFS };
 	for (u32 i = 0; i < 12; i++)
 		w[n++] = bp[regs[i]];
-	u32 fl = (p.zen ? GXT_S_ZEN : 0) | (p.zupd ? GXT_S_ZUPD : 0) | (p.early ? GXT_S_EARLY : 0) | (p.blend ? GXT_S_BLEND : 0) | (p.logic ? GXT_S_LOGIC : 0) | (p.sub ? GXT_S_SUB : 0) | ((bp[BP_BLEND] >> 3) & 1 ? GXT_S_CUPD : 0) | ((bp[BP_BLEND] >> 4) & 1 ? GXT_S_AUPD : 0) | (p.dsta ? GXT_S_DSTA : 0) | (p.dither ? GXT_S_DITHER : 0) | (p.fog.type ? GXT_S_FOG : 0) | (tev_atest_kills(sw_tev) ? GXT_S_AKILL : 0) | ((bp[BP_ZTEX1] >> 2) & 3 ? GXT_S_ZTEX : 0);
+	u32 fl = (p.zen ? GXT_S_ZEN : 0) | (p.zupd ? GXT_S_ZUPD : 0) | (p.early ? GXT_S_EARLY : 0) | (p.blend ? GXT_S_BLEND : 0) | (p.logic ? GXT_S_LOGIC : 0) | ((bp[BP_BLEND] >> 3) & 1 ? GXT_S_CUPD : 0) | ((bp[BP_BLEND] >> 4) & 1 ? GXT_S_AUPD : 0) | (p.dsta ? GXT_S_DSTA : 0) | (p.dither ? GXT_S_DITHER : 0) | (p.fog.type ? GXT_S_FOG : 0) | (tev_atest_kills(sw_tev) ? GXT_S_AKILL : 0) | ((bp[BP_ZTEX1] >> 2) & 3 ? GXT_S_ZTEX : 0);
 	w[n++] = fl;
 	t_nplan = tev_fetch_plan(sw_tev, t_plan);
 	u32 ntev = ((bp[BP_GENMODE] >> 10) & 15) + 1, nind = (bp[BP_GENMODE] >> 16) & 7;

@@ -72,19 +72,24 @@ static void t_xfb()
 	CHECK_EQ(g_r32(DST + 28), 0xEB80EB80);
 	CHECK_EQ(g_r32(DST + 32), 0x10801080);
 	CHECK_EQ(g_r32(DST + 64), 0x525A52F0);
-	//pair red , blue : y 82 , 41 , u (90 + 240 + 1) / 2 = 165 , v (240 + 110 + 1) / 2 = 175
-	CHECK_EQ(g_r32(DST + 96), 0x52A529AF);
+	//pair red , blue : y 82 , 41 , u (240 + 2 * 90 + 240) >> 2 = 165 , v (110 + 2 * 240 + 110) >> 2 = 175 ; the first
+	//pair has no pixel to the left , its red again : u (3 * 90 + 240) >> 2 = 127 , v 207
+	CHECK_EQ(g_r32(DST + 96), 0x527F29CF);
+	CHECK_EQ(g_r32(DST + 100), 0x52A529AF);
+	CHECK_EQ(g_r32(DST + 124), 0x52A529AF);
 	//nothing past the 4 lines
 	CHECK_EQ(g_r32(DST + 128), 0xEEEEEEEE);
-	//y scale 256/128 : 7 lines , line i from source line i/2
+	//y scale 256/128 : 7 lines , the odd ones half way : (235 + 16) / 2 -> 126 , y (82 + 82) / 2 , u (90 + 127) / 2 -> 109 ,
+	//v (240 + 207) / 2 -> 224
 	g_fill(DST, 0xEE, 0x400);
 	bp(BP_COPY_YSCALE, 128);
 	copy(0, 0, 16, 4, 32, XFB | 1 << 10);
 	CHECK_EQ(g_r32(DST + 0 * 32), 0xEB80EB80);
-	CHECK_EQ(g_r32(DST + 1 * 32), 0xEB80EB80);
+	CHECK_EQ(g_r32(DST + 1 * 32), 0x7E807E80);
 	CHECK_EQ(g_r32(DST + 2 * 32), 0x10801080);
 	CHECK_EQ(g_r32(DST + 4 * 32), 0x525A52F0);
-	CHECK_EQ(g_r32(DST + 6 * 32), 0x52A529AF);
+	CHECK_EQ(g_r32(DST + 5 * 32), 0x526D3EE0);
+	CHECK_EQ(g_r32(DST + 6 * 32), 0x527F29CF);
 	CHECK_EQ(g_r32(DST + 7 * 32), 0xEEEEEEEE);
 	//y scale bit clear : the reg is ignored
 	g_fill(DST, 0xEE, 0x400);
@@ -97,6 +102,9 @@ static void t_xfb()
 	copy(0, 0, 16, 1, 32, XFB | 2 << 7);
 	u32 g = (u32)floor(255 * pow(128 / 255.0, 1 / 2.2) + 0.5);
 	u32 yv = (220 * g + 4224) >> 8;
+	CHECK_EQ(g_r32(DST), yv << 24 | 0x80 << 16 | yv << 8 | 0x80);
+	//3 is 2.2 too
+	copy(0, 0, 16, 1, 32, XFB | 3 << 7);
 	CHECK_EQ(g_r32(DST), yv << 24 | 0x80 << 16 | yv << 8 | 0x80);
 	copy(0, 0, 16, 1, 32, XFB | 1 << 7);
 	g = (u32)floor(255 * pow(128 / 255.0, 1 / 1.7) + 0.5);
@@ -122,6 +130,15 @@ static void t_xfb()
 	//not clamped : the top line's prev is efb line 9 (black) , 255 * 32 >> 6 = 127
 	copy(0, 10, 16, 3, 32, XFB);
 	CHECK_EQ(g_r32(DST) >> 24, y127);
+	//the sum wraps at 512 before the limit : white , weights 63 63 63 : 255 * 189 >> 6 = 753 & 511 = 241 ; 100 ,
+	//same : 295 -> 255
+	bp(BP_COPY_FILTER0, 63 << 12 | 63 << 18);
+	bp(BP_COPY_FILTER1, 63);
+	for (u32 x = 0; x < 16; x++)
+		put(x, 11, 0x646464);
+	copy(0, 10, 16, 2, 32, XFB | 3);
+	CHECK_EQ(g_r32(DST) >> 24, (220 * 241 + 4224) >> 8);
+	CHECK_EQ(g_r32(DST + 32) >> 24, 0xEB);
 	//rgba6 source : 6 bit channels widened , 63 -> 255
 	st_default();
 	for (u32 x = 0; x < 16; x++)
@@ -175,9 +192,10 @@ static u32 tofs(u32 x, u32 y, u32 w, u32 bw, u32 bh, u32 bsz, u32 bpp)
 	return blk * bsz + i * bpp / 8;
 }
 
-static u32 tctrl(u32 tf, u32 inten = 0, u32 half = 0)
+//tf : bits 4-6 , + 8 : bit 3 , r instead of y (z : the format's high bit)
+static u32 tctrl(u32 tf, u32 b15 = 0, u32 half = 0)
 {
-	return (tf & 7) << 4 | (tf >> 3) << 3 | inten << 15 | half << 9;
+	return (tf & 7) << 4 | (tf >> 3) << 3 | b15 << 15 | half << 9;
 }
 
 //efb 16x16 : r = 16x + y , g = 255 - 8y , b = x * 9 , alpha (rgba6) = (x + y) & 63 ; z = x << 16 | y << 8 | 7
@@ -222,38 +240,39 @@ static void t_tex()
 		u32 r = 16 * x + y, gg = 255 - 8 * y, b = x * 9;
 		CHECK_EQ(g_r16(DST + o), 0x8000 | (r >> 3) << 10 | (gg >> 3) << 5 | b >> 3);
 	}
-	//i8 (intensity) , 8x4 blocks , 2 a row = 64 byte stride
-	copy(0, 0, W, H, 64, tctrl(1, 1));
+	//i8 , 8x4 blocks , 2 a row = 64 byte stride ; bits 15 , 16 do nothing
+	for (u32 k = 0; k < 4; k++)
 	{
+		g_fill(DST, 0xEE, 0x200);
+		copy(0, 0, W, H, 64, tctrl(1) | k << 15);
 		u32 x = 11, y = 7, o = tofs(x, y, W, 8, 4, 32, 8);
 		u32 r = 16 * x + y, gg = 255 - 8 * y, b = x * 9;
 		CHECK_EQ(g_r8(DST + o), (66 * r + 129 * gg + 25 * b + 4224) >> 8);
 	}
-	//r8 w/o intensity : the same format number , red
-	copy(0, 0, W, H, 64, tctrl(1));
+	//r8 : the same format number , bit 3
+	copy(0, 0, W, H, 64, tctrl(9));
 	CHECK_EQ(g_r8(DST + tofs(11, 7, W, 8, 4, 32, 8)), 16 * 11 + 7);
-	//i4 / r4 : 8x8 blocks , first texel in the high nibble
-	copy(0, 0, W, H, 64, tctrl(0));
+	//r4 : 8x8 blocks , first texel in the high nibble
+	copy(0, 0, W, H, 64, tctrl(8));
 	{
 		u32 o = tofs(6, 9, W, 8, 8, 32, 4);
 		CHECK_EQ(g_r8(DST + o), ((16 * 6 + 9) >> 4) << 4 | (16 * 7 + 9) >> 4);
 	}
-	//a8 , g8 , b8 , r8 (8)
+	//a8 , bit 3 only matters to the i formats
 	copy(0, 0, W, H, 64, tctrl(7));
 	CHECK_EQ(g_r8(DST + tofs(2, 3, W, 8, 4, 32, 8)), 255);
-	copy(0, 0, W, H, 64, tctrl(9));
-	CHECK_EQ(g_r8(DST + tofs(2, 3, W, 8, 4, 32, 8)), 255 - 24);
-	copy(0, 0, W, H, 64, tctrl(10));
-	CHECK_EQ(g_r8(DST + tofs(2, 3, W, 8, 4, 32, 8)), 18);
-	copy(0, 0, W, H, 64, tctrl(8));
-	CHECK_EQ(g_r8(DST + tofs(2, 3, W, 8, 4, 32, 8)), 35);
-	//rg8 , gb8 , ra8 (16 bit , 4x4)
-	copy(0, 0, W, H, 128, tctrl(11));
-	CHECK_EQ(g_r16(DST + tofs(2, 3, W, 4, 4, 32, 16)), 35 << 8 | (255 - 24));
+	copy(0, 0, W, H, 64, tctrl(15));
+	CHECK_EQ(g_r8(DST + tofs(2, 3, W, 8, 4, 32, 8)), 255);
 	copy(0, 0, W, H, 128, tctrl(12));
-	CHECK_EQ(g_r16(DST + tofs(2, 3, W, 4, 4, 32, 16)), (255 - 24) << 8 | 18);
-	copy(0, 0, W, H, 128, tctrl(3));
+	CHECK_EQ(g_r16(DST + tofs(2, 3, W, 4, 4, 32, 16)), (35 >> 3) << 11 | ((255 - 24) >> 2) << 5 | 18 >> 3);
+	//ra4 , ra8 (the alpha first)
+	copy(0, 0, W, H, 64, tctrl(10));
+	CHECK_EQ(g_r8(DST + tofs(2, 3, W, 8, 4, 32, 8)), 0xF0 | 35 >> 4);
+	copy(0, 0, W, H, 128, tctrl(11));
 	CHECK_EQ(g_r16(DST + tofs(2, 3, W, 4, 4, 32, 16)), 255 << 8 | 35);
+	//gamma before the format : 2.2 of red
+	copy(0, 0, W, H, 64, tctrl(9) | 2 << 7);
+	CHECK_EQ(g_r8(DST + tofs(2, 3, W, 8, 4, 32, 8)), (u32)floor(255 * pow(35 / 255.0, 1 / 2.2) + 0.5));
 	//rgba6 source : ia4 , ia8 w/ intensity , a from the efb
 	st_default();
 	tpattern(SW_PF_RGBA6);
@@ -271,22 +290,29 @@ static void t_tex()
 		copy(0, 0, W, H, 128, tctrl(5));
 		CHECK_EQ(g_r16(DST + tofs(2, 3, W, 4, 4, 32, 16)), (u32)(c[3] >> 5) << 12 | (u32)(c[0] >> 4) << 8 | (u32)(c[1] >> 4) << 4 | (u32)(c[2] >> 4));
 	}
-	//2x box downscale : 8x8 out of 16x16 , rgba8 , (2 , 1) = the mean of (4..5 , 2..3)
+	//2x box downscale : 8x8 out of 16x16 , rgba8 , (2 , 1) = the mean of (4..5 , 2..3) , cut
 	st_default();
 	tpattern(SW_PF_RGB8);
 	copy(0, 0, W, H, 128, tctrl(6, 0, 1));
 	{
 		u32 i = 1 * 4 + 2;
-		u32 r = (16 * 4 + 2 + 16 * 5 + 2 + 16 * 4 + 3 + 16 * 5 + 3 + 2) >> 2;
-		u32 gg = (2 * (255 - 16) + 2 * (255 - 24) + 2) >> 2;
-		u32 b = (2 * 36 + 2 * 45 + 2) >> 2;
+		u32 r = (16 * 4 + 2 + 16 * 5 + 2 + 16 * 4 + 3 + 16 * 5 + 3) >> 2;
+		u32 gg = (2 * (255 - 16) + 2 * (255 - 24)) >> 2;
+		u32 b = (2 * 36 + 2 * 45) >> 2;
 		CHECK_EQ(g_r8(DST + i * 2 + 1), r);
 		CHECK_EQ(g_r8(DST + 32 + i * 2), gg);
 		CHECK_EQ(g_r8(DST + 32 + i * 2 + 1), b);
 		//the second block of the row : 64 bytes on , then the next block row at the stride
-		CHECK_EQ(g_r8(DST + 64 + 1), (16 * 8 + 16 * 9 + 16 * 8 + 1 + 16 * 9 + 1 + 2) >> 2);
-		CHECK_EQ(g_r8(DST + 128 + 1), (16 * 0 + 8 + 16 * 1 + 8 + 16 * 0 + 9 + 16 * 1 + 9 + 2) >> 2);
+		CHECK_EQ(g_r8(DST + 64 + 1), (16 * 8 + 16 * 9 + 16 * 8 + 1 + 16 * 9 + 1) >> 2);
+		CHECK_EQ(g_r8(DST + 128 + 1), (16 * 0 + 8 + 16 * 1 + 8 + 16 * 0 + 9 + 16 * 1 + 9) >> 2);
 	}
+	//i8 : y per pixel , then the mean of the 4 y
+	put(0, 0, 0xFF0000);
+	put(1, 0, 0x0000FF);
+	put(0, 1, 0x010101);
+	put(1, 1, 0x020202);
+	copy(0, 0, W, H, 64, tctrl(1, 0, 1));
+	CHECK_EQ(g_r8(DST), (82 + 41 + 17 + 18) >> 2);
 	//z source (pe format z24) : z24x8 , z16 , z8 , z8m , z8l , z16l , z4 ; z = x << 16 | y << 8 | 7
 	st_default();
 	tpattern(SW_PF_RGB8);

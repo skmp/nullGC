@@ -7,10 +7,12 @@
 //  projective : s/q w/ non dyadic q (q keeps its own exponent) vs a long double model
 //  wrap : a coordinate past +-131072 texels is the one 262144 nearer to 0 , from 65536 up the pixels get its half
 //  limits : the su extremes don't overflow (edges , z , colors , texcoords)
-//  fog : the factor at the exact points (powers of 2) and vs an f64 model within 1/256
+//  fog : the factor at powers of 2 , vs values from a wii , and near an f64 model (the unit has 12 bit numbers)
 #include "unit.h"
 #include "gx_util.h"
 #include "gc/gx/setup/setup.h"
+#include "gc/gx/setup/fog.h"
+#include "gx_fog_vec.h"
 #include <math.h>
 
 static int fails;
@@ -401,17 +403,52 @@ static void t_fog()
 	memset(&s, 0, sizeof(s));
 	gx_fog f;
 	//ortho , a 1 , c 0 : f = z / 2^24
-	const u32 want[8] = { 0, 0, 128, 0, 240, 192, 16, 64 };
-	for (u32 ty = 2; ty < 8; ty++)
+	//linear 128 , exp 255 - 255 / 16 , exp2 255 - 255 / 4 , the backward ones start at 1023 / 2048 ; + F >> 7
+	const u32 want[8] = { 0, 129, 129, 129, 241, 193, 15, 63 };
+	for (u32 ty = 1; ty < 8; ty++)
 	{
-		if (ty == 3)
-			continue;
 		s.bp[BP_FOG0] = fogreg(1.0f);
 		s.bp[BP_FOG0 + 3] = 1 << 20 | ty << 21;
 		gx_fog_setup(&f, &s);
 		CHECK_EQ(gx_fog_factor(&f, 0, 0, 0x800000), want[ty]);
 	}
-	//perspective vs f64 , random parameters
+	//the wii's
+	for (u32 i = 0; i < sizeof(gxt_fogs) / sizeof(gxt_fogs[0]); i++)
+	{
+		const gxt_fog* v = &gxt_fogs[i];
+		const u32 r[4] = { v->a, v->b, v->sh, v->c };
+		memcpy(&s.bp[BP_FOG0], r, sizeof(r));
+		s.bp[BP_FOG_RANGE] = v->range;
+		memcpy(&s.bp[BP_FOG_RANGE_K], v->k, sizeof(v->k));
+		gx_fog_setup(&f, &s);
+		for (s32 x = v->x; x < v->x + 2; x++)
+			CHECK_EQ((255 * gx_fog_factor(&f, x, 342, v->z) + 128) >> 8, v->red);
+	}
+	s.bp[BP_FOG_RANGE] = 0;
+	//den 0 : by a's sign , before the range adjust and c
+	s.bp[BP_FOG0] = fogreg(1.0f);
+	s.bp[BP_FOG0 + 1] = 0x1234;
+	s.bp[BP_FOG0 + 2] = 0;
+	s.bp[BP_FOG0 + 3] = fogreg(900.0f) | 2 << 21;
+	gx_fog_setup(&f, &s);
+	CHECK_EQ(gx_fog_factor(&f, 0, 0, 0x1234), 256);
+	s.bp[BP_FOG0] = fogreg(-1.0f);
+	gx_fog_setup(&f, &s);
+	CHECK_EQ(gx_fog_factor(&f, 0, 0, 0x1234), 0);
+	//a quad's z : the center w/ all 4 , else one of the covered pixels ; + 1/2
+	const s64 o4[4] = { -3 << 15, -1 << 15, 1 << 15, 3 << 15 };
+	u32 zf[6];
+	gx_fz_set(zf, (s64)100 << 15 | 0x4000, o4);
+	const u32 wz[16] = { 98, 98, 100, 98, 102, 98, 100, 98, 104, 98, 100, 100, 102, 102, 104, 101 };
+	for (u32 m = 1; m < 16; m++)
+		CHECK_EQ(gx_fog_z(zf, m), wz[m]);
+	CHECK_EQ(zf[GX_FZ_FLOOR], 100);
+	gx_fz_set(zf, -5 * 32768, o4);
+	CHECK_EQ(gx_fog_z(zf, 1), 0);
+	gx_fz_set(zf, (s64)0x1000001 << 15, o4);
+	CHECK_EQ(gx_fog_z(zf, 15), 0xFFFFFF);
+	//perspective vs f64 , random parameters . 12 bit cuts of a , the reciprocal , the product and c : up to about
+	//4 / 4096 of ze each way , * 8 ln 2 by the curves , and 2 more steps from f's and F's own cuts
 	u32 bad = 0;
 	for (u32 r = 0; r < 20000; r++)
 	{
@@ -423,7 +460,7 @@ static void t_fog()
 		s.bp[BP_FOG0 + 2] = bs;
 		s.bp[BP_FOG0 + 3] = fogreg(c) | ty << 21;
 		gx_fog_setup(&f, &s);
-		s32 den = (s32)bm - (s32)(z >> bs);
+		s32 den = (s32)((bm - (z >> bs)) & 0xFFFFFF);
 		f64 af, cf;
 		u32 ab = s.bp[BP_FOG0] << 12, cb = (s.bp[BP_FOG0 + 3] & 0x7FFFF) << 12;
 		f32 t32;
@@ -440,7 +477,8 @@ static void t_fog()
 		                         : ty == 6 ? pow(2, -8 * (1 - fv))
 		                                   : pow(2, -8 * (1 - fv) * (1 - fv));
 		f64 e = fabs((f64)gx_fog_factor(&f, 0, 0, z) - g * 256);
-		if (e > 1)
+		f64 lim = 2 + (ty == 2 ? 1 : 5.6) * 256 * 4 / 4096 * (ze < 2 ? ze + 1 : 3);
+		if (e > lim)
 		{
 			if (bad++ < 3)
 				printf("FAIL gx_setup fog : type %u a %g c %g z %06X : %u vs %f\n", ty, af, cf, z, gx_fog_factor(&f, 0, 0, z), g * 256);

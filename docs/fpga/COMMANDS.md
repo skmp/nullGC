@@ -352,12 +352,13 @@ ISP word (all derived by the ARM from the BP state, exactly as defined here):
 | 14 | PEZ | ZEN and not ISPZ (z test and update happen in the PE, after the TEV) |
 | 15 | READS_DST | the PE output depends on the old EFB colour (below) |
 | 16 | ATRIV | the alpha test passes for every alpha 0-255 (below) |
-| 17-31 | reserved | 0 |
+| 17 | EARLY | BP_PE_CTRL bit 6: the fog's quad coverage is taken after the ISP's z test (6.6) |
+| 18-31 | reserved | 0 |
 
 where EARLY = BP_PE_CTRL bit 6, ZOP = BP_ZTEX1 bits 2-3, and, with the BP_BLEND fields of `sw_pe_setup()`
-(blend bit 0, logic bit 1, df bits 5-7, sf bits 8-10, sub bit 11, lop bits 12-15):
+(blend bit 0, logic bit 1, df bits 5-7, sf bits 8-10, lop bits 12-15; bit 11, subtract in the docs, does nothing on a Wii):
 
-    READS_DST = blend ? (sub or df != 0 or sf in {2, 3, 6, 7})
+    READS_DST = blend ? (df != 0 or sf in {2, 3, 6, 7})
                       : (logic and lop not in {0, 3, 12, 15})
 
     ATRIV = for every a in 0..255: alogic(atest(c0, a, r0), atest(c1, a, r1)) is true
@@ -504,7 +505,9 @@ Why this is exact (and why any split of a run of BATCH prims into batches gives 
   ATRIV and ZOP == 0, late z gives the same result as early z (the TEV does not change z or the mask).
 - The shaded value of a pixel does not depend on which other pixels of its quad are shaded: the texture LOD
   uses all four pixels' coordinates whether covered or not (`quad_attr`, `tex_sample`), so shading only the
-  winners gives the same per-pixel values.
+  winners gives the same per-pixel values. The fog is the exception: it has one z a quad, chosen by the prim's
+  covered pixels. So the ISP keeps the 4 coverage bits of the prim's quad with the tag (6.6), and later prims of
+  the batch do not change them.
 - Within a batch each pixel has one winner, so the order in which the batch's spans are shaded is free (the
   cutter may group them by prim to reuse setup).
 - NOSHADE prims only change z, in order, in the ISP, so they cannot change which earlier batch prim is the
@@ -512,8 +515,8 @@ Why this is exact (and why any split of a run of BATCH prims into batches gives 
   they may sit inside a batch.
 
 What closes a batch is therefore only what makes a prim read the EFB colour, kill pixels after shading, move
-its z test after shading, or change FMT/WMASK. Blending, logic ops that read the destination, subtractive
-blend, alpha tests that can fail, z texturing with late z, and pixel format changes all close the batch.
+its z test after shading, or change FMT/WMASK. Blending, logic ops that read the destination,
+alpha tests that can fail, z texturing with late z, and pixel format changes all close the batch.
 
 ### 6.4 Ordered prims and the late-z drain
 
@@ -538,6 +541,7 @@ back into the ISP.
 | 75 | last span of a batch |
 | 76 | end of tile (may be on an empty span: mask 0, slot unused) |
 | 77 | last span of the prim (ordered prims; lets the setup store unpin early) |
+| 141-78 | fog coverage: bits (qx * 4 + i) are the 4 pixels of quad (qx, r), see 6.6. Only used with fog |
 
 Flags ride on items (polly2 r8 2.3); the only item with an empty mask is an end-of-tile marker for a tile
 whose last prim produced no span. The span queue counts pixels, not items, for its credit (polly2 r8 pixel
@@ -552,12 +556,18 @@ state slot:
 1. attributes of all 4 pixels (covered or not): z = `gx_px_z`, colours = `gx_px_color`,
    texture coordinates = `gx_px_tc` (0 when GX_PF_TC0), exactly `quad_attr()`. The TSP
    recomputes z instead of taking it from the ISP (same function, same bits).
-2. `tev_shade()` with mask = the span's 4 bits: indirect stages, texture samples (`tex_sample()`, section 10),
+2. `tev_shade()` with mask = the span's 4 bits (with fog and a z texture: the fog coverage's 4 bits, then the result
+   is cut to the span's, because the fog takes the smallest texel of the covered pixels): indirect stages, texture samples (`tex_sample()`, section 10),
    16 stages, z texture, alpha test -> colour, z, mask & alpha pass.
 3. PE, per pixel in that order, exactly `sw_pe_quad()` after its early-z part, and `pixel()`: PEZ z test and
-   update on the surviving pixels; then fog (`gx_fog_factor` with x = EFB x and ofs_x from BP_SCISSOR_OFS of the
-   PE group, z = the TEV's z), blend / subtract / logic, destination alpha, dither, `sw_efb_enc`, WMASK merge into
+   update on the surviving pixels; then fog, blend / logic, destination alpha, dither, `sw_efb_enc`, WMASK merge into
    the tile buffer word.
+
+The fog factor is one a quad: `gx_fog_factor` (`setup/fog.h`) with x = EFB x, ofs_x from BP_SCISSOR_OFS of the PE group
+and the z of `gx_fog_z`. With all 4 pixels covered that z is the plane at the quad's centre, else the plane at one of the
+covered pixels. "Covered" is the prim's own coverage after the scissor and the field mask and, with EARLY, after the z
+test. Pixels killed by the alpha test or by late z count, and so do pixels that a later prim of the batch hides. Widths:
+a 2048 x 12 bit reciprocal ROM, one 12 x 12 product for each of a R, ortho and the range factor, a 256 x 8 curve ROM.
 
 The PE reads the old colour word of the tile buffer for every write (format decode for blending, and the WMASK
 merge). Consecutive writes to the same pixel must see each other (forwarding, polly2 r8 P10).
@@ -684,9 +694,12 @@ Semantics: exactly `sw_copy()` on the EFB as left by all earlier commands:
   the EFB are clamped to it (`src_c`, `src_z`); the vertical filter reads the row above and below (clamped to
   the rect when BP_COPY bits 0/1 are set, else to the EFB), so a copy reads up to one row outside its rect;
   the 2x box filter reads 2x2 source pixels per output pixel;
-- XFB copies (BP_COPY bit 14) write YUYV lines to guest RAM (y scale, gamma, `sw_rgb_yuv`); a line whose bytes
+- the filter's sum is cut to 9 bits before the limit to 255, then gamma (XFB and texture copies), then y u v;
+- XFB copies (BP_COPY bit 14) write YUYV lines to guest RAM: chroma (left + 2 even + odd) >> 2 of the filtered pixels,
+  the y scale lerps the bytes of two source lines, so a copy needs two lines at a time; a line whose bytes
   are not all in RAM stops the copy at that line (`copy_xfb`);
-- texture copies write blocks in the format's tiling; a block row not in RAM stops the copy (`copy_tex`);
+- texture copies write blocks in the format's tiling (bits 4-6 the format, bit 3 red instead of y in the first four;
+  for z sources bit 3 is the format's high bit); the box filter averages the stored bytes, y and not its r g b; a block row not in RAM stops the copy (`copy_tex`);
   after each written block row the texture cache drops RAM-space lines overlapping it (`tex_ram_written`;
   the MVP may drop all RAM-space lines once at the end of the copy, which gives the same texels, 10.4);
 - unknown texture copy formats write nothing (`copy_tex` default case);
@@ -1022,7 +1035,7 @@ this spec, but the FPGA depends on it.
 | TSP attributes | `quad_attr`: `gx_px_color`, `gx_px_tc` | sw/sw_raster.cpp, setup/setup.cpp |
 | TEV, indirect, z texture, alpha test | `tev_setup`, `tev_shade` | tev/tev.cpp |
 | texture state, sampling, decode | `map_setup`, `tex_sample`, `quad_lod`, `texel`, `tex_dec_level`, `dec_blk`, `ctlut` | tex/tex.cpp, tex/tex_dec.cpp |
-| fog | `gx_fog_setup`, `gx_fog_factor` | setup/setup.cpp |
+| fog | `gx_fog_setup`, `gx_fog_factor`, `gx_fog_z` | setup/fog.h, setup/fog.cpp |
 | PE | `sw_pe_setup`, `pixel`, `sw_efb_enc`, `sw_efb_dec` | sw/sw_pe.cpp |
 | copies and clear | `sw_copy`, `copy_xfb`, `copy_tex`, `copy_clear`, `sw_rgb_yuv`, gamma tables | sw/sw_copy.cpp |
 | TMEM loads | `tex_preload`, `tex_tlut_load`, `tmem_load` | tex/tex.cpp |

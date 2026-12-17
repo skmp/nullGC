@@ -6,7 +6,7 @@ the tile engine:
 
 - the command FIFO;
 - the tile buffer (colour and z, 1024 x 24 bits each) with its clear, fill and store;
-- the pixel engine: depth test, fog blend, blend / subtract / logic op, destination alpha, dither, format encode
+- the pixel engine: depth test, fog blend, blend / logic op, destination alpha, dither, format encode
   and write mask.
 
 The bench proves the whole flow:

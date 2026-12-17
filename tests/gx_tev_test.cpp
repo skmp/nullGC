@@ -301,7 +301,7 @@ static void t_ops()
 	PX(0, 100, 200, 255, 3);
 	bp(BP_TEV_COLOR, cenv(ZERO, C1, HALF, ZERO));
 	run();
-	//b 255 * 129 = 32895 -> 128.5 -> 128 ; g 200 * 129 / 256 = 100.8 -> 101
+	//b 255 * 129 = 32895 -> 128.5 -> 128 ; g 200 * 129 / 256 = 100.8 -> 101 (+ 128 >> 8)
 	CHECK_EQ(o.c[0][1], 101);
 	CHECK_EQ(o.c[0][2], 128);
 	//d + bias , scale , clamp
@@ -317,11 +317,39 @@ static void t_ops()
 	bp(BP_TEV_COLOR, cenv(ZERO, ZERO, ZERO, C0, DPREV, 0, 0, 1, 2));
 	run();
 	PX(0, 255, 255, 0, 3);
-	//halve : 100 -> 50 , 200 -> 100 , 101 -> 50.5 -> 51 (rounded up)
+	//halve : 100 -> 50 , 200 -> 100 , 101 -> 50.5 -> 50 (cut)
 	reg(1, false, 100, 200, 101, 50);
 	bp(BP_TEV_COLOR, cenv(ZERO, ZERO, ZERO, C0, DPREV, 0, 0, 1, 3));
 	run();
-	PX(0, 50, 100, 51, 3);
+	PX(0, 50, 100, 50, 3);
+	//halve cuts the lerp first , then the sum : (101 +- (200 * 129 >> 8)) >> 1 , lerp 100.8 -> 100
+	reg(1, false, 101, 101, 101, 50);
+	reg(2, false, 200, 200, 200, 60);
+	bp(BP_TEV_COLOR, cenv(ZERO, C1, HALF, C0, DPREV, 0, 0, 1, 3));
+	run();
+	PX(0, 100, 100, 100, 3);
+	bp(BP_TEV_COLOR, cenv(ZERO, C1, HALF, C0, DPREV, B_ADD_HALF, 1, 1, 3));
+	run();
+	//(101 + 128 - 100) >> 1 = 64
+	PX(0, 64, 64, 64, 3);
+	//* 2 : the lerp is rounded after the scale and the sign : -100.78 * 2 = -201.56 -> -202 , 202 - 202 = 0 ; 102 : 2
+	bp(BP_TEV_COLOR, cenv(ZERO, C1, HALF, C0, DPREV, 0, 1, 1, 1));
+	run();
+	PX(0, 0, 0, 0, 3);
+	reg(1, false, 102, 103, 104, 50);
+	run();
+	PX(0, 2, 4, 6, 3);
+	//a tie : b 128 c 128 : 64.5 -> 65 , -64.5 -> -64
+	reg(1, false, 100, 100, 100, 50);
+	reg(2, false, 128, 128, 128, 60);
+	bp(BP_TEV_COLOR, cenv(ZERO, C1, HALF, C0));
+	run();
+	PX(0, 165, 165, 165, 3);
+	bp(BP_TEV_COLOR, cenv(ZERO, C1, HALF, C0, DPREV, 0, 1));
+	run();
+	PX(0, 36, 36, 36, 3);
+	reg(1, false, 100, 200, 101, 50);
+	reg(2, false, 0, 200, 255, 60);
 	//subtract : d - b
 	bp(BP_TEV_COLOR, cenv(ZERO, C1, ONE, C0, DPREV, 0, 1));
 	run();
@@ -344,8 +372,15 @@ static void t_ops()
 	PXC(0, 200, 144, 88);
 	bp(BP_TEV_COLOR + 4, cenv(ZERO, ZERO, ZERO, C2, DPREV, B_SUB_HALF, 0, 0, 3));
 	run();
-	//(1023 - 128) / 2 = 447.5 -> 448 , output clamps to 255
+	//(1023 - 128) >> 1 = 447 , not clamped : the output is the low 8 bits , 191
+	PXC(0, 191, 191, 191);
+	bp(BP_TEV_COLOR + 4, cenv(ZERO, ZERO, ZERO, C2, DPREV, B_SUB_HALF, 0, 1, 3));
+	run();
 	PXC(0, 255, 255, 255);
+	//a negative one wraps too : 0 - 128 -> 128
+	bp(BP_TEV_COLOR + 4, cenv(ZERO, ZERO, ZERO, ZERO, DPREV, B_SUB_HALF, 0, 0, 0));
+	run();
+	PXC(0, 128, 128, 128);
 	//negative : c0 - c1 unclamped = -356 .. , then + 400 back in range
 	reg(1, false, 100, 200, 300, 0);
 	reg(2, false, 456, 556, 656, 0);
@@ -417,8 +452,8 @@ static void t_compare()
 	bp(BP_TEV_COLOR, ccmp(1, C0, C1, C2, CPREV, 0));
 	bp(BP_TEV_COLOR + 2, cenv(ZERO, ZERO, ZERO, CPREV, DPREV, 0, 0, 1, 3));
 	run();
-	//255 , 256 , 257 -> /2 -> 127.5 -> 128 , 128 , 128.5 -> 129
-	PXC(0, 128, 128, 129);
+	//255 , 256 , 257 -> >> 1 -> 127 , 128 , 128
+	PXC(0, 127, 128, 128);
 
 	//alpha : a8 compares (6 , 7) on alphas , the others on the color a / b (as above)
 	base();
@@ -455,7 +490,7 @@ static void t_konst_swap()
 	bp(BP_TEV_COLOR, cenv(ZERO, ZERO, ZERO, KONST));
 	bp(BP_TEV_ALPHA, aenv(XZERO, XZERO, XZERO, XKONST));
 	//constants 1 , 7/8 .. 1/8
-	const u32 kv[8] = { 255, 224, 192, 160, 128, 96, 64, 32 };
+	const u32 kv[8] = { 255, 223, 191, 159, 128, 96, 64, 32 };
 	for (u32 s = 0; s < 8; s++)
 	{
 		ksel(0, s, s);
@@ -614,10 +649,15 @@ static void t_alpha_test()
 	atest(7, 0, 7, 0, 0);
 	run();
 	CHECK_EQ(o.mask, 4);
-	//the clamped output alpha is tested : 255 + 100 unclamped -> 255
+	//the output's 8 bits are tested : 300 unclamped -> 44
 	q.mask = 15;
 	reg(1, false, 0, 0, 0, 300);
 	bp(BP_TEV_ALPHA, aenv(XZERO, XZERO, XZERO, XA0, DPREV, 0, 0, 0, 0));
+	atest(2, 44, 0, 0, 1);
+	run();
+	CHECK_EQ(o.mask, 15);
+	CHECK_EQ(o.c[0][3], 44);
+	bp(BP_TEV_ALPHA, aenv(XZERO, XZERO, XZERO, XA0, DPREV, 0, 0, 1, 0));
 	atest(2, 255, 0, 0, 1);
 	run();
 	CHECK_EQ(o.mask, 15);
@@ -649,6 +689,27 @@ static void t_ztex()
 	bp(BP_ZTEX1, 2 | 2 << 2);
 	run();
 	CHECK_EQ(o.z[2], 0x046420 - 1);
+	//the fog's z : the smallest texel of the covered pixels (2 + p) , add : + the center's floor , the alpha test
+	//doesn't count ; off : setup/fog.h's
+	for (u32 i = 0; i < 6; i++)
+		q.zf[i] = 0x1000 * (i + 1);
+	bp(BP_ZTEX0, 0);
+	bp(BP_ZTEX1, 0 | 2 << 2);
+	q.mask = 12;
+	atest(0, 0, 0, 0, 0);
+	run();
+	CHECK_EQ(o.mask, 0);
+	CHECK_EQ(o.zf, 4);
+	bp(BP_ZTEX1, 0 | 1 << 2);
+	run();
+	CHECK_EQ(o.zf, 0x6004);
+	bp(BP_ZTEX1, 0);
+	run();
+	CHECK_EQ(o.zf, 0x3000);
+	q.mask = 15;
+	atest(7, 0, 7, 0, 0);
+	run();
+	CHECK_EQ(o.zf, 0x5000);
 	//off
 	bp(BP_ZTEX1, 2);
 	run();
@@ -728,17 +789,24 @@ static void t_indirect()
 	bp(BP_IND_CMD, icmd(0, 0, 0, 0, 3, 0, 0, 0));
 	run();
 	CHECK_EQ(rec[0][1][0], 21 * 128 + 64 - 130 * 4 * 128);
-	//formats : 5 bit keeps the low 5 bits (0x82 -> 2) , + 1 bias
+	//formats : 5 bit is the top 5 bits (0x82 -> 16) , + 1 bias
 	bp(BP_IND_CMD, icmd(0, 1, 1, 0, 1, 0, 0, 0));
 	run();
-	CHECK_EQ(rec[0][1][0], 21 * 128 + 64 + 3 * 128);
-	//4 bit : 0x84 -> 4 , 3 bit : 0x86 -> 6
+	CHECK_EQ(rec[0][1][0], 21 * 128 + 64 + 17 * 128);
+	//4 bit : 0x84 -> 8 , 3 bit : 0x86 -> 4
 	bp(BP_IND_CMD, icmd(0, 2, 0, 0, 1, 0, 0, 0));
 	run();
-	CHECK_EQ(rec[0][2][0], 22 * 128 + 64 + 4 * 128);
+	CHECK_EQ(rec[0][2][0], 22 * 128 + 64 + 8 * 128);
 	bp(BP_IND_CMD, icmd(0, 3, 0, 0, 1, 0, 0, 0));
 	run();
-	CHECK_EQ(rec[0][3][0], 23 * 128 + 64 + 6 * 128);
+	CHECK_EQ(rec[0][3][0], 23 * 128 + 64 + 4 * 128);
+	//the exponent is 5 bits : e 34 works as 2 , 512 * 255 * 2^(2 - 20) , floor : 0 , and -1 for a negative sum
+	const s32 m3[2][3] = { { 512, 0, 0 }, { -512, 0, 0 } };
+	ind_mtx(2, m3, 34);
+	bp(BP_IND_CMD, icmd(0, 0, 0, 0, 3, 0, 0, 0));
+	run();
+	CHECK_EQ(rec[0][3][0], 23 * 128 + 64);
+	CHECK_EQ(rec[0][3][1], 3 * 128 - 1);
 
 	//wrap 16 on s , 0 on t , then the offset
 	bp(BP_IND_CMD, icmd(0, 0, 3, 0, 1, 5, 6, 0));
@@ -788,6 +856,21 @@ static void t_indirect()
 	run();
 	CHECK_EQ(rec[0][2][0], 8 * 128 - 16);
 	CHECK_EQ(rec[0][2][1], -4 * 128 + 8);
+	//the coordinate is cut to s8.2 (11 bits) : 8.1875 -> 8 , 520.25 -> 8.25 , -4.0625 -> -4.25 ; 8 bit s offset 0x82 ,
+	//e 20 : * offset * 4 / 128 units a quarter texel
+	ind_mtx(0, id, 20);
+	q.tc[0][1][0] = 8 * 128 + 24;
+	q.tc[0][1][1] = -4 * 128 - 8;
+	bp(BP_IND_CMD, icmd(0, 0, 0, 0, 5, 0, 0, 0));
+	run();
+	CHECK_EQ(rec[0][1][0], 8 * 128 + 24 + 32 * 0x82);
+	CHECK_EQ(rec[0][1][1], -4 * 128 - 8 - 17 * 0x82);
+	q.tc[0][1][0] = 520 * 128 + 32;
+	run();
+	CHECK_EQ(rec[0][1][0], 520 * 128 + 32 + 33 * 0x82);
+	q.tc[0][1][0] = TC(8.0f);
+	q.tc[0][1][1] = TC(-4.0f);
+	ind_mtx(0, id, 18);
 	//reserved matrix ids : no offset
 	bp(BP_IND_CMD, icmd(0, 0, 3, 0, 4, 0, 0, 0));
 	run();
@@ -844,17 +927,18 @@ static void t_indirect()
 	order(0, 0, 0, 0, 6);
 	run();
 	PX(0, 0xA5, 0xA5, 0xA5, 0xA5);
-	//5 bit : top 3 bits (u 0x5F -> 0x40) , 4 bit : top 4 (t 0xA7 -> 0xA0) , 3 bit : top 5 (s 0x3C -> 0x38)
+	//the bits the offset leaves , at the top : 5 bit : low 3 (u 0x5F -> 0xE0) , 4 bit : low 4 (t 0xA7 -> 0x70) , 3 bit :
+	//low 5 (s 0x3C -> 0xE0)
 	bp(BP_IND_CMD, icmd(0, 1, 0, 3, 0, 0, 0, 0));
 	run();
-	PX(0, 0x42, 0x42, 0x42, 0x42);
+	PX(0, 0xE7, 0xE7, 0xE7, 0xE7);
 	order(0, 0, 0, 0, 5);
 	bp(BP_IND_CMD, icmd(0, 2, 0, 2, 0, 0, 0, 0));
 	run();
-	PX(0, 0xA0, 0xA0, 0xA0, 0xA0);
+	PX(0, 0x70, 0x70, 0x70, 0x70);
 	bp(BP_IND_CMD, icmd(0, 3, 0, 1, 0, 0, 0, 0));
 	run();
-	PX(0, 0x38, 0x38, 0x38, 0x38);
+	PX(0, 0xE0, 0xE0, 0xE0, 0xE0);
 	//bs 0 : no bump alpha
 	bp(BP_IND_CMD, icmd(0, 3, 0, 0, 0, 0, 0, 0));
 	run();

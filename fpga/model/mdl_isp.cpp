@@ -1,7 +1,8 @@
 //isp : per prim of the tile's list (COMMANDS.md 6.2 - 6.4) : coverage (mdl_walk_* , 32 lanes a row , the tile x
 //bbox rect) , field mask , depth in the isp (ISPZ prims , after the late z drain) , then by class : NOSHADE (z only) ,
 //BATCH (winner tag per pixel , hidden surface removal inside the batch) , ordered (close the batch , spans of the
-//surviving pixels in quad row order) . the cutter turns a closed batch into spans , one prim's rows at a time
+//surviving pixels in quad row order) . the cutter turns a closed batch into spans , one prim's rows at a time . the 4
+//bit coverage of the pixel's quad goes w/ the tag , for the fog (one z a quad , setup/fog.h)
 //
 //spans go through the span queue (pixel credits) to the tsp ; the model runs each span through the tsp / pe as it
 //is emitted , which is the order the hw retires them in (the queue is in order) , so the late z drain is exact by
@@ -53,13 +54,16 @@ static void close_batch(mdl* m)
 	{
 		for (u32 r = 0; r < 16; r++)
 		{
-			u64 mk = 0;
+			u64 mk = 0, fm = 0;
 			for (u32 i = 0; i < 2; i++)
 				for (u32 x = 0; x < 32; x++)
 				{
 					u32 k = (r * 2 + i) * 32 + x;
 					if (m->valid[k] && m->tag[k] == b)
+					{
 						mk |= 1ull << (i * 32 + x);
+						fm |= (u64)m->tfm[k] << (x >> 1) * 4;
+					}
 				}
 			if (!mk)
 				continue;
@@ -67,6 +71,7 @@ static void close_batch(mdl* m)
 			sp.prim = m->batch[b];
 			sp.row = r;
 			sp.mask = mk;
+			sp.fm = fm;
 			sp.pez = false;
 			sp.last_batch = false;
 			sp.last_prim = false;
@@ -106,7 +111,7 @@ void mdl_isp_prim(mdl* m, u32 pi)
 		t = m->pez_t;
 	}
 	//coverage + depth , one pixel row a lane set
-	u64 rows[16] = {};
+	u64 rows[16] = {}, frows[16] = {};//frows : for the fog , covered , and through the depth test only w/ early z
 	u32 npx = 0;
 	mdl_walk w;
 	mdl_walk_start(&w, p, X0, y0);
@@ -122,6 +127,9 @@ void mdl_isp_prim(mdl* m, u32 pi)
 			if (!(in >> (x - X0) & 1))
 				continue;
 			u32 k = ly * 32 + (u32)(x - X0);
+			u64 pb = 1ull << ((ly & 1) * 32 + (u32)(x - X0));
+			if (!(isp & GV_ISP_EARLY))
+				frows[ly >> 1] |= pb;
 			if (ispz)
 			{
 				u32 z = lz[x - X0];
@@ -164,7 +172,9 @@ void mdl_isp_prim(mdl* m, u32 pi)
 					m->tb_zw = true;
 				}
 			}
-			rows[ly >> 1] |= 1ull << ((ly & 1) * 32 + (u32)(x - X0));
+			rows[ly >> 1] |= pb;
+			if (isp & GV_ISP_EARLY)
+				frows[ly >> 1] |= pb;
 			npx++;
 		}
 	}
@@ -202,6 +212,7 @@ void mdl_isp_prim(mdl* m, u32 pi)
 				{
 					u32 k = (r * 2 + (i >> 5)) * 32 + (i & 31);
 					m->tag[k] = b;
+					m->tfm[k] = (u8)(frows[r] >> (i & 30) & 3) | (u8)((frows[r] >> (32 + (i & 30)) & 3) << 2);
 					m->valid[k] = true;
 				}
 		m->perf[P_BATCH_PX] += npx;
@@ -222,6 +233,9 @@ void mdl_isp_prim(mdl* m, u32 pi)
 		sp.prim = pi;
 		sp.row = r;
 		sp.mask = rows[r];
+		sp.fm = 0;
+		for (u32 q = 0; q < 16; q++)
+			sp.fm |= ((frows[r] >> (q * 2) & 3) | (frows[r] >> (32 + q * 2) & 3) << 2) << (q * 4);
 		sp.pez = (isp & GV_ISP_PEZ) != 0;
 		sp.last_batch = false;
 		sp.last_prim = false;

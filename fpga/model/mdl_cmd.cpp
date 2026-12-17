@@ -39,7 +39,6 @@ const char* mdl_cov_name(u32 i, char* b, u32 n)
 		nm[C_TEX_BADLVL] = "tex : level outside ram (0 texels)";
 		nm[C_TEX_BADFMT] = "tex : unknown format (0 texels)";
 		nm[C_PE_BLEND] = "pe : blend";
-		nm[C_PE_SUB] = "pe : subtract";
 		nm[C_PE_LOGIC] = "pe : logic op (not copy)";
 		nm[C_PE_DITHER] = "pe : dither";
 		nm[C_PE_DSTA] = "pe : dst alpha";
@@ -63,12 +62,12 @@ const char* mdl_cov_name(u32 i, char* b, u32 n)
 		nm[C_ISP_EARLYZ] = "isp : early z , alpha test can kill";
 		nm[C_ISP_ATRIVZ] = "isp : z in the isp , trivial alpha test";
 		nm[C_CP_XFB] = "copy : xfb";
-		nm[C_CP_GAMMA] = "copy : xfb gamma";
+		nm[C_CP_GAMMA] = "copy : gamma";
 		nm[C_CP_YSCALE] = "copy : xfb y scale";
 		nm[C_CP_ZSRC] = "copy : z source";
 		nm[C_CP_BOX] = "copy : box filter";
 		nm[C_CP_FILT] = "copy : vertical filter not identity";
-		nm[C_CP_INTEN] = "copy : intensity";
+		nm[C_CP_INTEN] = "copy : texture , y";
 		nm[C_CP_CLAMP] = "copy : filter clamp top / bottom";
 		nm[C_CL_FULL] = "clear : whole tiles (pending)";
 		nm[C_CL_PART] = "clear : partial tiles (sdram)";

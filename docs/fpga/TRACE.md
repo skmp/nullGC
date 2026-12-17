@@ -93,7 +93,7 @@ State flags:
 | `EARLY` | 0x4 | z before texturing (`zcomploc`, PE_CTRL bit 6) |
 | `BLEND` | 0x8 | blending |
 | `LOGIC` | 0x10 | logic op |
-| `SUB` | 0x20 | subtract blend |
+| `SUB` | 0x20 | no longer written (the subtract bit does nothing on a wii) |
 | `CUPD` | 0x40 | colour update |
 | `AUPD` | 0x80 | alpha update |
 | `DSTA` | 0x100 | destination (constant) alpha |
@@ -155,7 +155,7 @@ The taps are exactly the texels `tex_sample` reads. The same wrap mode, level ch
 | 14 | width bits 0-15, height bits 16-31 |
 | 15 | destination byte address |
 
-COPY bit 14 means XFB (else texture), bit 11 means clear, and bits 3-6 give the texture format (see `sw_copy.cpp`). A copy is a barrier: all earlier draws touching the rectangle must be finished first. A copy to a texture can overwrite texels a later draw samples. The renderer invalidates its decoded-texture cache over the written range at that point.
+COPY bit 14 means XFB (else texture), bit 11 means clear, bits 4-6 give the texture format and bit 3 selects red instead of y (see `sw_copy.cpp`). A copy is a barrier: all earlier draws touching the rectangle must be finished first. A copy to a texture can overwrite texels a later draw samples. The renderer invalidates its decoded-texture cache over the written range at that point.
 
 **8 PRELOAD**: a TMEM preload (RAM read into TMEM). Words: 0 RAM address, 1 TMEM even address, 2 TMEM odd address, 3 count, 4 type (3: RGBA8 split), 5 bytes read.
 

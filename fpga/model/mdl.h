@@ -4,6 +4,7 @@
 #include "gc/gx/gx_types.h"
 #include "gc/gx/gx_regs.h"
 #include "gc/gx/setup/setup.h"
+#include "gc/gx/setup/fog.h"
 #include "gc/gx/tev/tev.h"
 #include <string.h>
 #include <vector>
@@ -118,7 +119,6 @@ enum
 	C_TEX_BADLVL = 29,//a ram level outside ram (0 texels)
 	C_TEX_BADFMT,
 	C_PE_BLEND = 32,
-	C_PE_SUB,
 	C_PE_LOGIC,
 	C_PE_DITHER,
 	C_PE_DSTA,
@@ -197,7 +197,7 @@ struct mdl_state
 	u32 fmt;
 	bool zen, zupd, z16;
 	u32 zfunc;
-	bool blend, logic, sub, dither, dsta;
+	bool blend, logic, dither, dsta;
 	u32 sf, df, lop;
 	u8 dsta_v;
 	u32 lines;
@@ -225,6 +225,7 @@ struct mdl_span
 	u32 prim;//index into the tile's prim table
 	u32 row;//quad row
 	u64 mask;//bit i * 32 + x
+	u64 fm;//the prim's covered pixels of every quad w/ a pixel in mask , for the fog's z , bit qx * 4 + i
 	bool pez, last_batch, last_prim;
 	double t;//emitted
 };
@@ -270,7 +271,7 @@ struct mdl_hooks
 {
 	void (*tile_begin)(mdl* m);//tb_c / tb_z hold tile m->tile as loaded or synthesised
 	void (*isp_z)(mdl* m, u32 k, u32 z, u32 func, bool upd, bool z16);//isp depth test of tile pixel k
-	void (*pe_px)(mdl* m, const mdl_state* s, u32 x, u32 y, const u8* c, u32 z, bool pez);//an alpha test survivor
+	void (*pe_px)(mdl* m, const mdl_state* s, u32 x, u32 y, const u8* c, u32 z, u32 f, bool pez);//an alpha test survivor , f fog factor
 	void (*tile_end)(mdl* m);//before the store
 };
 
@@ -290,6 +291,7 @@ struct mdl
 	u32 tile;
 	//isp
 	u16 tag[1024];
+	u8 tfm[1024];//4 bits w/ the tag : the covered pixels of the winner's quad
 	bool valid[1024];
 	std::vector<u32> batch;//prim indices of the open batch
 	u32 bkey_fmt, bkey_wm;
@@ -362,7 +364,7 @@ double mdl_tsp_span(mdl* m, const mdl_span* s);
 void mdl_tsp_state(mdl_state* s);
 void mdl_pe_setup(mdl_state* s, const gx_snap* st);
 //pe : one pixel (efb x , y) of the tile being run , tev colour in , tev z
-void mdl_pe_px(mdl* m, const mdl_state* s, u32 x, u32 y, const u8* in, u32 z);
+void mdl_pe_px(mdl* m, const mdl_state* s, u32 x, u32 y, const u8* in, u32 f);
 
 //mdl_fuzz.cpp : differential fuzz of the texture unit , pe and copy unit vs the sw renderer's functions , the
 //features the homebrew vectors don't reach . returns the failures

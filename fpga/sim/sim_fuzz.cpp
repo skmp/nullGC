@@ -1,5 +1,5 @@
 //random ops through the dut vs the c model's pe (mdl_pe_px , bit exact w/ sw_pe.cpp) and its depth tests : every
-//efb format , blend / subtract / logic op , dst alpha , dither , fog , write mask , late and isp depth tests ,
+//efb format , blend / logic op , dst alpha , dither , fog , write mask , late and isp depth tests ,
 //clears and fills , back to back ops on one word (the stage b forward)
 #include "sim.h"
 
@@ -157,7 +157,7 @@ u32 sim_fuzz(dut* d, u32 iters, u32 seed, bool verbose)
 					m->tb_zw = true;
 				}
 			}
-			mdl_pe_px(m, &s, x, y, col, z);
+			mdl_pe_px(m, &s, x, y, col, f);
 		}
 		u32 st = dut_store(d, rc, rz);
 		u32 nb = 0;

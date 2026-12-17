@@ -10,11 +10,12 @@
 //re-pinned in phase 5 (integer per pixel model , gx/setup/setup.h) : 1421 background pixels whose red is
 //exactly n + 0.5 now round up (the f64 barycentrics had them at n + 0.4999..) , and the fog factor is exact
 //integer math instead of a rounded single (1 step off for 124 of the 2^24 z values w/ these parameters)
-//re-pinned for the wii's rasterizer rules (docs/hw/GX_RASTER.md , the crcs are still our output)
+//re-pinned for the wii's rasterizer rules , then its fog , blend and xfb copy (docs/hw/GX_RASTER.md , the crcs are still
+//our output)
 //ngc-no-oracle
 //ngc-args: --frame-crc
-//ngc-expect-stdout: vi: field [0-9]+ crc 0x672F4940
-//ngc-expect-stdout: vi: field [0-9]+ crc 0x07AF0947
+//ngc-expect-stdout: vi: field [0-9]+ crc 0x90C1445F
+//ngc-expect-stdout: vi: field [0-9]+ crc 0xA85F488A
 #include "test.h"
 #include "gx.h"
 #include "tests/gx_raster.inc"
