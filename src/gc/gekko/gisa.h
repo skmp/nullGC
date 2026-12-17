@@ -161,7 +161,7 @@ enum : u8
 	TR_PRIV = 1 << 1,//privileged in user mode
 	TR_PROG = 1 << 2,//trap , sc , illegal (ps w/o pse , bad spr , dcbz_l)
 	TR_FPE = 1 << 3,//fp enabled exception (fe0|fe1 w/ an enabled exception)
-	TR_ALIGN = 1 << 4,//alignment (lmw stmw lwarx stwcx. eciwx ecowx dcbz)
+	TR_ALIGN = 1 << 4,//alignment (lmw stmw lwarx stwcx. eciwx ecowx dcbz , fp loads / stores)
 	TR_DSI = 1 << 5,//dsi (eciwx/ecowx w/ ear[e]=0)
 	TR_SC = 1 << 6,//system call
 };

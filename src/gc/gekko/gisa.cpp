@@ -175,6 +175,9 @@ defuse ud(u32 id, u32 op)
 		r.use.xs |= XS_FPSCR;
 		r.def.xs |= XS_FPSCR;
 	}
+	//ps moves round ps0 (rn)
+	if ((fl & F_PS) && !(fl & (F_FPSCR | F_LOAD | F_STORE)))
+		r.use.xs |= XS_FPSCR;
 	//ve/ze can keep frD
 	if ((fl & F_FPSCR) && r.def.fps0)
 		r.fpx0 = 1;

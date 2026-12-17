@@ -95,7 +95,8 @@ static u16 pe_r16(u32 off)
 	switch (off)
 	{
 	case PE_ISR:
-		return __atomic_load_n(&pe.isr, __ATOMIC_ACQUIRE);
+		//the status bits always read 0 (wii) , what is pending shows on the pi lines , while enabled
+		return __atomic_load_n(&pe.isr, __ATOMIC_ACQUIRE) & (PE_ISR_TOKEN_EN | PE_ISR_FINISH_EN);
 	case PE_TOKEN:
 		return __atomic_load_n(&pe.token, __ATOMIC_ACQUIRE);
 	}
@@ -119,7 +120,7 @@ static void pe_w16(u32 off, u16 v)
 	case PE_ISR: {
 		if (pe_obs)
 			pe_obs(PE_OBS_WR_ISR, v);
-		//enables written , status bits acked by 1
+		//enables written , a status bit acked by 1 , only that one
 		u16 o = __atomic_load_n(&pe.isr, __ATOMIC_ACQUIRE);
 		u16 n;
 		do
@@ -142,16 +143,9 @@ u32 pe_read(u32 off, u32 sz)
 	return mmio_rd16(off, sz, pe_r16);
 }
 
-//narrow write merge source : w/o the write 1 to clear status bits (they would ack)
-static u16 pe_peek16(u32 off)
-{
-	u16 v = pe_r16(off);
-	return off == PE_ISR ? (u16)(v & ~(PE_ISR_TOKEN | PE_ISR_FINISH)) : v;
-}
-
 void pe_write(u32 off, u32 v, u32 sz)
 {
-	mmio_wr16(off, v, sz, pe_peek16, pe_w16);
+	mmio_wr16(off, v, sz, pe_r16, pe_w16);
 }
 
 bool pe_init()

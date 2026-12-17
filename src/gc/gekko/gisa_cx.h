@@ -206,7 +206,7 @@ constexpr op_desc mk(sv name, sv pat, u32 flags, u32 mem, u32 vc)
 		tr |= TR_PRIV | TR_PROG;
 	if (flags & F_FPSCR)
 		tr |= TR_FPE;
-	if (mem & (MF_MULTI | MF_RESV | MF_EC | MF_CL))
+	if ((mem & (MF_MULTI | MF_RESV | MF_EC | MF_CL)) || ((flags & F_FPU) && (flags & (F_LOAD | F_STORE))))
 		tr |= TR_ALIGN;
 	if (mem & MF_EC)
 		tr |= TR_DSI;

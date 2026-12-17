@@ -380,12 +380,16 @@ cpu_op(ecowx)
 }
 
 //fp loads , lfs* : exact f32 -> f64 , ps1 = ps0 (gekko) . lfd* : raw 64 bits into ps0
+//all fp ones need a word aligned ea , a double that crosses a line or page is fine (hw)
 //lfs 1 1 0 0 0 0 D A d
 cpu_op(lfs)
 {
 	if (fp_check())
 		return;
-	ls_set_single(ofD, ReadMem32(ea_d));
+	u32 ea = ea_d;
+	if (ls_align4(ea, op))
+		return;
+	ls_set_single(ofD, ReadMem32(ea));
 }
 
 //lfsu 1 1 0 0 0 1 D A d
@@ -394,6 +398,8 @@ cpu_op(lfsu)
 	if (fp_check())
 		return;
 	u32 ea = ea_ud;
+	if (ls_align4(ea, op))
+		return;
 	ls_set_single(ofD, ReadMem32(ea));
 	ra = ea;
 }
@@ -403,7 +409,10 @@ cpu_op(lfsx)
 {
 	if (fp_check())
 		return;
-	ls_set_single(ofD, ReadMem32(ea_x));
+	u32 ea = ea_x;
+	if (ls_align4(ea, op))
+		return;
+	ls_set_single(ofD, ReadMem32(ea));
 }
 
 //lfsux 0 1 1 1 1 1 D A B 1 0 0 0 1 1 0 1 1 1 0
@@ -412,6 +421,8 @@ cpu_op(lfsux)
 	if (fp_check())
 		return;
 	u32 ea = ea_ux;
+	if (ls_align4(ea, op))
+		return;
 	ls_set_single(ofD, ReadMem32(ea));
 	ra = ea;
 }
@@ -421,7 +432,10 @@ cpu_op(lfd)
 {
 	if (fp_check())
 		return;
-	ls_set_ps0_bits(ofD, ReadMem64(ea_d));
+	u32 ea = ea_d;
+	if (ls_align4(ea, op))
+		return;
+	ls_set_ps0_bits(ofD, ReadMem64(ea));
 }
 
 //lfdu 1 1 0 0 1 1 D A d
@@ -430,6 +444,8 @@ cpu_op(lfdu)
 	if (fp_check())
 		return;
 	u32 ea = ea_ud;
+	if (ls_align4(ea, op))
+		return;
 	ls_set_ps0_bits(ofD, ReadMem64(ea));
 	ra = ea;
 }
@@ -439,7 +455,10 @@ cpu_op(lfdx)
 {
 	if (fp_check())
 		return;
-	ls_set_ps0_bits(ofD, ReadMem64(ea_x));
+	u32 ea = ea_x;
+	if (ls_align4(ea, op))
+		return;
+	ls_set_ps0_bits(ofD, ReadMem64(ea));
 }
 
 //lfdux 0 1 1 1 1 1 D A B 1 0 0 1 1 1 0 1 1 1 0
@@ -448,6 +467,8 @@ cpu_op(lfdux)
 	if (fp_check())
 		return;
 	u32 ea = ea_ux;
+	if (ls_align4(ea, op))
+		return;
 	ls_set_ps0_bits(ofD, ReadMem64(ea));
 	ra = ea;
 }
@@ -458,7 +479,10 @@ cpu_op(stfs)
 {
 	if (fp_check())
 		return;
-	WriteMem32(ea_d, f64_bits_to_f32(ls_ps0_bits(ofS)));
+	u32 ea = ea_d;
+	if (ls_align4(ea, op))
+		return;
+	WriteMem32(ea, f64_bits_to_f32(ls_ps0_bits(ofS)));
 }
 
 //stfsu 1 1 0 1 0 1 S A d
@@ -467,6 +491,8 @@ cpu_op(stfsu)
 	if (fp_check())
 		return;
 	u32 ea = ea_ud;
+	if (ls_align4(ea, op))
+		return;
 	WriteMem32(ea, f64_bits_to_f32(ls_ps0_bits(ofS)));
 	ra = ea;
 }
@@ -476,7 +502,10 @@ cpu_op(stfsx)
 {
 	if (fp_check())
 		return;
-	WriteMem32(ea_x, f64_bits_to_f32(ls_ps0_bits(ofS)));
+	u32 ea = ea_x;
+	if (ls_align4(ea, op))
+		return;
+	WriteMem32(ea, f64_bits_to_f32(ls_ps0_bits(ofS)));
 }
 
 //stfsux 0 1 1 1 1 1 S A B 1 0 1 0 1 1 0 1 1 1 0
@@ -485,6 +514,8 @@ cpu_op(stfsux)
 	if (fp_check())
 		return;
 	u32 ea = ea_ux;
+	if (ls_align4(ea, op))
+		return;
 	WriteMem32(ea, f64_bits_to_f32(ls_ps0_bits(ofS)));
 	ra = ea;
 }
@@ -494,7 +525,10 @@ cpu_op(stfd)
 {
 	if (fp_check())
 		return;
-	WriteMem64(ea_d, ls_ps0_bits(ofS));
+	u32 ea = ea_d;
+	if (ls_align4(ea, op))
+		return;
+	WriteMem64(ea, ls_ps0_bits(ofS));
 }
 
 //stfdu 1 1 0 1 1 1 S A d
@@ -503,6 +537,8 @@ cpu_op(stfdu)
 	if (fp_check())
 		return;
 	u32 ea = ea_ud;
+	if (ls_align4(ea, op))
+		return;
 	WriteMem64(ea, ls_ps0_bits(ofS));
 	ra = ea;
 }
@@ -512,7 +548,10 @@ cpu_op(stfdx)
 {
 	if (fp_check())
 		return;
-	WriteMem64(ea_x, ls_ps0_bits(ofS));
+	u32 ea = ea_x;
+	if (ls_align4(ea, op))
+		return;
+	WriteMem64(ea, ls_ps0_bits(ofS));
 }
 
 //stfdux 0 1 1 1 1 1 S A B 1 0 1 1 1 1 0 1 1 1 0
@@ -521,6 +560,8 @@ cpu_op(stfdux)
 	if (fp_check())
 		return;
 	u32 ea = ea_ux;
+	if (ls_align4(ea, op))
+		return;
 	WriteMem64(ea, ls_ps0_bits(ofS));
 	ra = ea;
 }
@@ -531,7 +572,10 @@ cpu_op(stfiwx)
 {
 	if (fp_check())
 		return;
-	WriteMem32(ea_x, (u32)ls_ps0_bits(ofS));
+	u32 ea = ea_x;
+	if (ls_align4(ea, op))
+		return;
+	WriteMem32(ea, (u32)ls_ps0_bits(ofS));
 }
 
 //cache ops , no cache model , ram is always coherent

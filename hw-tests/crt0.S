@@ -4,6 +4,12 @@
 	.section .init, "ax"
 	.globl _start
 _start:
+#ifdef NGC_HW_WII
+	//called by the wii monitor (wii/mon.c) , t_finish goes back to it
+	mflr r3
+	lis r4, wii_lr@ha
+	stw r3, wii_lr@l(r4)
+#endif
 	//clear bss, the stack lives at its end
 	LI32 r3, __bss_start
 	LI32 r4, __bss_end
@@ -33,5 +39,17 @@ t_finish:
 	addi r6, r6, t_result@l
 	LI32 r7, T_MAGIC
 	stw r7, T_R_MAGIC(r6)
+#ifdef NGC_HW_WII
+	lis r3, wii_lr@ha
+	lwz r3, wii_lr@l(r3)
+	mtlr r3
+	blr
+
+	.data
+	.balign 4
+wii_lr:
+	.long 0
+#else
 	//done, emulator test mode stops on branch to self
 	b .
+#endif

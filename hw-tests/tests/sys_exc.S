@@ -211,8 +211,14 @@ install:
 	mtmsr r31
 	isync
 	CHECK 32, r20, 1
+	//there or at one of the next two ops (a wii takes it one or two behind the mtmsr w/o an isync)
 	LI32 r9, 9b
-	CHECK_REG 33, r21, r9
+	subf r9, r9, r21
+	li r10, 0
+	cmplwi r9, 8
+	ble 7f
+	mr r10, r9
+7:	CHECK 33, r10, 0
 
 	//mtdec changing msb 0 -> 1 requests a dec exception too (pem , decrementer)
 	//here the handler leaves dec alone (r27 = 0) , dec stays negative
@@ -229,8 +235,14 @@ install:
 	mtmsr r31
 	isync
 	CHECK 34, r20, 1
+	//there or at one of the next two ops (a wii takes it one or two behind the mtmsr w/o an isync)
 	LI32 r9, 10b
-	CHECK_REG 35, r21, r9
+	subf r9, r9, r21
+	li r10, 0
+	cmplwi r9, 8
+	ble 7f
+	mr r10, r9
+7:	CHECK 35, r10, 0
 	//msb 1 -> 1 , no request
 	li r0, -5
 	mtdec r0

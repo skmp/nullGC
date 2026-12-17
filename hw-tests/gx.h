@@ -45,6 +45,7 @@
 #define GX_PE_TOKEN	0x0E
 #define GX_ISR_TOKEN_EN	1
 #define GX_ISR_FINISH_EN	2
+//write 1 to ack , they read 0
 #define GX_ISR_TOKEN	4
 #define GX_ISR_FINISH	8
 
@@ -54,6 +55,7 @@
 #define GX_PI_FIFO_BASE	0x0C
 #define GX_PI_FIFO_END	0x10
 #define GX_PI_FIFO_WPTR	0x14
+#define GX_PI_GP_RESET	0x18
 #define GX_PI_INT_PE_TOKEN	0x200
 #define GX_PI_INT_PE_FINISH	0x400
 #define GX_PI_INT_CP	0x800
@@ -294,20 +296,49 @@
 	sth r8, GX_CP_CR(r7)
 	.endm
 
-	//waits for pe isr finish , r3 = 1 if it came (0 : timeout) , acks it (enables kept)
+	//waits for a draw done , r3 = 1 if it came (0 : timeout) , acks it
+	//polls the pi line w/ the pe finish enable on : the pe isr status bits always read 0 (measured on a wii) , a
+	//pending one only shows there , while enabled . the enables are put back . msr[ee] off or masked in the pi
 	.macro GX_WAIT_FINISH
 	LI32 r5, GX_PE_REGS
+	lhz r6, GX_PE_ISR(r5)
+	andi. r6, r6, GX_ISR_TOKEN_EN | GX_ISR_FINISH_EN
+	ori r4, r6, GX_ISR_FINISH_EN
+	sth r4, GX_PE_ISR(r5)
+	LI32 r7, GX_PI_REGS
 	LI32 r4, GX_TIMEOUT
 	mtctr r4
-1:	lhz r3, GX_PE_ISR(r5)
-	andi. r3, r3, GX_ISR_FINISH
+1:	lwz r3, GX_PI_INTSR(r7)
+	andi. r3, r3, GX_PI_INT_PE_FINISH
 	bne 2f
 	bdnz 1b
-2:	lhz r4, GX_PE_ISR(r5)
-	andi. r4, r4, GX_ISR_TOKEN_EN | GX_ISR_FINISH_EN
-	ori r4, r4, GX_ISR_FINISH
-	sth r4, GX_PE_ISR(r5)
-	srwi r3, r3, 3
+2:	ori r6, r6, GX_ISR_FINISH
+	sth r6, GX_PE_ISR(r5)
+	srwi r3, r3, 10
+	.endm
+
+	//reg <- the pe lines at the pi (GX_PI_INT_PE_TOKEN | _FINISH) , clobbers r8 cr0
+	.macro GX_PE_LINES reg
+	LI32 r8, GX_PI_REGS
+	lwz \reg, GX_PI_INTSR(r8)
+	andi. \reg, \reg, GX_PI_INT_PE_TOKEN | GX_PI_INT_PE_FINISH
+	.endm
+
+	//gp reset (pi 0x18) , 50 us each way , for tests run one after the other on a console . clobbers r5-r8 cr0
+	.macro GX_RESET
+	LI32 r7, GX_CP_REGS
+	li r8, 0
+	sth r8, GX_CP_CR(r7)
+	LI32 r7, GX_PI_REGS
+	.irp v, 1, 0
+	li r8, \v
+	stw r8, GX_PI_GP_RESET(r7)
+	mftb r5
+3:	mftb r6
+	subf r6, r5, r6
+	cmplwi r6, 3050
+	blt 3b
+	.endr
 	.endm
 
 	//waits until the pe token reg reads t , r3 = the token read last

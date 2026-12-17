@@ -159,6 +159,9 @@ if(Python3_Interpreter_FOUND)
 	#ipl fonts : yay0 , the committed blobs (+ fresh renders w/ the pinned pillow and fonts , skipped otherwise)
 	add_test(NAME iplfont_test COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tools/iplfont/test_iplfont.py)
 	set_tests_properties(iplfont_test PROPERTIES LABELS "full;lint")
+	#the wii runner refuses the tests that can hang a console
+	add_test(NAME wii_run_guard COMMAND ${Python3_EXECUTABLE} -B ${CMAKE_SOURCE_DIR}/hw-tests/wii/test_wiimon.py)
+	set_tests_properties(wii_run_guard PROPERTIES LABELS "full;lint")
 endif()
 
 #clang-format check , only w/ the pinned 23.1.5
@@ -205,6 +208,17 @@ if(NGC_HW_PREBUILT)
 endif()
 if(NOT NGC_HW_TEST_DOLS)
 	message(STATUS "no hw_ tests: needs a ppc cross gcc or hw-tests/bins (git submodule update --init)")
+endif()
+#the wii probe of the pe interrupt register (docs/hw/PE.md) on nullGC
+if(NGC_HW_TESTS AND Python3_Interpreter_FOUND AND NOT CMAKE_CROSSCOMPILING)
+	find_program(NGC_WII_GCC NAMES powerpc64-linux-gnu-gcc)
+	find_program(NGC_WII_OBJCOPY NAMES powerpc64-linux-gnu-objcopy)
+	if(NGC_WII_GCC AND NGC_WII_OBJCOPY)
+		add_test(NAME wii_pe COMMAND ${Python3_EXECUTABLE} -B ${CMAKE_SOURCE_DIR}/hw-tests/wii/pe.py $<TARGET_FILE:nullGC_headless>)
+		add_test(NAME wii_pe_inline COMMAND ${Python3_EXECUTABLE} -B ${CMAKE_SOURCE_DIR}/hw-tests/wii/pe.py
+			$<TARGET_FILE:nullGC_headless> --gx-inline)
+		set_tests_properties(wii_pe wii_pe_inline PROPERTIES LABELS full)
+	endif()
 endif()
 if(NOT CMAKE_CROSSCOMPILING OR CMAKE_CROSSCOMPILING_EMULATOR)
 	#one hw_<t> per DOL , markers in hw-tests/tests/<t>.S (see hw-tests/CMakeLists.txt) , one per line:
@@ -409,9 +423,9 @@ if(NOT CMAKE_CROSSCOMPILING OR CMAKE_CROSSCOMPILING_EMULATOR)
 	set(hb3d
 		"3D_CubedTileDemo grrlib/3D_CubedTileDemo/3D_CubedTileDemo.dol 31 29 0xE8847A36 30 0x1B2553A6 inline|threaded sync"
 		"3D_Light1 grrlib/3D_Light1/3D_Light1.dol 31 29 0x1D5467D9 30 0x8218D157 inline|threaded every"
-		"3D_Light2 grrlib/3D_Light2/3D_Light2.dol 31 29 0x1F080BC5 30 0x03A29056 inline|threaded every"
+		"3D_Light2 grrlib/3D_Light2/3D_Light2.dol 31 29 0x0EEB28E2 30 0x03A29056 inline|threaded every"
 		"3D_Light3 grrlib/3D_Light3/3D_Light3.dol 31 29 0x03FEF49B 30 0xACDD60D4 inline|threaded every"
-		"3D_Light4 grrlib/3D_Light4/3D_Light4.dol 31 29 0xF1AFBF70 30 0x4906FBDC inline|threaded every"
+		"3D_Light4 grrlib/3D_Light4/3D_Light4.dol 31 29 0xC6878F69 30 0xC34FFCC9 inline|threaded every"
 		"3D_sample1 grrlib/3D_sample1/3D_sample1.dol 31 29 0xE0930FEF 30 0x77164314 inline|threaded every"
 		"3D_sample2 grrlib/3D_sample2/3D_sample2.dol 31 29 0xEC8DD4E2 30 0x0CB2F801 inline|threaded every"
 		"3D_sample3 grrlib/3D_sample3/3D_sample3.dol 31 29 0x7A24C5F9 30 0xD40E6CF6 inline|threaded sync"
@@ -449,7 +463,7 @@ if(NOT CMAKE_CROSSCOMPILING OR CMAKE_CROSSCOMPILING_EMULATOR)
 		set(md inline)
 	endif()
 	set(NGC_HBF_3D_Light1_ab grrlib/3D_Light1/3D_Light1.dol 102 "--rtc|0|--input|inline:20 a+b"
-		"vi: field 40 crc 0xFE468723\n(.*\n)*vi: field 100 crc 0xC87A9296\n" "${md}" every inline)
+		"vi: field 40 crc 0xC54793F6\n(.*\n)*vi: field 100 crc 0xC87A9296\n" "${md}" every inline)
 	set(NGC_HBF_3D_Light3_a grrlib/3D_Light3/3D_Light3.dol 102 "--rtc|0|--input|inline:20 a"
 		"vi: field 100 crc 0x5DEC5632\n(.*\n)*vi: field 101 crc 0x9034BD3C\n" "${md}" every inline)
 	list(APPEND hbf 3D_Light1_ab 3D_Light3_a)

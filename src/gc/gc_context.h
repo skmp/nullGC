@@ -123,6 +123,9 @@ struct gc_context
 	//(the block ends after the op)
 	u8 ileft;
 
+	//fpr lanes (ps0 , ps1) holding a marked single denormal , a bit per register (gekko/fpu_hw.h)
+	u32 fpden[2];
+
 	//segment registers (mtsr/mfsr) , stored only
 	u32 sr[16];
 
@@ -201,6 +204,7 @@ CTX_REACH(dc, 0, 4095);
 CTX_REACH(mtag, 0, 4095);
 CTX_REACH(exc_taken, 0, 4095);
 CTX_REACH(ileft, 0, 4095);
+CTX_REACH(fpden, 4, 4095);
 CTX_REACH(fpscr, 0, 4095);
 CTX_REACH(resv_addr, 4, 4095);
 CTX_REACH(tb_ofs, 4, 4095);

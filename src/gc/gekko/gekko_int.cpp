@@ -61,6 +61,7 @@ void int_cpu_reset(u32 reset_vector)
 	npc = reset_vector;
 	memset(gpr, 0, sizeof(gpr));
 	memset(fpr, 0, sizeof(fpr));
+	memset(gc_ctx()->fpden, 0, sizeof(gc_ctx()->fpden));
 
 	set_cr(0);
 	set_xer(0);

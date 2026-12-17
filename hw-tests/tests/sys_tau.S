@@ -14,6 +14,13 @@
 #define TIV 0x40000000
 #define TIN 0x80000000
 #define THR(c) ((c) << 23)
+//broadway has the registers but no sensor : tiv comes , tin stays 0 (measured on a wii) . the gamecube values
+//stay what the other runs expect
+#ifdef NGC_HW_WII
+#define HOT 0
+#else
+#define HOT TIN
+#endif
 #define E_SITV 0x3E81	//e , sitv 8000 cycles
 
 	.macro CMP_THRM id, n, val, tin
@@ -46,13 +53,13 @@
 	//on : 0 c is below any die , 126 c above
 	li r9, E_SITV
 	mtspr 1022, r9
-	CMP_THRM 2, 1021, THR(0) | V, TIN
+	CMP_THRM 2, 1021, THR(0) | V, HOT
 	CMP_THRM 3, 1021, THR(126) | V, 0
-	CMP_THRM 4, 1021, THR(126) | TID | V, TIN
+	CMP_THRM 4, 1021, THR(126) | TID | V, HOT
 	CMP_THRM 5, 1020, THR(0) | TID | V, 0
 
 	//nullGC's die : 40 c
-	CMP_THRM 6, 1021, THR(39) | V, TIN
+	CMP_THRM 6, 1021, THR(39) | V, HOT
 	CMP_THRM 7, 1021, THR(40) | V, 0
 
 	mtspr 1020, r20

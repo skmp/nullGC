@@ -114,6 +114,23 @@ static int test_result(u32* known, u32 known_cnt)
 	return 1;
 }
 
+//the 24 mb of mem1 , guest byte order
+static bool dump_ram(const char* file)
+{
+	FILE* f = fopen(file, "wb");
+	if (!f)
+		return false;
+	bool ok = true;
+	u8 b[4096];
+	for (u32 a = 0; a < 0x01800000 && ok; a += sizeof(b))
+	{
+		for (u32 i = 0; i < sizeof(b); i++)
+			b[i] = ReadMem8(0x80000000 + a + i);
+		ok = fwrite(b, 1, sizeof(b), f) == sizeof(b);
+	}
+	return fclose(f) == 0 && ok;
+}
+
 //strtoul w/ the whole string a number
 static bool num_arg(const char* a, u64* v)
 {
@@ -129,6 +146,7 @@ int main(int argc, char* argv[])
 	bool halt_invalid = false;
 	u32 core = GC_CPU_INTERPRETER;
 	u64 max_cycles = 0;
+	const char* ram_file = 0;
 	u32 known[64];
 	u32 known_cnt = 0;
 	gc_config* cfg = &gc_cfg;
@@ -147,6 +165,8 @@ int main(int argc, char* argv[])
 			headless = true;
 		else if (strcmp(a, "--test") == 0)
 			test = true;
+		else if (strcmp(a, "--dump-ram") == 0 && more)
+			ram_file = argv[++i];
 		else if (strcmp(a, "--halt-on-invalid") == 0)
 			halt_invalid = true;
 		else if (strcmp(a, "--cpu-exact-events") == 0)
@@ -340,6 +360,11 @@ int main(int argc, char* argv[])
 	}
 	if (gc_jit_lockstep_failed())
 		rv = 3;
+	if (ram_file && !dump_ram(ram_file))
+	{
+		printf("can't write %s\n", ram_file);
+		rv = 2;
+	}
 
 #ifdef NGC_FRONTEND_SDL
 	if (sdl)

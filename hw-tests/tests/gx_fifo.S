@@ -1,5 +1,5 @@
 //gx cp fifo , supervisor : commands through the gather pipe into a linked cp fifo , pe token (bp 0x47 , no
-//status bit) and token interrupt (bp 0x48) , draw done (bp 0x45) polled and as an external interrupt ,
+//interrupt) and token interrupt (bp 0x48) , draw done (bp 0x45) polled and as an external interrupt ,
 //cp sr idle + rptr == wptr + distance 0 after a drain , vertex data skipped by the vcd/vat sizes (direct ,
 //index8/16 , matrix indices , nbt) , xf loads (multi word , indexed) , display lists (a nested call is dropped) ,
 //the cp breakpoint (sr bit , cp interrupt line , stops before the next command , clearing it resumes) ,
@@ -50,33 +50,34 @@
 	LI32 r31, GX_PE_REGS
 	LI32 r27, GX_CP_REGS
 	LI32 r26, GX_PI_REGS
-	//pe status clear , no interrupt enables
-	li r9, GX_ISR_TOKEN | GX_ISR_FINISH
+	//pe status clear , both enabled : pending shows on the pi lines , the status bits read 0 (all masked in the pi)
+	li r9, 0
+	stw r9, GX_PI_INTMR(r26)
+	li r9, GX_ISR_TOKEN | GX_ISR_FINISH | GX_ISR_TOKEN_EN | GX_ISR_FINISH_EN
 	sth r9, GX_PE_ISR(r31)
 
+	GX_RESET
 	GX_FIFO_INIT FIFO, FIFO_SIZE
 
-	//bp 0x47 : token reg , no status
+	//bp 0x47 : token reg , no interrupt
 	GX_TOKEN 0x1234
 	GX_WAIT_TOKEN 0x1234
 	CHECK 1, r3, 0x1234
-	lhz r9, GX_PE_ISR(r31)
-	andi. r9, r9, GX_ISR_TOKEN | GX_ISR_FINISH
+	GX_PE_LINES r9
 	CHECK 2, r9, 0
 
-	//bp 0x48 : token + status , acked by 1
+	//bp 0x48 : token + interrupt , acked by 1
 	GX_TOKEN_INT 0x5678
 	GX_WAIT_TOKEN 0x5678
 	CHECK 3, r3, 0x5678
-	lhz r9, GX_PE_ISR(r31)
-	andi. r9, r9, GX_ISR_TOKEN | GX_ISR_FINISH
-	CHECK 4, r9, GX_ISR_TOKEN
-	li r9, GX_ISR_TOKEN
+	GX_PE_LINES r9
+	CHECK 4, r9, GX_PI_INT_PE_TOKEN
+	li r9, GX_ISR_TOKEN | GX_ISR_TOKEN_EN | GX_ISR_FINISH_EN
 	sth r9, GX_PE_ISR(r31)
-	lhz r9, GX_PE_ISR(r31)
+	GX_PE_LINES r9
 	CHECK 5, r9, 0
 
-	//bp 0x45 : finish status
+	//bp 0x45 : finish
 	GX_DRAW_DONE
 	GX_WAIT_FINISH
 	CHECK 6, r3, 1

@@ -4,9 +4,9 @@
 #include "cpu_ops_common.h"
 #include <cmath>
 
-//results are computed on the host in double , host rounding = fpscr[rn] (fpscr_sync_host)
-//host exception flags give xx/ox , exact fr/ux/double rounding fixups are done in a slow path
-//by recomputing in round toward zero (round to odd for single results)
+//the common cases run on the host fpu in double , host rounding = fpscr[rn] (fpscr_sync_host) . fr/fi come from the values ,
+//for double madds from the host flags + a rerun in round toward zero . everything else (nan , inf , tiny , huge , ties
+//that can't be decided , xe) goes to fpu_op (fpu_hw.cpp) , the measured hardware rules in integers
 //i686 x87 builds double round (80 bit regs) , use sse2 math there
 
 #define FP_NOINLINE __attribute__((noinline))
@@ -161,13 +161,6 @@ INLINE f64 fp_neg(f64 v)
 {
 	return bits_f64(f64_bits(v) ^ FP_SIGN);
 }
-//nan , quieted (and cut to single for single results)
-INLINE u64 fp_qnan_b(u64 v, u32 s)
-{
-	v |= FP_QBIT;
-	return s ? (v & 0xFFFFFFFFE0000000ull) : v;
-}
-
 //fprf of a single result held as a double (f32 denormal range is a double normal)
 INLINE u32 fp_fprf_s(f64 v)
 {
@@ -180,7 +173,7 @@ INLINE u32 fp_fprf_s(f64 v)
 }
 
 //gekko : single precision multiplies (fmuls , fmadds family , ps mul/madd) feed frC to the
-//multiplier rounded to 25 significant bits (low 28 fraction bits dropped , round half up in magnitude)
+//multiplier rounded to 25 significant bits (low 28 fraction bits dropped , round half up in magnitude , any rn)
 //a no op for single values , only doubles in frC see it
 INLINE f64 fp_round_c(f64 c)
 {
@@ -228,9 +221,26 @@ enum
 	FK_RSP,//b (frsp)
 };
 
-#define FK_USES_A(k) ((k) != FK_RSP)
-#define FK_USES_B(k) ((k) != FK_MUL)
-#define FK_USES_C(k) ((k) == FK_MUL || (k) == FK_MADD || (k) == FK_MSUB)
+static INLINE f64 fp_calc(u32 k, f64 a, f64 b, f64 c)
+{
+	switch (k)
+	{
+	case FK_ADD:
+		return a + b;
+	case FK_SUB:
+		return a - b;
+	case FK_MUL:
+		return a * c;
+	case FK_DIV:
+		return a / b;
+	case FK_MADD:
+		return fp_fmadd(a, c, b);
+	case FK_MSUB:
+		return fp_fmadd(a, c, fp_neg(b));
+	default:
+		return b;
+	}
+}
 
 //x + y rounded to s : was it exact (fast2sum , s - big is exact in every rounding mode)
 INLINE bool fp_sum_exact(f64 x, f64 y, f64 s)
@@ -243,6 +253,12 @@ INLINE bool fp_sum_exact(f64 x, f64 y, f64 s)
 
 //single valued double (24 bit mantissa)
 #define FP_SV(x) ((f64_bits(x) & 0x1FFFFFFF) == 0)
+//a double denormal
+INLINE bool fp_dden(f64 x)
+{
+	u64 b = f64_bits(x);
+	return !(b & FP_EXP) && (b << 1);
+}
 
 //a * c (c 25 bits) exact in double : 24 bit a , no underflow
 INLINE bool fp_prod_exact_s(f64 a, f64 c)
@@ -251,7 +267,7 @@ INLINE bool fp_prod_exact_s(f64 a, f64 c)
 	return FP_SV(a) && (ex >= 1077 || a == 0 || c == 0);
 }
 
-//single result v == r (the double result) : was the double step exact
+//the double result r of a single op : was it exact (r a normal single , or w/ one bit more)
 INLINE bool fp_dexact_s(u32 k, f64 a, f64 b, f64 c, f64 r)
 {
 	switch (k)
@@ -264,7 +280,7 @@ INLINE bool fp_dexact_s(u32 k, f64 a, f64 b, f64 c, f64 r)
 		//frC is 25 bits (fp_round_c) , a 24 bit frA gives an exact product
 		return FP_SV(a);
 	case FK_DIV: {
-		//r and b 24 bits , r * b is exact (no under/overflow)
+		//r 25 and b 24 bits , r * b is exact (no under/overflow)
 		u32 eb = (u32)(f64_bits(b) >> 52) & 0x7FF;
 		return FP_SV(b) && eb > 200 && eb < 1800 && r * b == a;
 	}
@@ -277,12 +293,9 @@ INLINE bool fp_dexact_s(u32 k, f64 a, f64 b, f64 c, f64 r)
 	}
 }
 
-//fr/fi/xx/fx for an inexact result v , r : the value it was rounded from (|v - r| > the error of r)
+//fr/fi/xx for an inexact result v , r : the value it was rounded from (|v - r| > the error of r)
 INLINE u32 fp_inexact_bits(u32 f, f64 v, f64 r)
 {
-	u32 nf = FPSCR_FI | FPSCR_XX;
-	if (!(f & FPSCR_XX))
-		nf |= FPSCR_FX;
 	bool up;
 	switch (f & FPSCR_RN)
 	{
@@ -299,9 +312,49 @@ INLINE u32 fp_inexact_bits(u32 f, f64 v, f64 r)
 		up = v < 0;
 		break;
 	}
-	return up ? nf | FPSCR_FR : nf;
+	return up ? FPSCR_FI | FPSCR_XX | FPSCR_FR : FPSCR_FI | FPSCR_XX;
 }
 
-//fi/fr/xx/fx of a single result v of kind k (a , b , c as the op used them) , recomputed exactly
-//for the ps ops when the cheap checks can't decide
-u32 fp_s_inexact_slow(u32 k, f64 a, f64 b, f64 c, f64 v);
+//one lane of a single op on the host , c as the multiplier sees it (fp_round_c , not a double denormal)
+//true : v is right to the bit and *fi has its fr/fi/xx . false : fpu_op has to do it
+//right are normal results (not the edges) and exact zeros , of any operands that get there
+static INLINE bool fp_lane(u32 k, f64 a, f64 b, f64 c, u32 f, f64* v, u32* fi)
+{
+	f64 r = fp_calc(k, a, b, c);
+	f64 s = ps_round_single(r);
+	u32 e = (u32)(f64_bits(s) >> 52) & 0x7FF;
+	*v = s;
+	*fi = 0;
+	if (e > FP_S_EMIN && e < 1150)
+	{
+		if (s == r)
+			return fp_dexact_s(k, a, b, c, r);
+		*fi = fp_inexact_bits(f, s, r);
+		//a halfway tail of an inexact r would round twice
+		return (f64_bits(r) & 0x1FFFFFFF) != 0x10000000 || fp_dexact_s(k, a, b, c, r);
+	}
+	if (r != 0)
+		return false;
+	switch (k)
+	{
+	case FK_ADD:
+	case FK_SUB:
+	case FK_RSP:
+		return true;
+	case FK_MUL:
+		return a == 0 || c == 0;
+	case FK_DIV:
+		return a == 0;
+	default:
+		return fp_prod_exact_s(a, c);
+	}
+}
+
+//fpscr after it , fl : fi/fr/xx of the lanes , v : the one fprf is of (normal or 0)
+static INLINE void fp_lane_fpscr(u32 f, u32 fl, f64 v)
+{
+	u32 nf = (f & ~(FPSCR_FI | FPSCR_FR | FPSCR_FPRF)) | fl;
+	if (fl & ~f & FPSCR_XX)
+		nf |= FPSCR_FX;
+	fpscr = nf | (fp_fprf(v) << 12);
+}

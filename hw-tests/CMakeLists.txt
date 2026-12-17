@@ -41,6 +41,12 @@ set(T_CFLAGS -mcpu=750 -mbig-endian -ffreestanding -nostdlib -fno-pic -fno-built
 #hw-tests/bins must be byte identical across checkouts
 list(APPEND T_CFLAGS -ffile-prefix-map=${T_DIR}=. -ffile-prefix-map=${T_OUT}=.)
 get_filename_component(T_GCC_NAME ${NGC_PPC_GCC} NAME)
+#dols for the wii monitor (wii/wiimon.py run) , they return to it instead of ending on a branch to self
+option(NGC_HW_WII "hw-tests: build for the wii monitor" OFF)
+if(NGC_HW_WII)
+	#ios writes a counter to 0x800031A0 all the time
+	list(APPEND T_CFLAGS -DNGC_HW_WII -Wl,--defsym=T_BASE=0x80004000)
+endif()
 if(T_GCC_NAME MATCHES "powerpc64")
 	list(APPEND T_CFLAGS -m32)
 endif()

@@ -13,17 +13,32 @@
 	li r27, 0
 	.endm
 
+	//the bits are sampled when a line gets into the icache (wii) , drop what follows so it is fetched again
+	.macro HID2_WR
+	mtspr 920, r3
+	sync
+	isync
+	LI32 r3, 7f
+	li r4, 16
+	mtctr r4
+7:	icbi 0, r3
+	addi r3, r3, 32
+	bdnz 7b
+	sync
+	isync
+	.endm
+
 	.macro HID2_SET bits
 	mfspr r3, 920
 	oris r3, r3, \bits
-	mtspr 920, r3
+	HID2_WR
 	.endm
 
 	.macro HID2_CLR bits
 	LI32 r4, ~(\bits << 16)
 	mfspr r3, 920
 	and r3, r3, r4
-	mtspr 920, r3
+	HID2_WR
 	.endm
 
 	.macro MSR_FP on

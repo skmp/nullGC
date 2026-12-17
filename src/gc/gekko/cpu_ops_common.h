@@ -185,8 +185,14 @@ INLINE f64 f32_to_f64(u32 w)
 	return bits_f64(f32_to_f64_bits(w));
 }
 
+INLINE bool f32_isden(u32 w)
+{
+	return (w & 0x7F800000) == 0 && (w << 1) != 0;
+}
+
 //store single conversion (stfs , psq_st f32) , no rounding , the bits are sliced
-//exp 874..896 denormalizes (truncating) , below 874 the manual says undefined , we slice too
+//exp 874..896 denormalizes (truncating) , below 874 the manual says undefined , hw slices too and gives a double denormal
+//bit 23
 INLINE u32 f64_bits_to_f32(u64 v)
 {
 	u32 e = (u32)(v >> 52) & 0x7FF;
@@ -196,7 +202,7 @@ INLINE u32 f64_bits_to_f32(u64 v)
 		m >>= (897 - e);
 		return (u32)((v >> 32) & 0x80000000) | (u32)((m >> 29) & 0x7FFFFF);
 	}
-	return (u32)((v >> 32) & 0xC0000000) | (u32)((v >> 29) & 0x3FFFFFFF);
+	return (u32)((v >> 32) & 0xC0000000) | (u32)((v >> 29) & 0x3FFFFFFF) | ((!e && (v << 1)) ? 0x800000 : 0);
 }
 INLINE u32 f64_to_f32_bits(f64 v)
 {
@@ -237,7 +243,7 @@ INLINE void fpscr_sync_host()
 //mtfsf/mtfsfi/mtfsb* write through this (summaries + host rounding)
 INLINE void fpscr_write(u32 v)
 {
-	fpscr = v;
+	fpscr = v & ~0x800u;//the reserved bit reads 0 (wii)
 	fpscr_update_summary();
 	fpscr_sync_host();
 	mtag_update();
