@@ -554,13 +554,13 @@ static void t_light_hw()
 	//the unit's corners : a product at 2^127 is inf , a sum isn't ; 1/x wraps , 1/inf is 2^128 ; 1/sqrt(inf) is 2^-64
 	//(lb1301 L7 : a light at 1e20 , l.l overflows)
 	CHECK(isinf(xl_mul(0x1p64f, 0x1.8p63f)));
-	CHECK_EQ(xl_mul(0x1p63f, 0x1.8p63f), 0x1.8p126f);
-	CHECK_EQ(xl_add(0x1p126f, 0x1p126f), 0x1p127f);
-	CHECK_EQ(xl_rcp(INFINITY), 0x1p128);
-	CHECK_EQ(xl_rcp(0x1p127f), 0x1.ffep128);
-	CHECK_EQ(xl_rcp(0x1p126f), 0);
-	CHECK_EQ(xl_rsq(INFINITY), 0x1p-64f);
-	CHECK_EQ(xl_mulw(0x1p-126f, 0x1p128), 4);
+	CHECK(xl_mul(0x1p63f, 0x1.8p63f) == 0x1.8p126f);
+	CHECK(xl_add(0x1p126f, 0x1p126f) == 0x1p127f);
+	CHECK(xl_rcp(INFINITY) == 0x1p128);
+	CHECK(xl_rcp(0x1p127f) == 0x1.ffep128);
+	CHECK(xl_rcp(0x1p126f) == 0);
+	CHECK(xl_rsq(INFINITY) == 0x1p-64f);
+	CHECK(xl_mulw(0x1p-126f, 0x1p128) == 4);
 }
 
 #define TG_STQ 2
