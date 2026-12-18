@@ -16,17 +16,31 @@ From the vertex to the copied image: the transform unit's arithmetic, lighting, 
 | the same, the scenes the clipping rules were made with | exact | 0 of 1,178,702 px |
 | coverage only scenes (clip, cull, scissor offset, lines, points, near w = 0) | exact | 0 of 2,855,768 px |
 | lines and points | 493 of 495 lines, 165 of 165 points, held out | 4 px, one line (below). The other failing line is an unreliable EFB cell |
+| texture coordinate offsets of lines and points, texcoord 0 | exact, held out | 0 of 63,098 px (was 16,658); the scenes they were made with 6 of 61,900 and 1 of 62,558 (were 16,159 and 16,974) |
+| the same, texcoords 0-7, texture matrices, scales, wrap modes, a constant q | exact, held out | 7 of 63,366, 4 of 36,393 and 3 of 103,023 px (were 18,244, 13,374 and 25,918): one texel off where the coordinate is within 0.01 texel of a texel edge |
 | texture coordinates, with and without a divide, q of any sign, 65536 texels and more | exact, held out | 0 of 14,815,400 px |
 | normals, lighting, texgens, post transform, emboss | exact, held out | 3 of 1,192,640 points, all three the same EFB cell, which read back white |
-| color texgens | **approximate** | 933 of 24,000 points |
+| light factors past the 32 bit float range | 1/x of sums exact, held out; products fitted | sums 0 of 10,880 px (was 10,240), the products' scenes 0 of 6,400 (were all wrong), the fit scenes 0 of 10,240 and 0 of 25,600 (were 5,120 and 2,622) |
+| emboss before a regular texgen, more than one emboss | exact, held out, but for 8 texgens | 0 of 1,351,680 px (was 58,152); 480 of 25,585 points (was 8,181), all in the 2 frames with 8 texgens; a second set 2,400 of 51,198 points (was 11,428), all with 8 texgens, 0 of the other 46,398 |
+| color texgens | exact, held out | 0 of 24,000 points (was 1,179); the scenes they were made with 0 of 24,000 (was 933) |
+| 1 - 2^-24 on s and t of one plain texgen | exact, held out | 0 of 58,880 and 0 of 20,480 values in 31 new vertex formats (were 20,480 and 10,240); the scenes it was made with 0 of 20,480 points (was 10,240) |
 | filter, lod, wrap | exact given the coordinates | all of the texture scenes above |
-| scissor edge at su pixel 1364 or more | **wrong**, 14 triangles | 425 px, the cause is unknown |
+| repeat and mirror of sizes not a power of 2 | nearest exact, held out; bilinear not, below | nearest 0 of 307,152 px (was 263,974) and 0 of 288,192; bilinear 4,297 of 158,901 px (was 140,685) and 4,453 of 176,554 |
+| mip levels past the 1x1 one, up to 10 | exact, held out | nearest 0 of 479,976 px (was 275,184), linear 0 of 483,168 (was 347,592); a third set 0 of 206,304 and 0 of 213,024 (were 162,792 and 197,568) |
+| lod of coordinates that wrap at +-2^17 texels | exact, held out | 0 of 958,464 px, as before; with small textures 0 of 860,672 (was 388,096) |
+| CMPR colors | exact, held out | 0 of 262,144 texels, as before |
+| scissor limit (su pixel 1364), y side | exact, held out | 0 of 4,278 triangles (was 3,750 px wrong); a third set 0 of 1,245 (was 3,610 px) |
+| scissor limit, x side | **not known** | 10,984 of 675,840 px of the scenes it was studied with, and 477 of 675,838 of a scene of both sides (was 561), as before |
+| denormal and 0 positions and texture coordinates, w = 0 and q = 0 at a vertex, a q plane of 0 | exact, held out | 1 of 30,263 px, one texel of a perspective tile, as before |
+| p and q of slivers wider than 26 bits | coverage exact; the coordinate **not known** | 0 of 4,116 px covered differently; 3,043 of them with another texel |
 | sample positions other than the center (BP 1-4) | **not modeled** | see below |
 | everything under "Unknown" | our choice | - |
 
 ## What the counts cover
 
 The texture coordinate and lighting rows are this code run on the saved captures of those measurements, the ones the rules were made with included. The final rules were frozen before 600,723 of these px (divide) and 72,000 of these points (lighting, texgens, emboss) were captured. One scene of 100,258 px was left out: its script makes other triangles now than when it was captured. Two scenes of 4,000 points that write state between points without enough padding differ in 1,997 and 1,996 points, because the transform unit reads its memory late (see "Unknown").
+
+A second round froze the rules that were only fitted, captured new scenes, and had each result checked by a second pass with its own new scenes (the third sets in the table). Where that pass refuted a rule (the 1/x of light products, the odd y copies) the table says so. Those rows count this code replayed on the captured command streams; "was" is the code before these two rounds.
 
 The other rows and the rest of this section were counted before the divide was solved. There the main set is a selection of the saved captures: the final ones of each measurement, 177 frames, 427,723 primitives. 3,836 of its 9,263,307 drawn pixels differed, where the code before the first rules had 7,955,554. 3,407 of the 3,836 were texture pixels (640 of them read mip levels past the 1x1 one), 425 are the scissor limit and 4 are the line.
 
@@ -68,6 +82,7 @@ All in 12 bits. N is the normal after the normal matrix. It is **not** normalize
   - numerator `(a0 + a1 c) + (a2 (p p)) rcp(L.L or N.N)`, 0 when negative
   - denominator, spot: `(k0 + k2 L.L) + k1 (L.L rs(L.L))`; specular: `(k0 + k1 c) + (k2 (p p)) rcp(N.N)`
   - a denominator of 0 acts as a huge reciprocal, and 0 times it is 0
+  - past the float range: a product of 2^127 or more is infinity, a sum there stays a number. 1/x of x in [2^126, 2^127) is 0, of x in [2^127, 2^128) about 2^128 / x (a number past the float range, kept until the factor), of infinity 2^128. 1/sqrt of infinity is 2^-64 (fitted on one scene). The 1/x of sums was held out, the product rule comes from 6 frames that refuted the first, frozen rule. The frozen rule had 1/x of infinity as the table's first entry, (4095/4096) 2^128; with the product rule that still leaves 1,280 of those 6,400 px 1 low, so 2^128 was fitted on the same frames and is not held out either.
 - A light color byte counts as 256 c / 255. Each light adds trunc(factor color), held to +-255, to an integer sum that starts as the 8 bit ambient color. After every light, 0 to 7, the sum is held to -256..255. A negative sum is 0 at the end.
 - The result is `((sum + (sum >> 7)) material) >> 8`. With lighting off it is the material.
 
@@ -77,8 +92,9 @@ All in 12 bits. N is the normal after the normal matrix. It is **not** normalize
 
 - The normalize option multiplies by `rs((s s + q q) + t t)`, with the 12 bit table. A zero vector stays zero.
 - Emboss: `s' = add(s, (L.B) rs(L.L))`, t with the tangent. s and t are those of the source texgen before its post transform, **not divided** by the source's q, and the result has q = 1. Emboss has no post transform.
-- Color texgens: the 8 bit lit color / 255. The low bits are not solved.
-- The transform unit divides by q: what leaves it is `s rcp(q)`, `t rcp(q)` and `rcp(w) q`. When q is 1 this still multiplies s and t by 1 - 2^-24, except for emboss, for color texgens, and for a 2 row texgen without post transform when the vertex has only a position and one texture coordinate and there is one texgen.
+- Where embosses go: with k emboss texgens among the first n, every texgen is first computed as a regular one (an emboss slot uses its own row, 2 rows, and its matrices). Slots 0 .. n - k - 1 keep that. Emboss j (in slot order) is written to slot n - k + j; its source is bits 12-14 of the j-th emboss texgen, its light bits 15-17 of texgen E0 + j, E0 the first emboss slot. One emboss before a regular texgen therefore moves to the last slot, and its own slot shows the regular result of its row. Not solved: an emboss whose source slot holds an emboss result, and 8 texgens with a regular one in slot 7 (the odd vertices of a draw differ).
+- Color texgens: s = `c * f32(1/255)` of the 8 bit color, `(c 0x808081) >> 11` in 2^-20 units. Measured with color 0, unlit, in slot 0.
+- The transform unit divides by q: what leaves it is `s rcp(q)`, `t rcp(q)` and `rcp(w) q`. When q is 1 this still multiplies s and t by 1 - 2^-24, except for emboss, for color texgens, and for one regular 2 row texgen when the vertex has no colors and no normal (XF 0x1008 bits 0-3 are 0) and no color channel is on (XF 0x1009 = 0). The number of texture coordinates in the vertex, matrix indices and a dual transform don't matter (fitted on 16 vertex formats, held out on 31 others; a position or normal source row and a dual transform's post matrix with a third row other than (0 0 1 0) were not tried).
 
 ## Clipping
 
@@ -95,7 +111,8 @@ Culling uses the sign of the snapped area. Zero area triangles are dropped.
 - Lines skip the view volume test. They are clipped, both ends are snapped, then the line is widened by the width (1/6 pixel units, so +-width in 1/12) across the minor axis: in y if |dx| > |dy|, else in x.
 - With the aspect bit: in y if |dx| > 2|dy|, by half the width. Otherwise in x by the full width.
 - The quad is split 012 023, starting at the first end on the minus side, or on the plus side when the line runs toward lower coordinates. Attributes are constant across.
-- Points are squares of +-size. The aspect bit does nothing. A clipped point is dropped.
+- Points are squares of +-size. The aspect bit does nothing. A clipped point is dropped. A point is the triangles (top left, top right, bottom left) and (top right, bottom left, bottom right), in this vertex order.
+- Texture coordinate offsets (BP 0x22 bits 16-18 for lines, 19-21 for points, enabled per coordinate by bits 18 and 19 of its scale register) are 0, 1/16, 1/8, 1/4, 1/2, 1, 1, 1, added after the transform. A line gets it on s only, at the two corners on the plus side when it is x major and runs toward higher x or y major toward lower y, else on the minus side. A point gets it on s of its right corners and t of its bottom corners. Each coordinate n has its own enables (bits 18 and 19 of BP 0x30 + 2n). The offset is in normalized units, added after the texture matrix and the divide by q and before the coordinate's scale, then wrapped as any coordinate. Measured on coordinates 0-7, texture matrices, scales 1 to 1024, clamp, repeat and mirror, and a constant q; range bias and cylindrical wrap were not tried.
 
 ## Setup
 
@@ -105,6 +122,10 @@ Two properties are easy to miss:
 
 - z and colors are evaluated at the center of a 2x2 quad. The pixel offsets are added with fewer bits. A shallow gradient can give both columns of a quad the same value.
 - A texture coordinate that would be a whole number of 1/128 texels comes out one step lower. A bilinear 1:1 copy therefore mixes in 1/64 of the neighboring texel.
+
+The scissor limit: when the scissor box spans su pixel row 1364 (the usual offset of 342 never gets there), a triangle with a vertex at su y 16374 or more (the sample of that row, after the clamp to 0..16383) is dropped whole when, its vertices sorted by x (ties: the lower index first) into L, M, R, M lies above the line L R: `(Ry - Ly)(Mx - Lx) - (Rx - Lx)(My - Ly) > 0`. Otherwise it is drawn as usual. The same in x (the box over column 1364, x 16374) drops, fills or draws triangles by a rule not found; nullGC draws them. `gx_su_lost` in `setup.h`.
+
+The field mask (BP 0x44): bit 0 lets even EFB lines be written, bit 1 odd ones. Masked lines still count for the fog's quad (below). With early z they are tested and not updated, our choice.
 
 ## Texture coordinates
 
@@ -127,9 +148,13 @@ Given the s17.7 texel coordinates of a 2x2 quad:
 - log2 is piecewise linear, in 1/32. The bias is added, then a negative lod selects the magnification filter. The min and max lod apply after that choice.
 - Bilinear: 6 bit weights, first in s, then in t, each result truncated to 8 bits.
 - Mip nearest rounds the lod. Mip linear blends with a 5 bit weight and truncates.
+- Levels past the 1x1 one (top) up to 10 are read: level L is a 1x1 level, texel 0 of one block, at the end of level top plus L - top - 1 blocks while L <= max(top + 1, 3), else at the texture's base address. Levels 11 and up read stale texture cache lines on the Wii; nullGC reads level 10 there. Preloaded textures stop at the 1x1 level (not measured).
+- A coordinate that wraps at +-2^17 texels makes the lod jump, the differences are not wrap aware. Most quads across the wrap reach the max lod, so the size of the jump was not measured.
 - With mirrored wrap, bilinear and mip linear, the position in the smaller level is halved after the mirroring.
+- Repeat and mirror use the size - 1 field as a mask, any size: repeat `i & (n - 1)`, mirror `(i & n ? ~i : i) & (n - 1)`. Bilinear's second texel b: mirror going back (`i & n`) gives max(a - 1, 0), otherwise a + 1; repeat at a = n - 1 gives 0 for sizes that are a power of 2. Repeat at n - 1 with other sizes, and a + 1 = n, read past the texture: what the Wii reads there depends on the memory after it (19,323 px of the held-out set, left out). nullGC takes 0 and n - 1 there. Of the rest the rule leaves 4,312 of 158,901 held-out px unexplained, nullGC 4,297, the scenes the rule was made with 2,802 of 141,548.
+- CMPR: 2/3 a + 1/3 b as `(5 a + 3 b) >> 3`, the 3 color mode `(a + b) >> 1`, on the 8 bit expanded endpoints. nullGC already did this.
 
-Only RGBA8 textures in RAM were measured.
+Only RGBA8 and CMPR textures in RAM were measured.
 
 ## TEV
 
@@ -156,11 +181,15 @@ Z texture: an 8 bit z is the texel's **alpha** (seen with RGBA8 textures), 16 bi
 
 The fog has one factor for a whole 2x2 quad. Numbers are 12 bit mantissas and products are cut to 12 bits. `src/gc/gx/setup/fog.h` has every step.
 
-- z: if the triangle covers all 4 pixels, the plane at the quad's center. Otherwise the plane at one of the covered pixels, by a fixed table. Both add 1/2 and floor. Covered means after the scissor and after early z. Pixels killed by the alpha test or late z count.
-- With a z texture: the smallest value of the covered pixels. The value is the texel, in add mode plus the floor of the center's z. It wraps to 24 bits **before** the smallest is picked.
-- Perspective: `den = (b - (z >> shift)) & 0xFFFFFF`. It **wraps** when z is past b. Then a times `round(2^23 / den)`, from den's top 12 bits. An exact divide does not match.
-- Orthographic: `a z`, with z's top 12 bits. The shift is not used.
+- z: if the triangle covers all 4 pixels, the plane at the quad's center. Otherwise the plane at one of the covered pixels, by a fixed table. Both add 1/2 and floor. Covered means after the scissor and after early z. Pixels killed by the alpha test, late z or the field mask count.
+- With a z texture: the smallest value of the covered pixels. The value is the texel plus the bias, in add mode plus the floor of the center's z, per pixel. It wraps to 24 bits **before** the smallest is picked. Early z works the same with a z texture.
+- a is 0 when its exponent is 0, whatever its mantissa. Products keep their exponent at 255 at most.
+- Perspective: `den = (b - (z >> shift)) & 0xFFFFFF`. It **wraps** when z is past b. Then a times `round(2^23 / den)`, from den's top 12 bits. An exact divide does not match. den = 0 gives a 2^127 (the exponent held at 255), not infinity.
+- Orthographic: `a z`, with z's top 12 bits. The shift is not used. A product whose exponent is 0 or less is 0.
 - Range adjust: K is interpolated between the registers, which are 32 pixels apart. It is 1 at the center. K = 0 acts as 1/4096, which is 1/16 of the last unit of the 4.8 number.
+- After the range product ze's exponent is held at 0 or more, the mantissa kept, and exponent 0 with a fraction of 0 is 0. c of exponent 0 keeps its mantissa.
+- The difference `ze - c`: a carry out of exponent 255 gives 0. When ze and c have the same sign, so that the magnitudes subtract, and the difference's exponent drops below 0, the result is 2047 if positive, 0 if negative.
+- Type 0 is no fog.
 - Types 1, 2 and 3 are all linear. The exponential ones use a 256 entry table.
 - The 8 bit factor F blends as `F9 = F + (F >> 7)`, `(c (256 - F9) + fog F9 + 128) >> 8`, on r, g and b.
 
@@ -177,12 +206,18 @@ In this order:
 1. Vertical filter on r, g, b: `((p (c0 + c1) + t (c2 + c3 + c4) + n (c5 + c6)) >> 6) & 511`, then at most 255. Without the clamp bits the lines above and below are the EFB's, outside the rectangle.
 2. Gamma, for texture copies too. Selection 3 is 2.2, the same as 2.
 3. y, u, v.
-4. Texture: the 2x2 box averages the stored bytes, cut. XFB: u and v are `(left + 2 even + odd) >> 2`, and the first pair uses its even pixel as left.
-5. XFB y scale: output line i is at `t = i s` and lerps the bytes of source lines `t >> 8` and the next one. There are `(h - 1) 256 / s + 1` lines.
+4. The source grid, through the ring (below).
+5. Texture: the 2x2 box averages the stored bytes (y u v, not r g b), cut. XFB: u and v are `(left + 2 even + odd) >> 2`, and the first pair uses its even pixel as left.
+6. XFB y scale: output line i is at `t = i s` and lerps the bytes of source lines `t >> 8` and the next one. There are `(h - 1) 256 / s + 1` lines.
+7. XFB field mode (bits 12-13): 0 writes every output line, 1 none, 2 the even ones (0, 2, 4, ...), 3 the odd ones, one stride apart. The y scale and the ring are those of all lines.
 
-A clear (bit 11) covers the source rectangle with its width rounded **up to a multiple of 4**, from the rectangle's left edge. The height is not rounded.
+**The ring.** The copy unit keeps 2 tiles of 16x16 pixels, 4 bytes each, and never clears them. A copy reads a grid of whole output blocks (twice that with the box filter); an XFB copy its width rounded up to 16, by h lines. The grid is walked in 16x16 tiles, strips of 16 columns from the left, each strip from the top, and tile n of the copy uses ring tile n & 1. A grid pixel inside the rectangle is stored in the ring, one outside it takes the ring's value. So the bytes a copy writes past the picture, the rest of a texture block or of the 16 pixel XFB line, are pixels an earlier tile or copy left there. A ring pixel holds r g b a after the filter and gamma, or y u v a for the formats that store y; for XFB the even pixel is (y, u, v, a) with u and v already the averages above, the odd one (y, 0, 0, a). The same walk explains the picture bytes of box copies of odd width or height. An XFB copy of odd width takes the last pair's chroma from the EFB pixel right of the rectangle. What the ring holds at power on is not known (nullGC: 0).
 
-Bits 4-6 of BP 0x52 are the texture format. In the first four (I4, I8, IA4, IA8) bit 3 stores red instead of y. Bits 15 and 16 do nothing.
+**Odd rectangles.** A copy from an odd x reads from x & ~1, and column min(w, 16) - 1 of the grid is not stored (it takes the ring's). Odd y is not modeled (see "Unknown").
+
+A clear (bit 11) starts at x & ~1, and its width is rounded **up to a multiple of 4**. An even height clears the rectangle's lines. An odd height clears in tiles of 16 lines from y, all whole but the last. In the last one (t lines, n = (t + 1) / 2 rows of 2 lines), with the bottom clamp (bit 1) rows 0 to n - 3 are whole and rows n - 2 and n - 1 only clear the pixel pairs p (counted from x & ~1) with p + n + 1 even; without it rows 0 to n - 2 are whole and row n - 1 clears the pairs with p + n even. The second line of row n - 1 is the line below the rectangle. z is cleared the same way. The top clamp, the filter and the copy kind don't matter. In RGBA6 the stored values are the clear color's top 6 bits.
+
+Bits 4-6 of BP 0x52 are the texture format. In the first four (I4, I8, IA4, IA8) bit 3 stores red instead of y. Bits 15 and 16 do nothing. Texture copies with field mode bits blocked the Wii's graphics processor (nullGC ignores the bits).
 
 | Pixel unit | nullGC against the captures |
 |---|---|
@@ -192,10 +227,24 @@ Bits 4-6 of BP 0x52 are the texture format. In the first four (I4, I8, IA4, IA8)
 | TEV and blend, the scenes the rules were made with | 0 of 7,434,064 px, without two scenes that read undefined color channels |
 | fog, held out (h2) | 0 of 3,717,032 px |
 | fog, the other scenes | 0 of 14,294,704 px, without f15 and scenes with readbacks in another format |
-| fog f15, register corner cases | 1,280 of 208,640 px: one triangle, a sum past the exponent range |
+| fog f15, register corner cases | 0 of 208,640 px (was 1,280) |
+| fog with the field mask, held out | 0 of 817,824 px (was 577,704); the scenes it was made with 0 of 2,827,387 (was 2,409,564) |
+| fog with a z texture's bias, held out | 0 of 658,558 px, as before |
+| fog a = 0 (exponent 0) | 0 of 61,424 px (was 25,592) |
+| fog corners: den = 0, exponents past 255, tiny differences, K = 0, type 0, held out | 0 of 1,679,200 px (was 171,940), and 0 of 337,888 in a scene aimed at the corners (was 54,332) |
+| fog corners, the scenes they were made with | 0 of 3,817,864 px (was 355,744) and 0 of 1,679,200 (was 197,684) |
+| fog with field mask 0 | no line written, as nullGC; the control half 0 of 168,948 px (was 3,968) |
+| fog, all the scenes of these rules together | 0 px wrong (was 3,343,012) |
 | a second, independent set of scenes (TEV, blend, fog) | 0 of 7,434,064 px |
 | copies, held out | 0 of 968,484 bytes, 25 of 280 copies read a line outside the EFB and are left out |
 | copies, the independent set's 720 | 0 of 2,478,893 values |
+| copies, bytes past the picture (the ring), held out | 160 of 85,306 bytes (was 81,882), the picture 0 of 726,156. The 160 are ring values from the previous frame, which our harness boots anew; against the rule with the ring 0 at each frame: 0 of 811,462 |
+| copies, bytes past the picture, the scenes the rule was made with | copy, clear and mixed scenes of seeds 501 and 502: 2,951 of 356,352 bytes (was 338,348), 0 when each frame starts with the ring 0; p3 to p6 0 of 66,752 (was 43,975) |
+| copies, field mode | 0 of 8,064 picture bytes and 0 of 2,688 others (were 3,488 and 2,688); held out in the sets below, mode 1 writes nothing there too |
+| copies, held out again (4 sessions), even x, not an odd height with a vertical filter | 0 of 385,129 picture bytes (was 35,283), 10 of 48,682 others (was 41,781): ring values that an out of scope copy left |
+| clears from an odd x, odd heights, held out | the EFB after them 0 of 4,055,040 px (was 2,910) |
+| copies from an odd x | odd x scenes (p7, even y): 322 of 21,844 picture bytes (was 2,746); held out: XFB exact, texture copies 188 of 123,048 picture and 214 of 13,960 other bytes (were 74,617 and 12,153) |
+| copies of odd height with a vertical filter | **not known**: 4,241 of 172,417 picture bytes (was 20,746), and 1,833 of 55,569 from an odd x too (was 45,940) |
 | indirect, held out | 0 of 2,703,296 px |
 
 The software renderer, its generic path, 4 threads and the WebGPU backend give the same 86,425,120 values on these scenes.
@@ -220,27 +269,41 @@ Most of these pixels are background. Six frames with random lighting stalled the
 
 Not measured, so nullGC's behavior is a choice:
 
-- the offsets of line and point coordinates. The offset goes to the plus side.
-- emboss **before** a regular texgen. The Wii does something else (about 160,000 of 1,013,760 px differ in three scenes), and it is not solved. nullGC treats the order like any other.
-- the bytes an EFB copy writes outside the picture, in the rest of a texture block or of a 32 byte line. The Wii's are different.
-- why single pixels differ in random scenes: 15 of 2,703,360 px with indirect textures, 121 of 4,055,040 px with q texgens (118 of them in one triangle with coordinates up to 54,000 texels), and 41 of 675,840 px of clipped triangles (one scene, its z is exact). Texture coordinates of clipped triangles are interpolated like positions.
-- a texture coordinate plane for q that is 0 at a pixel (taken as 1), and q = 0 at a vertex.
-- 1 - 2^-24 on s and t for a vertex with a matrix index or with lit colors from registers, one texture coordinate and one texgen. nullGC leaves them as they are.
-- light factors outside the range of a 32 bit float.
+- texture coordinate offsets of lines and points with range bias or cylindrical wrap, and with a q that is not constant.
+- an emboss whose source slot shows an emboss result, an emboss in slot 0, a source after the emboss, and 8 texgens with a regular one in slot 7 moved by an emboss. There every other vertex of the draw is wrong in the moved emboss slots (k = 1: slot 7 on the even vertices; k = 2: slot 6 on the odd and slot 7 on the even ones), by the order of the vertices, not their x (2,400 of 51,198 points of the held-out set). What those vertices hold is not found: no neighbour vertex, other source, light, row or matrix gives it. nullGC applies the placement rule to them as well.
+- color texgens from color 1, in other slots than 0, from lit channels, with a dual transform.
+- light denominators that are denormal or exactly 0; light factors past the float range with more than one light or other state per vertex (the scenes had one light and constant state).
 - when the transform unit reads its memory. On the Wii a state write right after a draw can still change the last vertices in flight; nullGC draws them with the old state.
 - the second color channel, 16 bit z and antialiasing.
-- copies and blending of RGB565, copies of z, copies with an odd rectangle, y scale above 256, and the field mode bits. nullGC uses the RGB8 copy steps for RGB565 and keeps its older format table for z.
-- fog with the field mask, with a z texture's bias (nullGC adds it before the smallest is picked), with a = 0 and a denominator of 0 (seen once), or with a sum past the exponent range (one case gave 0, nullGC gives the maximum).
-- mip levels past the 1x1 one. nullGC stays at the last level.
-- w = 0, infinities, NaN and denormals.
+- copies and blending of RGB565, copies of z (they go through the ring as bytes here, and the box filter takes the 24 bit z), y scale above 256, texture copies with field mode bits, whether field mode 1 walks the ring.
+- copies from an odd y. The fitted rule (one line lower in the first tile row, the last row of it not stored) failed its held-out set: texture copies with the identity filter follow it (0 of 32,959 picture bytes), with a vertical filter tile row L - 2 differs (855 of 134,351), and XFB copies don't follow it at all (19,021 of 51,636). nullGC has no odd y rule. Odd y with an odd height blocked the Wii's graphics processor six times.
+- odd heights with a vertical filter. The Wii reads a stale line: the previous filter with the bottom clamp takes line row - 2 in the first row of the last 16 line tile, the next filter some pixel pairs of the last row from x + 4 of a line above the last tile. It looks like a line buffer that is not refilled. nullGC reads the lines the rule names.
+- texture copies from an odd x: some copies of 13 or 24 px width shift tile rows 1 and later by 4 px (seen with x at 3 and 13-15 mod 16). XFB copies from an odd x follow the rule.
+- whether the clear of RGBA6 clears alpha (only r g b and z were read back), and clears with an odd y.
+- the field mask's effect on early z: nullGC tests masked lines and does not update them. Field mask 0 writes no line.
+- what bilinear reads past the size of a texture that is not a power of 2 (it changes from one session to the next), and the second texel of repeat at n - 1 there. nullGC takes texel 0 and n - 1. The other 4,312 and 4,453 px of the held-out sets repeat exactly when the same stream is sent again; their whole 2x2 footprint comes from another texture of the scene, as if the texture cache aliased. Not modeled.
+- mip levels 11 and up (the Wii reads stale texture cache lines), and levels past the 1x1 one of preloaded textures.
+- p and q of slivers that need more than 26 bits: coverage matches, the texture coordinate does not (3,043 of 4,116 px); not fitted. Frames of 1,500 such slivers did not finish on the Wii.
+- infinities and NaN, an all zero homogeneous position, huge finite positions, denormal colors and normals. Denormal and 0 positions and texture coordinates, w = 0 and q = 0 at a vertex and a q plane of 0 along a column match nullGC (1 of 30,263 px, one texel).
 - what the hardware does past its own internal widths.
+
+Timing or cache, not arithmetic (nullGC does not model it):
+
+- 15 of 2,703,360 px with indirect textures. A second capture of the same scenes on the Wii differs from the first in 5 px, so the result is not deterministic. Mostly the single covered pixel of the last quad of a triangle. With exponents up to 63 and coordinates up to 2^15, 5,721 and 5,757 of 943,488 px differ, every one of them the previous tile's indirect texel in the first draw after the indirect map moved. nullGC rendered with that texel gives all of them. Invalidating the texture cache (BP 0x66) does not remove it.
+- one line, (7911, 8214) to (7805, 8292) in 1/12 pixel, width 8, aspect bit on, where the Wii drops one of its two triangles. Drawn alone, shifted or perturbed (about 1,700 lines) it is always drawn; in its scene the drop repeats. A line drawn right after a point (3 px) looks the same.
 
 Known and not modeled:
 
 - A bump alpha source in TEV stage 0 misplaces quads on the console. nullGC draws them in place.
 - Other sample positions are **partly measured**: BP 1-4 move the sample, and captures x3, x4 and a2 show where axis-aligned edges fall then. Sloped edges and some ties are unexplained, attributes were not measured. nullGC always samples the center.
-- The scissor limit in the table. A guess is a 14 bit limit, 12 x 1365 = 16380. The usual 342 offset never gets there.
-- One line, (7911, 8214) to (7805, 8292) in 1/12 pixel, width 8, aspect bit on. The Wii drops one of its two triangles.
+- The x side of the scissor limit. Every pixel that differs is inside a box around a triangle edge that crosses su pixel 1364 or more, with the box over that column and a vertex at x 16374 or more. Of 3,123 such triangles 1,415 were dropped, 1,692 drawn, 7 partly, 6 filled the box and 3 had extra pixels; the y side's rule gets 411 of them wrong, transposed 299, and no key of the vertices found so far does better. Fills only came with vertices clamped to x 16383. A triangle in both boxes is drawn. A 14 bit quad counter of the edge walk is a guess (12 x 1365 = 16380). Clipped polygons in the y box were not tried either.
+- 121 of 4,055,040 px with q texgens (118 in one triangle) and 41 of 1,044,480 px of clipped triangles, unchanged. Both probably come from the attributes of a clipped vertex.
+- A texture coordinate a hundredth of a texel or less from a texel edge can floor to the other texel (14 px of the line and point offset scenes).
+
+Hardware notes:
+
+- The Wii's graphics processor stopped finishing frames for good during these measurements; the monitor's reset did not bring it back, it needs a power cycle. Suspects: a dual transform with the post matrix's third row (0 0 0 1), one texgen, points (the first frame that did not finish); texture copies with field mode bits; frames with texture coordinates of infinity or NaN. Avoid them. Copies from an odd y with an odd height (h = 1 too) blocked it six times and an emboss setup with 3 embosses, one of them the source of another, once; the reset recovered it those times. A frame of 1,500 slivers did not finish twice and the reset recovered it. The second round of measurements ran with every draw padded by repeated vertices before a state write, a health frame after any frame that did not finish, and none of the suspects; nothing stuck.
+- `hw-tests/wii/gxk.c` flag 16 pulses the Hollywood graphics reset (HW_RESETS bits 12 and 13) before the usual reset, when HW_AHBPROT bit 31 gives the PPC that access (under the Homebrew Channel the monitor reads AHBPROT FFFFFFFF and RESETS 07FFFFFF). It is the next thing to try on a stuck graphics processor before a power cycle. It was never needed, so it is **untested**.
 
 ## How it was measured
 

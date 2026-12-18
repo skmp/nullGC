@@ -51,9 +51,9 @@ separately a clock for when it would have them. The timing never changes a bit.
 | TSP | `mdl_tsp.cpp` | 6.6 | span to quads, attributes of all 4 pixels (`mdl_att_quad`), texture requests |
 | texture unit | `mdl_tex.cpp` | 10 | map state from the TEX group, quad LOD, filter and level choice, wrap, texel to (32-byte line, byte), a set-associative line cache that holds the data, per-texel decode of every format, palettes from TMEM; the queue timing |
 | TEV | `mdl_tev.cpp` | 6.9 | indirect offsets, 16 stages, z texture, alpha test. Every stage with a texture samples |
-| fog factor | `mdl_fog.cpp` | 6.9 | one factor a quad, the 256 x 16 reciprocal ROM, 8 bit exponents |
+| fog factor | `mdl_fog.cpp` | 6.9 | one factor a quad, the 256 x 16 reciprocal ROM, 10 bit signed exponents |
 | PE | `mdl_tsp.cpp` | 6.6 | late z for PEZ prims, fog blend, blend / logic, destination alpha, dither, format encode, WMASK merge into the tile buffer |
-| copy unit | `mdl_copy.cpp` | 7.3, 9.2 | EFB to XFB / texture from the SDRAM tiles with pending clears applied; vertical filter, box filter, gamma, y scale, every copy format; drops the texture cache lines it wrote; clears (whole tiles become pending state, partial tiles are written in SDRAM) |
+| copy unit | `mdl_copy.cpp` | 7.3, 9.2 | EFB to XFB / texture from the SDRAM tiles with pending clears applied; vertical filter, gamma, y u v, the source grid through the 2 KB ring, box filter, y scale, field mode, odd x, every copy format; drops the texture cache lines it wrote; clears (whole tiles become pending state, partial tiles are written in SDRAM) |
 | harness | `gx_model.cpp` | - | reads the vectors (`fpga/common/gold_read`), drives the model, compares, prints |
 | fuzz | `mdl_fuzz.cpp` | - | section 3.3 |
 
@@ -129,12 +129,13 @@ Features those vectors actually exercise (from `--cov`, summed over all of them)
 | fog factor | `gx_fog_factor` |
 | texture unit | `tex_sample` |
 | PE | `sw_pe_quad` with a shade hook |
-| copy unit | `sw_copy`, plus guest RAM and the whole EFB, with random pending clears on the model side |
+| copy unit | `sw_copy`, plus guest RAM, the whole EFB and the copy ring, with random pending clears on the model side |
 
 The fuzz draws random:
 
 - for setup and planes: triangles from under a pixel to the whole 14-bit space, slivers, long triangles of nearly no area and the named worst
-  cases of the width proofs, which need the last bit of each width, scissors and scissor offsets,
+  cases of the width proofs, which need the last bit of each width, scissors and scissor offsets (an eighth of them
+  with the box over su pixel 1364, so about 1.7% of the triangles are dropped by the scissor limit),
   full range z, equal and very different w, q of 1, equal or not, sizes up to 65536, and now and then a NaN, infinity,
   zero or denormal;
 - for the texture unit: formats (including unknown ones), sizes (including non-power-of-2), wrap / filter /
@@ -164,8 +165,9 @@ Each width was also made one bit smaller, one at a time (54 changes, 2000 rounds
 ### 3.4 Not verified, or simplified
 
 - SPLIT segments (no vector has one; they are compared softly anyway).
-- NOSHADE (z-only) prims, field masks, Z16 depth in the ISP, and more than 4 TEV stages: implemented, but in no
-  vector. The ISP and PE z paths are a few lines each.
+- NOSHADE (z-only) prims, Z16 depth in the ISP, and more than 4 TEV stages: implemented, but in no vector. The ISP
+  and PE z paths are a few lines each. Field masks are in `model_unit` only (fog prims with the early z bit and z off,
+  z on, or late z).
 - The ISP is not in the fuzz: its z functions, the batch key and ZDEAD are checked only by the unit vectors.
   Mutations of each z function (for example `<` to `<=`), of the WMASK batch-key term and of the ZDEAD x-extent
   check are each caught by `model_unit` (1-9 tile mismatches); the 16 program vectors catch none of them.

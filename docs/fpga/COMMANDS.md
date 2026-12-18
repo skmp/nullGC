@@ -349,7 +349,7 @@ ISP word (all derived by the ARM from the BP state, exactly as defined here):
 | 4 | ZUPD | BP_ZMODE bit 4 |
 | 5 | ISPZ | ZEN and (EARLY or (ATRIV and ZOP == 0)) |
 | 6 | Z16 | FMT == 2 (RGB565_Z16): z compared and stored as z & 0xFFFF00 |
-| 7-8 | LINES | BP_FIELD_MASK bits 0-1 (bit 0 odd rows written, bit 1 even rows) |
+| 7-8 | LINES | BP_FIELD_MASK bits 0-1 (bit 0 even rows written, bit 1 odd rows; measured) |
 | 9-11 | FMT | BP_PE_CTRL bits 0-2 |
 | 12 | BATCH | not READS_DST and ATRIV and not PEZ and not NOSHADE |
 | 13 | NOSHADE | WMASK == 0 and not PEZ |
@@ -468,7 +468,7 @@ For prim p of tile T (tile origin X0 = 32 tx, Y0 = 32 ty) with state S:
 
 1. Covered pixels: (x, y) with max(p.x0, X0) <= x <= min(p.x1, X0 + 31), same for y, and every
    e_k >= bias_k (`gx_px_in()`), where e_k comes from `gx_px_edges(p, x, y)` (32-bit wrap arithmetic).
-2. Field mask: drop even rows (y & 1 == 0) unless LINES bit 1, odd rows unless LINES bit 0.
+2. Field mask: no writes (colour or z) on even rows (y & 1 == 0) unless LINES bit 0, odd rows unless LINES bit 1. The masked rows still count for the fog (6.6): their pixels are z tested with EARLY, never updated.
 3. Depth, if S.ISPZ: z = `gx_px_z(p, x, y)`; zz = Z16 ? z & 0xFFFF00 : z; pass = ztest(ZFUNC, zz, zbuf[x, y])
    (`zquad()`); if pass and ZUPD: zbuf[x, y] = zz. Pixels that fail are dropped. If not S.ISPZ, no z access
    here (ZEN = 0: nothing to test; PEZ: the PE tests later).
@@ -570,8 +570,8 @@ state slot:
 
 The fog factor is one a quad: `gx_fog_factor` (`setup/fog.h`) with x = EFB x, ofs_x from BP_SCISSOR_OFS of the PE group
 and the z of `gx_fog_z`. With all 4 pixels covered that z is the plane at the quad's centre, else the plane at one of the
-covered pixels. "Covered" is the prim's own coverage after the scissor and the field mask and, with EARLY, after the z
-test. Pixels killed by the alpha test or by late z count, and so do pixels that a later prim of the batch hides. Widths
+covered pixels. "Covered" is the prim's own coverage after the scissor and, with EARLY, after the z test; the field mask does
+not remove pixels here (measured). Pixels killed by the alpha test or by late z count, and so do pixels that a later prim of the batch hides. Widths
 and tables: 6.9.
 
 The PE reads the old colour word of the tile buffer for every write (format decode for blending, and the WMASK
@@ -661,6 +661,9 @@ bit-equal to `gx_prim_setup` in the fuzz, so that the cost is known:
 - A triangle with one colour and one divided coordinate is 91 block-products: 12 clocks on 8 blocks, or 8.3 million triangles a
   second at 100 MHz if the unit were always busy.
 - The third edge is the area less the other two, so it needs no product.
+- The scissor limit (`gx_su_lost`, measured): with the box over su pixel row 1364, a triangle reaching su y 16374 is
+  dropped whole by the sign of 2 products of the clamped 14 bit coordinates (18x18), after a 3 entry sort by x. Only
+  such triangles need them, so the table does not count them. The x side is not known and draws.
 - A coordinate wraps to 18 integer bits of texels (setup.h). In the unit that is dropping the top of the product with the
   BP_TC_SCALE size (25x17, shifted, 38 bits kept), and it needs no limit per size. The product with W is 27x26.
 
@@ -682,25 +685,27 @@ Products for one quad a clock. "Table" is what has to be stored. The formulas ar
 |---|---|---|---|---|
 | divide, one coordinate | 6.8 | 32 x 12 = 384 | 12 18x18 + 8 27x27 | 14 |
 | LOD | difference 26 signed; rho 22, saturated at 2^21; biased LOD 10 signed, saturated to -1..320, 5 of them the fraction; rho 0 counts as 1 | - | 0 | 0 |
-| wrap | texel index 11: signed and saturated for clamp, the low ones for repeat and mirror of 2^n sizes. **The second texel's + 1 comes before the saturation.** Other sizes need a modulo (our choice, not measured) | - | 0 | 0 |
+| wrap | texel index 11: signed and saturated for clamp; repeat `i & (n - 1)` and mirror `(i & n ? ~i : i) & (n - 1)` with the size - 1 field, any size (measured), no modulo. **The second texel's + 1 comes before the saturation.** The second texel of repeat at n - 1 is 0, of a flipped mirror max(a - 1, 0) | - | 0 | 0 |
 | texel address | x, y 10; block 16; offset in the texture 23 | - | one 8 x 9 a texel, none for 2^n widths | - |
 | bilinear, 4 components | coordinate 24 signed (s17.6: the lowest bit is not seen), weight 6; a + ((b - a) f >> 6): 14 product bits, 8 bit adder | - | 48 (9 x 6) | 24 |
 | trilinear | the same twice, and a blend with a 5 bit weight, 13 product bits | - | 112 | 56 |
 | indirect matrix | offset 9 signed, entries 11 signed, sum 21 signed; dynamic: coordinate 11 signed (s8.2), product 19 signed; result 25, wraps | - | 24 (11 x 9) | 12 |
 | one TEV stage | a b c 8; lerp 16 unsigned from one product; d + bias 12 signed; sum 14 signed; compare and half scale 12 signed; comparator 24; output of the last stage 8, wraps | - | 16 (9 x 8) | 8 |
 | z texture, z compare | 24, the adder wraps | - | 0 | 0 |
-| fog factor | den 24, wraps; mantissas 12; exponent 8, saturated before and after the range factor; f sum 16 with 2 guard bits and a sticky; f 11; distance 9, saturated at 320 | reciprocal 256 x 16 = 4,096; curve 256 x 7 = 1,792 | 5 a quad: a R 12 x 13, table slope 9 x 3, range lerp 13 x 5, range 12 x 12, square 11 x 12 | 2.5 |
+| fog factor | den 24, wraps; mantissas 12; exponent 10 signed (products held at 255, perspective up to e + 26, den 0 e + 127, range down to e - 20, then held at 0); f sum 16 with 2 guard bits and a sticky, a carry out of 255 and an exponent below 0 detected; f 11; distance 9, saturated at 320 | reciprocal 256 x 16 = 4,096; curve 256 x 7 = 1,792 | 5 a quad: a R 12 x 13, table slope 9 x 3, range lerp 13 x 5, range 12 x 12, square 11 x 12 | 2.5 |
 | fog blend | s + ((fog - s) F9 + 128 >> 8): 16 bit sum, 8 bit adder | - | 12 (9 x 9) | 6 |
 | blend | v (f + f[7]): 8 x 8 and an adder; one 17 bit sum | - | 32 (8 x 8) | 16 |
 | dither | 8 bit adder, wraps | - | 0 | 0 |
 | copy filter | coefficient sums 7, 8, 7; sum 15, wraps | - | 9 a pixel (8 x 8) | 4.5 a pixel |
 | copy y u v | 16 unsigned | gamma 2 x 256 x 8 = 4,096 | constants | 0 |
 | copy y scale | one lerp 9 x 8 a byte; line position 19, because the stop test reads the next one (18 loops forever at 1024 lines and s = 256) | - | 4 a pixel pair | 2 a pixel pair |
+| copy ring | 9 bit index (tile parity, y & 15, x & 15), 1 bit tile parity, 4 x 8 bits a pixel; no arithmetic | 512 x 32 = 16,384 | 0 | 0 |
 | reciprocal of the setup and 1/w | residual 15 signed (1/w: 14); output 25 (24) | 64 x 14 = 896 | 2 18x18 + 1 27x27 | 2 |
 | lighting | 12 bit mantissas everywhere | 1/x 256 x 23, 1/sqrt 256 x 24 as in `xf_lu.cpp` | not counted | - |
 
 - The fog ROM has 17 bit entries with 4 fraction bits. Bit 16 is the inverse of bit 15 and is not stored. The entry after the last is 32775.
-- The fog exponent: 16..271 before the range factor, 1..256 after it. Below that only a sticky bit is left, above it ze is always larger than c.
+- The fog exponent is 10 bits signed. Products are held at 255; the difference's normalized exponent goes from -16 to 256, and below 0 the result is 0 or 2047 by its sign. After the range product ze's exponent is held at 0 or more, and
+  exponent 0 with a fraction of 0 is 0 (measured, rule v3).
 - Blend factors "source alpha" and "1 - source alpha" always add up to 256, so that mode alone would need one product a component.
 - A Cyclone V block can also do three 9x9 (BOARD.md). Bilinear, TEV and blend products fit 9x9.
 - The divide, bilinear, one TEV stage, fog blend, fog factor and blend together take 70.5 of the 112 blocks for a quad a clock.
@@ -751,19 +756,33 @@ Semantics: exactly `sw_copy()` on the EFB as left by all earlier commands:
   the EFB are clamped to it (`src_c`, `src_z`); the vertical filter reads the row above and below (clamped to
   the rect when BP_COPY bits 0/1 are set, else to the EFB), so a copy reads up to one row outside its rect;
   the 2x box filter reads 2x2 source pixels per output pixel;
-- the filter's sum is cut to 9 bits before the limit to 255, then gamma (XFB and texture copies), then y u v;
-- XFB copies (BP_COPY bit 14) write YUYV lines to guest RAM: chroma (left + 2 even + odd) >> 2 of the filtered pixels,
-  the y scale lerps the bytes of two source lines, so a copy needs two lines at a time; a line whose bytes
-  are not all in RAM stops the copy at that line (`copy_xfb`);
+- a source x that is odd reads from x & ~1 (the clear keeps the rect);
+- the filter's sum is cut to 9 bits before the limit to 255, then gamma (XFB and texture copies), then y u v (XFB,
+  and the first four texture formats without bit 3);
+- the source grid: texture copies read whole output blocks (twice that with the box filter), XFB copies the width
+  rounded up to 16 pixels by h lines. The copy unit keeps a **ring** of 2 tiles of 16x16 pixels, 4 bytes each
+  (512 x 32 bits, never cleared; 0 at power on, a golden file's INIT sets it). The grid is walked in 16x16 tiles,
+  strips of 16 columns left to right, each strip top to bottom; tile n of the copy uses ring tile n & 1. A grid
+  pixel inside the rect is stored there, one outside it takes the ring's value. With an odd source x, grid column
+  min(w, 16) - 1 is not stored (it takes the ring's). XFB grid pixels: even (y, u', v', a), odd (y, 0, 0, a), u' v'
+  the chroma below; z copies go through it as bytes and the box filter recombines the 24 bit z (`ring_walk`);
+- XFB copies (BP_COPY bit 14) write YUYV lines of the grid's width to guest RAM: chroma (left + 2 even + odd) >> 2 of
+  the filtered pixels, the y scale lerps the bytes of two grid lines; field mode (bits 12-13): 0 every line, 1 none,
+  2 / 3 the even / odd output lines, one stride apart; a line whose bytes are not all in RAM stops the copy at that
+  line (`copy_xfb`);
 - texture copies write blocks in the format's tiling (bits 4-6 the format, bit 3 red instead of y in the first four;
-  for z sources bit 3 is the format's high bit); the box filter averages the stored bytes, y and not its r g b; a block row not in RAM stops the copy (`copy_tex`);
+  for z sources bit 3 is the format's high bit); the box filter averages the stored bytes, y u v and not r g b; a block
+  row not in RAM stops the copy (`copy_tex`); field mode bits are ignored (they blocked a Wii's GP);
   after each written block row the texture cache drops RAM-space lines overlapping it (`tex_ram_written`;
   the MVP may drop all RAM-space lines once at the end of the copy, which gives the same texels, 10.4);
 - unknown texture copy formats write nothing (`copy_tex` default case);
-- clear (BP_COPY bit 11), after the copy: the rect [src, src + size], its width rounded up to a multiple of 4
+- clear (BP_COPY bit 11), after the copy: the rect from x0 = src x & ~1, its width rounded up to a multiple of 4
   (x1 = x0 + (size | 3)), clamped to the EFB, gets the clear colour
   (`sw_efb_enc` of BP_CLEAR_AR/GB in the PE_CTRL format, under the BP_BLEND colour/alpha update mask) and, if
-  BP_ZMODE bit 4, the clear z (& 0xFFFF00 for RGB565). Done lazily per tile (9.2).
+  BP_ZMODE bit 4, the clear z (& 0xFFFF00 for RGB565). An even height clears its rows. An odd one clears in 16 row
+  tiles from y; in the last tile the last quad row (2 with the bottom clamp, BP_COPY bit 1) clears only every other
+  pixel pair, and its second row is the line below the rect (`sw_clear_row`, measured, docs/hw/GX_PIXEL.md). Done
+  lazily per tile (9.2).
 
 Guest RAM writes are byte-reversed as in 3.3. The COPY retires when all its guest RAM writes are acknowledged.
 Because COPY is a global barrier and commands run in order, the next SEGMENT sees the copied texels and the
@@ -899,7 +918,8 @@ exact if the program later switches format.
 
 Set by the ARM when the SEGMENT is immediately followed in the ring by a COPY that (a) clears (BP_COPY bit 11),
 (b) writes z (BP_ZMODE bit 4), and (c) does not read z (its BP_PE_CTRL format is not Z24, 3). The rect is that
-COPY's clear rect (7.3: the source rect, a multiple of 4 wide) clamped to the EFB (x 0-639, y 0-527; the unclamped bottom-right can reach 2046, which does
+COPY's clear rect (7.3: from x & ~1, a multiple of 4 wide, the rows it clears whole, `sw_clear_full`; none, no
+ZDEAD) clamped to the EFB (x 0-639, y 0-527; the unclamped bottom-right can reach 2046, which does
 not fit the 10-bit fields). A tile is fully inside when all its valid pixels are (the bottom row's tiles end at
 y 527). For each tile fully inside the rect the z store is skipped: the copy does not read z and its
 clear then sets ZPEND for the tile. The FPGA checks (a)-(c) on the next command and stops with error 0x05 if
@@ -928,7 +948,10 @@ palettes (32 KB) may be read through the texture cache instead.
 
 Level validity (exactly the sw decoder): a RAM level whose whole block range is not in RAM reads as 0 texels
 (`tex_dec_level` memset); unknown formats read 0; levels the map can reach are computed as in `map_setup()`
-(mip on: min(ceil(maxlod / 16), log2(max(w, h))) + 1 levels).
+(`tex_nlev`, mip on: min(ceil(maxlod / 16), last) + 1 levels, last = top = log2(max(w, h)) for TMEM maps and 10 for
+RAM maps). A RAM level l past top is a 1x1 level (one block, texel 0), at the end of level l - 1 while
+l <= max(top + 1, 3), else at level 0's address (`tex_lvl_base`, measured on a Wii; levels 11 and up read stale
+cache lines there, level 10 here).
 
 Line: 32 bytes of guest-order data, tagged with (space, address >> 5). A GX texture block is one line (RGBA8:
 two lines, AR and GB; CMPR: four 8-byte sub-blocks in one line). The texel to (line, byte) mapping is the
