@@ -72,10 +72,42 @@ struct gx_rs
 {
 	s32 ofs_x, ofs_y;//scissor offset , efb = su - ofs
 	s32 sc_x0, sc_y0, sc_x1, sc_y1;//efb scissor , inclusive , clamped to the efb
+	s32 bx0, by0, bx1, by1;//the scissor box as set (su pixels)
 	u32 ntex, ncol;
 	u32 tcs[8][2];//BP_TC_SCALE size (+1)
 };
 void gx_rs_setup(gx_rs* rs, const gx_snap* st);
+//the scissor limit (measured , pin/raster scis) : w/ the box spanning su pixel row 1364 , a triangle reaching su y 16374
+//(that row's sample , after the clamp to 0 .. GX_SU_MAX) is lost whole when , its vertices sorted by x (ties : the
+//lower index first) into l m r , m is above the line l -> r (the long-in-x edge is the lower side) . the same in x
+//(box over column 1364 , su x 16374) drops , fills or draws a triangle by a rule not found : drawn here . true : lost
+#define GX_SC_LIM 1364
+static INLINE bool gx_su_lost(const gx_rs* rs, const s32 x[3], const s32 y[3])
+{
+	s32 cx[3], cy[3], mx = 0, my = 0;
+	for (u32 k = 0; k < 3; k++)
+	{
+		cx[k] = x[k] < 0 ? 0 : x[k] > GX_SU_MAX ? GX_SU_MAX
+		                                        : x[k];
+		cy[k] = y[k] < 0 ? 0 : y[k] > GX_SU_MAX ? GX_SU_MAX
+		                                        : y[k];
+		mx = cx[k] > mx ? cx[k] : mx;
+		my = cy[k] > my ? cy[k] : my;
+	}
+	const s32 e = GX_SC_LIM * GX_SU_ONE + GX_SU_HALF;
+	if (rs->by0 > GX_SC_LIM || rs->by1 < GX_SC_LIM || my < e)
+		return false;
+	if (rs->bx0 <= GX_SC_LIM && rs->bx1 >= GX_SC_LIM && mx >= e)
+		return false;
+	u32 l = 0, m = 1, r = 2, t;
+	if (cx[m] < cx[l])
+		t = l, l = m, m = t;
+	if (cx[r] < cx[m] || (cx[r] == cx[m] && r < m))
+		t = m, m = r, r = t;
+	if (cx[m] < cx[l] || (cx[m] == cx[l] && m < l))
+		t = l, l = m, m = t;
+	return (s64)(cy[r] - cy[l]) * (cx[m] - cx[l]) - (s64)(cx[r] - cx[l]) * (cy[m] - cy[l]) > 0;
+}
 static INLINE bool gx_rs_empty(const gx_rs* rs)
 {
 	return rs->sc_x0 > rs->sc_x1 || rs->sc_y0 > rs->sc_y1;

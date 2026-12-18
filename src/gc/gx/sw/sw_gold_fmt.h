@@ -9,11 +9,12 @@
 //readers skip types they don't know
 
 #define GV_MAGIC 0x56474E4E//"NNGV"
-#define GV_VERSION 4//2 : plane prim records , 4 : the measured texcoord divide , GV_ISP_EARLY , no subtract
+#define GV_VERSION 5//2 : plane prim records , 4 : the measured texcoord divide , GV_ISP_EARLY , no subtract , 5 : the copy ring
+//in INIT , xfb copies write whole 32 byte lines
 
 enum
 {
-	GV_INIT = 1,//the efb (340 tiles , color + z) and the tmem image (1mb) when recording starts
+	GV_INIT = 1,//the efb (340 tiles , color + z) , the tmem image (1mb) and the copy ring (2kb) when recording starts
 	GV_MEM,//guest ram bytes the next commands read : pa , bytes , data (guest order) . whole 32 byte lines
 	GV_DDR,//arena bytes at a ddr3 phys address : phys , bytes , data (the words as the fpga reads them)
 	GV_CMD,//one ring command , its words as in the ring (header + payload)
@@ -25,6 +26,8 @@ enum
 	GV_POKE,//cpu efb write : x , y , z , the raw efb word written , the value the cpu wrote
 	GV_END,//last record : totals (GV_END_*)
 };
+
+#define GV_RING_BYTES 2048//the copy unit's ring : [2][16][16] r g b a
 
 //GV_SEGINFO flags
 #define GV_SI_INEXACT 0x1//texture bytes changed under a cached / in flight texture (COMMANDS.md 10.4) , a mismatch is not an fpga bug

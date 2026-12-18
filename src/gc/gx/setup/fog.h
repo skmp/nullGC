@@ -6,16 +6,19 @@
 //reads : snapshot bp : BP_FOG* , BP_FOG_RANGE*
 //
 //one factor a 2x2 quad . numbers are 12 bit mantissas : m 2^(e - 138) , m 2048-4095 or 0 , the format of a and c
-//(BP_FOG0 , +3 : sign 19 , e 11-18 , m 0-10 , 0 only when both are) , products are cut to 12 bits
+//(BP_FOG0 , +3 : sign 19 , e 11-18 , m 0-10) : a is 0 when its e is , c only when e and m are . products are cut to
+//12 bits , their exponent held at 255
 //  z : the plane at the quad's center when all 4 pixels are covered , else at one of the covered ones (gx_fog_z) ,
-//    + 1/2 , floor . covered : after the scissor and early z , the alpha test and late z don't matter . field mask :
-//    not measured . w/ a z texture : the smallest sum of the covered pixels (tev/)
-//  ze : ortho a z (z's top 12 bits) , else den = (b - (z >> bsh)) & 0xFFFFFF , top 12 bits dm , a round(2^23 / dm) .
-//    den 0 : f = 0 or the largest by the sign of a (a = 0 : ze = 0 , only seen once)
+//    + 1/2 , floor . covered : after the scissor and early z , the alpha test , late z and the field mask don't matter .
+//    w/ a z texture : the smallest sum of the covered pixels , bias added per pixel before the wrap (tev/)
+//  ze : ortho a z (z's top 12 bits) , 0 when its exponent is 0 or less , else den = (b - (z >> bsh)) & 0xFFFFFF , top
+//    12 bits dm , a round(2^23 / dm) . den 0 : a 2^127 (the exponent held at 255)
 //  range adjust : ze K , K 4.8 lerped between the registers every 32 pixels of |quad center - center| , 1 at the
-//    center , the last register from 320 up . K = 0 acts as 1/4096 (1/16 of 4.8's last bit)
+//    center , the last register from 320 up . K = 0 acts as 1/4096 (1/16 of 4.8's last bit) . then ze's exponent is
+//    held at >= 0 (m kept) , e 0 w/ a 0 fraction is 0
 //  f = ze - c , 11 bits , clamped , the sum w/ 3 low bits (the last sticky) , rounded up only on a carry w/ all 3 set .
-//    a sum past the exponent range gives 0 on a wii (one case seen) , the largest here
+//    a carry out of exponent 255 gives 0 ; ze and c of the same sign whose difference's exponent drops below 0 give 0
+//    (negative) or 2047 (positive)
 //  type : 1 2 3 linear , 4 exp 255 - E(f) , 5 exp2 255 - E(f^2) , 6 backexp E(1 - f) , 7 backexp2 E((1 - f)^2) ,
 //    E(x) = 2^-8x from a table of 8 bits
 //  F 8 bits is used as F + (F >> 7) , 0-256 : (c (256 - F) + fog F + 128) >> 8 , rgb

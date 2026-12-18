@@ -265,6 +265,11 @@ const uint8_t* gold_init_tmem(const gold_rec* r)
 	return r->b + GV_TILES * 2048 * 4;
 }
 
+const uint8_t* gold_init_ring(const gold_rec* r)
+{
+	return r->b + GV_TILES * 2048 * 4 + (1 << 20);
+}
+
 const char* gold_name(uint32_t type)
 {
 	static const char* n[] = { "?", "INIT", "MEM", "DDR", "CMD", "SEGINFO", "CHECK_TILES", "CHECK_RAM", "CHECK_TMEM", "PEEK",

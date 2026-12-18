@@ -206,12 +206,12 @@ int main(int argc, char** argv)
 		switch (r.type)
 		{
 		case GV_INIT:
-			if (r.n != GV_TILES * 2048 + MDL_TMEM / 4)
+			if (r.n != GV_TILES * 2048 + MDL_TMEM / 4 + GV_RING_BYTES / 4)
 			{
 				bad("bad INIT");
 				break;
 			}
-			mdl_init_efb(m, r.w, gold_init_tmem(&r));
+			mdl_init_efb(m, r.w, gold_init_tmem(&r), gold_init_ring(&r));
 			init = true;
 			break;
 		case GV_MEM: {

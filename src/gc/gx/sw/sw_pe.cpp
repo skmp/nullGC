@@ -7,7 +7,9 @@
 //  w/ or w/o blending (measured)
 //BP_CONST_ALPHA : 0-7 alpha , 8 enable (dst alpha : the alpha written to the efb)
 //BP_PE_CTRL : 0-2 pixel format , 3-5 z format , 6 z compare before texturing (early z)
-//BP_FIELD_MASK : bit 0 odd lines , bit 1 even lines are written (efb y counted from 0 , even = 0 2 4 ..)
+//BP_FIELD_MASK : bit 0 even lines , bit 1 odd lines are written (efb y counted from 0 , even = 0 2 4 ..) . it only
+//masks the writes : the fog's pixels (and the z texture's smallest) are the covered ones that passed early z on any line
+//(measured) . early z on the masked lines : tested , not updated (*)
 //
 //z : early (BP_PE_CTRL bit 6) tests + updates w/ the rasterized z before the tev , so a pixel the alpha
 //test kills later still wrote z (the documented hw behaviour) ; late tests + updates after the tev / alpha
@@ -95,8 +97,8 @@ static INLINE bool ztest(u32 func, u32 z, u32 old)
 	}
 }
 
-//z test + update for the pixels in mask , returns the passing ones
-static u32 zquad(const sw_pe_t& p, const gx_quad* q, const u32* z, u32 mask)
+//z test for the pixels in mask , update for those in wr too , returns the passing ones
+static u32 zquad(const sw_pe_t& p, const gx_quad* q, const u32* z, u32 mask, u32 wr = 15)
 {
 	u32 out = 0;
 	for (u32 i = 0; i < 4; i++)
@@ -107,7 +109,7 @@ static u32 zquad(const sw_pe_t& p, const gx_quad* q, const u32* z, u32 mask)
 		u32 zz = p.z16 ? z[i] & 0xFFFF00 : z[i];
 		if (!ztest(p.zfunc, zz, SW_EFB_Z[idx]))
 			continue;
-		if (p.zupd)
+		if (p.zupd && wr >> i & 1)
 			SW_EFB_Z[idx] = zz;
 		out |= 1u << i;
 	}
@@ -264,27 +266,27 @@ static INLINE void pe_quad(const sw_ds* s, gx_quad* q, u32* tm)
 	const sw_pe_t& p = s->pe;
 	if (tm)
 		tm[0] = tm[1] = tm[2] = tm[3] = 0;
-	//quads start on even lines : pixels 0 1 even , 2 3 odd
-	u32 m = q->mask & ((p.lines & 2 ? 3 : 0) | (p.lines & 1 ? 12 : 0));
+	u32 fl = SW_FIELD_PX(p.lines), m = q->mask;
 	if (tm)
-		tm[0] = m;
-	if (!m)
+		tm[0] = m & fl;
+	if (!(m & fl))
 		return;
 	if (p.early && p.zen)
 	{
-		m = zquad(p, q, q->z, m);
-		if (!m)
+		m = zquad(p, q, q->z, m, fl);
+		if (!(m & fl))
 			return;
 	}
 	if (tm)
-		tm[1] = m;
+		tm[1] = m & fl;
+	//the tev sees the fog's pixels
 	q->mask = m;
 	gx_quad_out o;
 	if (sw_shade_hook)
 		sw_shade_hook(q, &o);
 	else
 		tev_shade(s->tev, s->tex, q, &o);
-	m &= o.mask;
+	m &= o.mask & fl;
 	if (tm)
 		tm[2] = m;
 	if (!p.early && p.zen)
@@ -356,19 +358,20 @@ void sw_cst_tev(const sw_ds* s, sw_cst* k)
 void sw_pe_quad_c(const sw_ds* s, gx_quad* q, sw_cst* k)
 {
 	const sw_pe_t& p = s->pe;
-	u32 m = q->mask & ((p.lines & 2 ? 3 : 0) | (p.lines & 1 ? 12 : 0));
-	if (!m)
+	u32 fl = SW_FIELD_PX(p.lines), m = q->mask;
+	if (!(m & fl))
 		return;
 	if (p.early && p.zen)
 	{
-		m = zquad(p, q, q->z, m);
-		if (!m)
+		m = zquad(p, q, q->z, m, fl);
+		if (!(m & fl))
 			return;
 	}
 	sw_cst_tev(s, k);
 	if (!k->pass)
 		return;
 	u32 zf = k->zrep ? k->zf : gx_fog_z(q->zf, m);
+	m &= fl;
 	if (!p.early && p.zen)
 	{
 		u32 z[4];

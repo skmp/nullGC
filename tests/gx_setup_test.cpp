@@ -532,9 +532,10 @@ static void t_fog()
 		CHECK_EQ(gx_fog_factor(&f, 0, 0, 0x800000), want[ty]);
 	}
 	//the wii's
-	for (u32 i = 0; i < sizeof(gxt_fogs) / sizeof(gxt_fogs[0]); i++)
+	for (u32 i = 0; i < sizeof(gxt_fogs) / sizeof(gxt_fogs[0]) + sizeof(gxt_fogs2) / sizeof(gxt_fogs2[0]); i++)
 	{
-		const gxt_fog* v = &gxt_fogs[i];
+		const u32 n1 = sizeof(gxt_fogs) / sizeof(gxt_fogs[0]);
+		const gxt_fog* v = i < n1 ? &gxt_fogs[i] : &gxt_fogs2[i - n1];
 		const u32 r[4] = { v->a, v->b, v->sh, v->c };
 		memcpy(&s.bp[BP_FOG0], r, sizeof(r));
 		s.bp[BP_FOG_RANGE] = v->range;
@@ -544,7 +545,7 @@ static void t_fog()
 			CHECK_EQ((255 * gx_fog_factor(&f, x, 342, v->z) + 128) >> 8, v->red);
 	}
 	s.bp[BP_FOG_RANGE] = 0;
-	//den 0 : by a's sign , before the range adjust and c
+	//den 0 : a 2^127 , by a's sign after c
 	s.bp[BP_FOG0] = fogreg(1.0f);
 	s.bp[BP_FOG0 + 1] = 0x1234;
 	s.bp[BP_FOG0 + 2] = 0;

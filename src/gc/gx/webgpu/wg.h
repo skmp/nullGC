@@ -60,8 +60,11 @@
 #define WG_SA_PE 288//32 words , wg_pe_state
 #define WG_SA_TEV 320//64 , wg_tev_state
 #define WG_SA_TEX 384//128 , wg_tex_state
-//copy output
+//copy output , then the copy ring (2kb , never cleared) and the source grid (1024 x 1024 words)
 #define WG_OUT_BYTES (4 << 20)
+#define WG_OUT_RING WG_OUT_BYTES
+#define WG_OUT_GRID (WG_OUT_RING + 2048)
+#define WG_OUT_ALL (WG_OUT_GRID + (4 << 20))
 //params : 64 words
 #define WG_PRM_WORDS 64
 
@@ -115,6 +118,8 @@ void wg_copy(const gx_snap* st);
 //during wg_tc_ram_written from a texture copy : guest bytes [pa , pa + n) are in the out buffer at *ofs (for a
 //direct tc write , not used by the tex module yet) ; false : not (wholly) from the copy's output
 bool wg_copy_out(u32 pa, u32 n, u32* ofs);
+//the copy ring <- set (SW_RING_BYTES , sw_copy_ring's layout)
+void wg_copy_ring(const u8* set);
 
 //the whole fb (color + z words) -> dst , takes the backend lock (compare backend)
 void wg_fb_copy(u32* dst);

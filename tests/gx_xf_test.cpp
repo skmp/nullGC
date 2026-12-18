@@ -9,6 +9,7 @@
 #include "gc/gx/gx_cp.h"
 #include "gc/gx/backend.h"
 #include "gc/gx/xf/xf.h"
+#include "gc/gx/xf/xf_lu.h"
 #include <math.h>
 #include <vector>
 
@@ -523,6 +524,43 @@ static void t_light_hw()
 	light(0, 0xFFFFFFFF, { 1, 0, 0 }, { 1, 0, 0 }, { 0, 0, 10 }, { 0, 0, 1 });
 	light(5, 0xFFFFFFFF, { 2, 0, 0 }, { 1, 0, 0 }, { 0, 0, -10 }, { 0, 0, -1 });
 	CHECK_NEAR(lit(CC_LIGHT | CC_L(0) | CC_L(5) | CC_ATTN | CC_SPOT | CC_DIFF(1)), 0, 0);
+	//1/x of a denominator at or past 2^127 (pin/xf/r2 ho1 , lr1902) : spot , diffuse off , a (a0 0 0) , light at (10 10 10)
+	//so l.l = 300 . 1/x's exponent field wraps (253 - e) , m 2^128 past f32 ; a product k1 |l| or k2 l.l at or past 2^127
+	//is inf , 1/inf 2^128 ; a sum k0 + k2 l.l there stays a number
+	struct
+	{
+		f32 a0, k[3];
+		u32 clr;
+		u8 want[3];
+	} big[] = {
+		{ 0x1.199614p-126f, { 0, 0x1.2cda6ap+123f, 0 }, 0x0A0120, { 43, 3, 141 } },//k1
+		{ 0x1.96c78ap-126f, { 0, 0, 0x1.58fe0ap+119f }, 0x081319, { 50, 120, 159 } },//k2
+		{ 0x1.075ee8p-125f, { 0x1.f71b64p+126f, 0, 0x1.ad5166p+118f }, 0x06100C, { 49, 134, 99 } },//k0k2
+		{ 0x1.8b166p-126f, { 0x1p+127f, 0, 0 }, 0x0A140E, { 122, 247, 173 } },//exact
+		{ 0x1.6a7146p-126f, { 0, 0x1.cf4a98p+124f, 0 }, 0x120A16, { 101, 55, 124 } },//k1ovf
+		{ 0x1.e7ddb6p-126f, { 0x1.845f5cp+127f, 0, 0 }, 0x160E08, { 221, 141, 79 } },//ho1 0
+		{ 0x1.2f51dap-126f, { 0x1.bd384cp+127f, 0, 0 }, 0x0F0418, { 81, 20, 131 } },//ho1 4
+		{ 0x1.95632p-125f, { 0x1.c64afap+127f, 0, 0 }, 0x020106, { 27, 13, 84 } },//ho1 8
+		{ 0x1.a682bp-124f, { 0, 0, 0x1.4e56f2p+120f }, 0x14070A, { 255, 185, 255 } },//ho1 12
+		{ 0x1p+100f, { 0x1.b33334p+126f, 0, 0 }, 0x03091B, { 0, 0, 0 } },//ho1 16
+	};
+	xf_u(XF_AMBIENT0, 0x000000FF);
+	for (auto& b : big)
+	{
+		light(0, b.clr << 8 | 0xFF, { b.a0, 0, 0 }, { b.k[0], b.k[1], b.k[2] }, { 10, 10, 10 }, { 0, 0.6f, 0.8f });
+		for (u32 c = 0; c < 3; c++)
+			CHECK_NEAR(lit(CC_LIGHT | CC_L(0) | CC_ATTN | CC_SPOT, 0, c), b.want[c], 0);
+	}
+	//the unit's corners : a product at 2^127 is inf , a sum isn't ; 1/x wraps , 1/inf is 2^128 ; 1/sqrt(inf) is 2^-64
+	//(lb1301 L7 : a light at 1e20 , l.l overflows)
+	CHECK(isinf(xl_mul(0x1p64f, 0x1.8p63f)));
+	CHECK(xl_mul(0x1p63f, 0x1.8p63f) == 0x1.8p126f);
+	CHECK(xl_add(0x1p126f, 0x1p126f) == 0x1p127f);
+	CHECK(xl_rcp(INFINITY) == 0x1p128);
+	CHECK(xl_rcp(0x1p127f) == 0x1.ffep128);
+	CHECK(xl_rcp(0x1p126f) == 0);
+	CHECK(xl_rsq(INFINITY) == 0x1p-64f);
+	CHECK(xl_mulw(0x1p-126f, 0x1p128) == 4);
 }
 
 #define TG_STQ 2
@@ -624,6 +662,24 @@ static void t_texgen()
 		CHECK_NEAR(t->v[0].tex[1][0], 1, 1e-6f);
 		CHECK_NEAR(t->v[0].tex[1][1], 0, 1e-6f);
 	}
+	//color texgens : c f32(1 / 255) cut to 24 bits , what the setup sees (s 2^20) is (c 0x808081) >> 11 (pin/xf ctg on a
+	//wii : every c)
+	xf_u(XF_NUM_COLORS, 1);
+	xf_u(XF_TEXGEN, TG_TYPE(2) | TG_ROW(2));
+	for (u32 c = 0; c < 256; c += 3)
+	{
+		for (auto& x : v)
+			x.clr[0][0] = x.clr[0][1] = (u8)c;
+		t = tg_draw(1, v);
+		if (t)
+		{
+			CHECK_EQ((u32)(t->v[0].tex[0][0] * 1048576.0f), (u32)(((u64)c * 0x808081) >> 11));
+			CHECK_EQ((u32)(t->v[0].tex[0][1] * 1048576.0f), (u32)(((u64)c * 0x808081) >> 11));
+		}
+	}
+	for (auto& x : v)
+		x.clr[0][0] = x.clr[0][1] = 255;
+	xf_u(XF_NUM_COLORS, 2);
 	//emboss : texgen 1 = texgen 0 + (l.b , l.t) , light 3 far along +x , b (0.5 0 0) , t (0 0 1)
 	light(3, 0, { 1, 0, 0 }, { 1, 0, 0 }, { 1e5f, 0, 0 }, { 0, 0, 1 });
 	for (auto& x : v)
@@ -651,6 +707,23 @@ static void t_texgen()
 		CHECK_NEAR(t->v[0].tex[1][1], 0.875f, 2e-6f);
 		CHECK_NEAR(t->v[0].tex[1][2], 1, 0);
 	}
+	//an emboss before a regular texgen : the embosses come out in the last slots , the emboss's own slot is its row as a
+	//2 row regular one (tex1 , matrix 30 : (1.75 7)) , slot 2's own regular path (pos , matrix 0) is gone (pin/xf on a wii)
+	xf_u(XF_TEXGEN, TG_ROW(0));
+	xf_u(XF_TEXGEN + 1, TG_TYPE(1) | TG_ROW(6) | TG_STQ | TG_EMB(0, 3));
+	xf_u(XF_TEXGEN + 2, TG_ROW(0));
+	t = tg_draw(3, v);
+	if (t)
+	{
+		CHECK_NEAR(t->v[0].tex[0][0], 1.25f, 1e-6f);
+		CHECK_NEAR(t->v[0].tex[1][0], 1.75f, 1e-6f);
+		CHECK_NEAR(t->v[0].tex[1][1], 7, 1e-5f);
+		CHECK_NEAR(t->v[0].tex[1][2], 1, 0);
+		CHECK_NEAR(t->v[0].tex[2][0], 1.25f + 0.5f * 4095 / 4096, 1e-6f);
+		CHECK_NEAR(t->v[0].tex[2][1], 1.75f, 2e-6f);
+		CHECK_NEAR(t->v[0].tex[2][2], 1, 0);
+	}
+	xf_u(XF_TEXGEN + 2, 0);
 	//dual tex : post matrix 2 (rows at 0x508) s' = 0.5 s + 0.125 , t' = t + q , q' = 2 , optional normalize
 	xf_u(XF_DUALTEX, 1);
 	xf_f(XF_POST_MTX + 8, { 0.5f, 0, 0, 0.125f, 0, 1, 1, 0, 0, 0, 0, 2 });
@@ -682,25 +755,35 @@ static void t_texgen()
 		CHECK_NEAR(t->v[0].tex[0][0], 0.75f / 2, 1e-6f);
 		CHECK_NEAR(t->v[0].tex[1][0], 1.25f + 0.5f * 4095 / 4096, 1e-6f);
 	}
-	//2 rows : a vertex of a position and one texcoord , one texgen : s t as they are , anything else : times rcp(1)
+	//2 rows : one texgen , no color channel , no color or normal in the vertex : s t as they are , anything else :
+	//times rcp(1) (pin/xf rcp r1 on a wii) . dual (q row 1) and the texcoord count don't matter
 	xf_u(XF_DUALTEX, 0);
 	xf_f(30 * 4, { 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0 });
 	v[0].tex[0][0] = 0.25f;
 	v[0].tex[0][1] = 3;
 	xf_u(XF_TEXGEN, TG_ROW(5));
 	xf_u(XF_TEXGEN + 1, TG_ROW(5));
-	for (u32 i = 0; i < 4; i++)
+	xf_u(XF_NUM_COLORS, 0);
+	xf_f(XF_POST_MTX, { 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0 });
+	for (u32 i = 0; i < 7; i++)
 	{
-		//the 4th : w/ a normal , 3rd : 3 rows
-		xf_u(XF_INVTXSPEC, i == 3 ? 0x14 : 0x10);
+		//1 : 2 texgens , 2 : 3 rows , 3 : a normal , 4 : a color channel , 5 : dual , 6 : 2 texcoords
+		xf_u(XF_INVTXSPEC, i == 3 ? 0x14 : i == 6 ? 0x20
+		                                          : 0x10);
 		xf_u(XF_TEXGEN, TG_ROW(5) | (i == 2 ? TG_STQ | TG_ABC1 : 0));
+		xf_u(XF_NUM_COLORS, i == 4);
+		xf_u(XF_DUALTEX, i == 5);
+		xf_u(XF_POST, 0);
 		t = tg_draw(i == 1 ? 2 : 1, v);
+		bool r = i >= 1 && i <= 4;
 		if (t)
 		{
-			CHECK(t->v[0].tex[0][0] == (i ? 0.25f * (f32)RCP1 : 0.25f));
-			CHECK(t->v[0].tex[0][1] == (i ? 3 - 1 / 4194304.0f : 3.0f));
+			CHECK(t->v[0].tex[0][0] == (r ? 0.25f * (f32)RCP1 : 0.25f));
+			CHECK(t->v[0].tex[0][1] == (r ? 3 - 1 / 4194304.0f : 3.0f));
 		}
 	}
+	xf_u(XF_DUALTEX, 0);
+	xf_u(XF_NUM_COLORS, 1);
 	xf_u(XF_INVTXSPEC, 0);
 }
 
@@ -727,15 +810,42 @@ static void t_line_point()
 			ymax = s.y > ymax ? s.y : ymax;
 			xmin = s.x < xmin ? s.x : xmin;
 			xmax = s.x > xmax ? s.x : xmax;
-			//texcoord 0 has the offset (1) on the + side , texcoord 1 doesn't
-			CHECK_NEAR(s.tex[0][1], s.y > 582 * 12 ? 1.0f : 0.0f, 0);
-			CHECK_NEAR(s.tex[1][1], 0, 0);
+			//texcoord 0 has the offset (1) on s on the + side (x major , dx > 0) , texcoord 1 doesn't , t never
+			CHECK_NEAR(s.tex[0][0], s.y > 582 * 12 ? 1.0f : 0.0f, 0);
+			CHECK_NEAR(s.tex[0][1], 0, 0);
+			CHECK_NEAR(s.tex[1][0], 0, 0);
 		}
 	CHECK_EQ(ymin, 580 * 12);
 	CHECK_EQ(ymax, 584 * 12);
 	CHECK_EQ(xmin, 502 * 12);
 	CHECK_EQ(xmax, 822 * 12 - 1);
 	CHECK_NEAR((f32)area_sum(), 2.0f * (320 * 12 - 1) * 4 * 12, 0);
+	//the other way : the - side ; y major , su dy < 0 (ndc y up) : the + side (x) , dy > 0 the - side
+	struct
+	{
+		f32 x0, y0, x1, y1;
+		bool ymaj, plus;
+	} lc[3] = { { 0.5f, 0, -0.5f, 0, false, false }, { 0, 0.5f, 0, -0.5f, true, false }, { 0, -0.5f, 0, 0.5f, true, true } };
+	for (u32 k = 0; k < 3; k++)
+	{
+		draw(GX_PRIM_LINES, { vx(lc[k].x0, lc[k].y0), vx(lc[k].x1, lc[k].y1) });
+		CHECK_EQ(cap.size(), 2);
+		for (auto& t : cap)
+			for (u32 i = 0; i < 3; i++)
+			{
+				const gx_svtx& s = t.v[i];
+				bool pl = lc[k].ymaj ? s.x > 662 * 12 : s.y > 582 * 12;
+				CHECK_NEAR(s.tex[0][0], pl == lc[k].plus ? 1.0f : 0.0f, 0);
+				CHECK_NEAR(s.tex[0][1], 0, 0);
+			}
+	}
+	//sel 6 and 7 : 1 like 5
+	gxt_bp(BP_LINE_PT, 24 | 7 << 16);
+	gxt_flush();
+	draw(GX_PRIM_LINES, v);
+	for (auto& t : cap)
+		for (u32 i = 0; i < 3; i++)
+			CHECK_NEAR(t.v[i].tex[0][0], t.v[i].y > 582 * 12 ? 1.0f : 0.0f, 0);
 	//field aspect : x major lines half as tall
 	gxt_bp(BP_LINE_PT, 24 | 1 << 22);
 	gxt_flush();
@@ -775,6 +885,14 @@ static void t_line_point()
 			CHECK_NEAR(s.tex[0][0], 0.25f * (f32)RCP1, 0);
 		}
 	CHECK_NEAR((f32)area_sum(), 2.0f * 24 * 24, 0);
+	//as (top left , top right , bottom left) (top right , bottom left , bottom right)
+	if (cap.size() == 2)
+	{
+		CHECK(cap[0].v[0].x == 661 * 12 && cap[0].v[0].y == 581 * 12);
+		CHECK(cap[0].v[2].x == 661 * 12 && cap[0].v[2].y == 583 * 12);
+		CHECK(cap[1].v[0].x == 663 * 12 && cap[1].v[0].y == 581 * 12);
+		CHECK(cap[1].v[2].x == 663 * 12 && cap[1].v[2].y == 583 * 12);
+	}
 	//the field aspect does nothing to a point
 	gxt_bp(BP_LINE_PT, 12 << 8 | 1 << 22);
 	gxt_flush();

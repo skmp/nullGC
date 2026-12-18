@@ -148,6 +148,8 @@ enum
 	C_CP_FILT,//non identity vertical filter
 	C_CP_INTEN,
 	C_CP_CLAMP,
+	C_CP_RING,
+	C_CP_FIELD,
 	C_CP_TF = 72,//+ copy texture format (16)
 	C_CL_FULL = 88,//clear : whole tiles (pending state)
 	C_CL_PART,//clear : partial tiles (sdram)
@@ -310,6 +312,7 @@ struct mdl
 	gold_ddr ddr;
 	std::vector<u8> ram;//guest ram , guest order (GUEST_FWD 1)
 	u8 tmem[MDL_TMEM];
+	u8 cring[2][16][16][4] = {};//the copy unit's ring (mdl_copy.cpp) , 0 at power on
 	u32 sd_c[MDL_TILES][1024], sd_z[MDL_TILES][1024];//sdram efb tiles
 	mdl_tst ts[MDL_TILES];
 	//tile buffer of the tile being run
@@ -361,7 +364,7 @@ void mdl_error(mdl* m, u32 code, const char* what);
 
 //mdl_cmd.cpp : commands (one ring command's words) , efb access w/ pending state applied
 void mdl_cmd(mdl* m, const u32* w, u32 n);
-void mdl_init_efb(mdl* m, const u32* tiles, const u8* tmem);
+void mdl_init_efb(mdl* m, const u32* tiles, const u8* tmem, const u8* ring);
 u32 mdl_efb_rd(const mdl* m, u32 x, u32 y, bool z);
 void mdl_efb_wr(mdl* m, u32 x, u32 y, bool z, u32 v);
 void mdl_tile_flush(mdl* m, u32 t);//materialize pending state into sdram

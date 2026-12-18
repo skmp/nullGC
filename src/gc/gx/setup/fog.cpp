@@ -275,7 +275,7 @@ void gx_fog_setup(gx_fog* f, const gx_snap* st)
 	f->ortho = (c >> 20) & 1;
 	f->as = (a >> 19) & 1;
 	f->ae = (s32)(a >> 11 & 0xFF);
-	f->am = a & 0x7FFFF ? 2048 + (a & 0x7FF) : 0;
+	f->am = f->ae ? 2048 + (a & 0x7FF) : 0;
 	f->cs = (c >> 19) & 1;
 	f->ce = (s32)(c >> 11 & 0xFF);
 	f->cm = c & 0x7FFFF ? 2048 + (c & 0x7FF) : 0;
@@ -292,11 +292,13 @@ void gx_fog_setup(gx_fog* f, const gx_snap* st)
 	f->clr[2] = fc & 255;
 }
 
-//m *= v , cut to 12 bits , *e : the exponent
+//m *= v , cut to 12 bits , *e : the exponent , held to at most 255 (m kept) , below 0 it's kept
 static INLINE u32 mul12(u32 m, u32 v, s32* e)
 {
 	u32 p = m * v, n = bits(p);
 	*e += (s32)n - 12;
+	if (*e > 255)
+		*e = 255;
 	return n > 12 ? p >> (n - 12) : p << (12 - n);
 }
 
@@ -305,7 +307,8 @@ static u32 fog_sub(const gx_fog* f, u32 m, s32 e)
 {
 	u32 hm = m, hs = f->as, lm = f->cm, ls = f->cs ^ 1;
 	s32 he = m ? e : -1000, le = lm ? f->ce : -1000;
-	if (le > he || (le == he && lm > hm))
+	bool sw = le > he || (le == he && lm > hm);
+	if (sw)
 	{
 		u32 t = hm;
 		hm = lm, lm = t;
@@ -313,16 +316,25 @@ static u32 fog_sub(const gx_fog* f, u32 m, s32 e)
 		s32 te = he;
 		he = le, le = te;
 	}
-	if (!hm || hs)
+	if (!hm)
 		return 0;
 	u32 d = (u32)(he - le), x = hm << 3, y = lm << 3;
 	if (d > 15)
 		y = y != 0;
 	else
 		y = y >> d | ((y & ((1u << d) - 1)) != 0);
-	u32 s = hs == ls ? x + y : x - y;
-	if (s >= 4096 << 3 && (s & 7) == 7)
+	u32 s = ls ? x - y : x + y;
+	bool cy = s >= 4096 << 3;
+	if (cy && (s & 7) == 7)
 		s++;
+	//a carry out of exponent 255 : 0 . a difference whose exponent drops below 0 wraps : 2047 when positive
+	if ((cy && he == 255) || !s)
+		return 0;
+	s32 er = he + (s32)bits(s) - 15;
+	if (lm && hs != ls && er < 0)
+		return hs ? 0 : 2047;
+	if (hs)
+		return 0;
 	s32 sh = he - 130;
 	u32 r = sh >= 0 ? s << (sh > 11 ? 11 : sh) : -sh > 31 ? 0
 	                                                      : s >> -sh;
@@ -333,12 +345,13 @@ u32 gx_fog_factor(const gx_fog* f, s32 x, s32 ofs_x, u32 z)
 {
 	u32 m = f->am, r;
 	s32 e = f->ae;
-	bool inf = false;
 	if (f->ortho)
 	{
 		u32 n = bits(z);
 		e += n > 12 ? (s32)n - 36 : -24;
 		m = mul12(m, n > 12 ? z >> (n - 12) : z, &e);
+		if (e <= 0)
+			m = 0;
 	}
 	else
 	{
@@ -350,28 +363,31 @@ u32 gx_fog_factor(const gx_fog* f, s32 x, s32 ofs_x, u32 z)
 			m = mul12(m, ((1u << 24) / dm + 1) >> 1, &e);
 		}
 		else
-			inf = m != 0;
+			e = e + 127 > 255 ? 255 : e + 127;//a 2^127 , not an infinity (fit)
 	}
-	if (inf)
-		r = f->as ? 0 : 2047;
-	else
+	if (f->range)
 	{
-		if (f->range)
+		s32 d = (x | 1) + ofs_x - f->center;
+		d = d < 0 ? -d : d;
+		u32 i = (u32)d >> 5, t = (u32)d & 31;
+		u32 k = i > 9 ? f->k[10] : (f->k[i] * (32 - t) + f->k[i + 1] * t + 16) >> 5;
+		if (k)
 		{
-			s32 d = (x | 1) + ofs_x - f->center;
-			d = d < 0 ? -d : d;
-			u32 i = (u32)d >> 5, t = (u32)d & 31;
-			u32 k = i > 9 ? f->k[10] : (f->k[i] * (32 - t) + f->k[i + 1] * t + 16) >> 5;
-			if (k)
-			{
-				e -= 8;
-				m = mul12(m, k, &e);
-			}
-			else
-				e -= 12;//0 works as 1/4096
+			e -= 8;
+			m = mul12(m, k, &e);
 		}
-		r = fog_sub(f, m, e);
+		else
+			e -= 12;//0 works as 1/4096
 	}
+	//ze's exponent is held at >= 0 , m kept ; e 0 w/ a 0 fraction is 0
+	if (m)
+	{
+		if (e < 0)
+			e = 0;
+		if (!e && m == 2048)
+			m = 0;
+	}
+	r = fog_sub(f, m, e);
 	u32 o;
 	if (f->type < 4)
 		o = f->type ? r >> 3 : 0;

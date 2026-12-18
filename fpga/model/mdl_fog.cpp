@@ -1,4 +1,4 @@
-//fog factor : gx_fog_factor (setup/fog.h) w/ the fewest bits : 12 bit mantissas , the exponent 8 bits saturated , the
+//fog factor : gx_fog_factor (setup/fog.h) w/ the fewest bits : 12 bit mantissas , the exponent signed 10 bits , the
 //reciprocal a 256 x 16 rom . the products : a R , the range factor's lerp and product , f^2 , the rom's slope
 #include "mdl.h"
 #include "gc/gx/setup/fog.h"
@@ -284,74 +284,93 @@ static INLINE u32 top12(u32 v, u32* n)
 	return *n > 12 ? v >> (*n - 12) : v << (12 - *n);
 }
 
-//ze - c : 2 guard bits and a sticky one , a 16 bit sum , rounded up only on a carry w/ all 3 set . 11 bits
-static u32 fsub(const gx_fog* f, u32 m, u32 e)
+//ze - c : 2 guard bits and a sticky one , a 16 bit sum , rounded up only on a carry w/ all 3 set . 11 bits . a carry out
+//of exponent 255 : 0 , a difference whose exponent goes under 0 wraps : 2047 when positive
+static u32 fsub(const gx_fog* f, u32 m, s32 e)
 {
-	u32 cm = f->cm, ce = (u32)f->ce, cs = f->cs ^ 1;
+	u32 cm = f->cm, cs = f->cs ^ 1;
+	s32 ce = f->ce;
 	bool sw = !m || (cm && (ce > e || (ce == e && cm > m)));
-	u32 hm = sw ? cm : m, hs = sw ? cs : f->as, he = sw ? ce : e, lm = sw ? m : cm, ls = sw ? f->as : cs, d = he - (sw ? e : ce);
-	if (!hm || hs)
+	u32 hm = sw ? cm : m, hs = sw ? cs : f->as, lm = sw ? m : cm, ls = sw ? f->as : cs;
+	s32 he = sw ? ce : e;
+	u32 d = (u32)(he - (sw ? e : ce));
+	if (!hm)
 		return 0;
 	u32 y = lm << 3;
 	y = !lm ? 0 : d > 15 ? 1
 	                     : y >> d | ((y & ((1u << d) - 1)) != 0);
-	u32 s = cutu(hs == ls ? (hm << 3) + y : (hm << 3) - y, 16);
-	if (s >> 15 && (s & 7) == 7)
+	u32 s = cutu(ls ? (hm << 3) - y : (hm << 3) + y, 16);
+	bool cy = s >> 15;
+	if (cy && (s & 7) == 7)
 		s = cutu(s + 1, 16);
-	//2^(he - 130) : he over 141 is past 2047 (but for a 0) , under 114 nothing is left
-	u32 r = he > 141 ? (s ? 2047 : 0) : he >= 130  ? s << (he - 130)
-	                                    : he < 114 ? 0
-	                                               : s >> (130 - he);
+	if ((cy && he == 255) || !s)
+		return 0;
+	s32 er = he + (s32)bits(s) - 15;
+	if (lm && hs != ls && er < 0)
+		return hs ? 0 : 2047;
+	if (hs)
+		return 0;
+	//2^(he - 130) : he over 141 is past 2047 , under 114 nothing is left
+	u32 r = he > 141 ? 2047 : he >= 130  ? s << (he - 130)
+	                          : he < 114 ? 0
+	                                     : s >> (130 - he);
 	return r > 2047 ? 2047 : r;
+}
+
+//exponents : signed 10 bits , products held to at most 255
+static INLINE s32 ecap(s32 e)
+{
+	return e > 255 ? 255 : e;
 }
 
 u32 mdl_fog_factor(const gx_fog* f, s32 x, s32 ofs_x, u32 z)
 {
 	u32 m = f->am, n, r;
 	s32 e;
-	bool inf = false;
 	if (f->ortho)
 	{
 		u32 zm = top12(z, &n), p = (u32)mul(MU_FOG, m, -12, zm, -12);
 		m = p >> 23 ? p >> 12 : p >> 11;
-		e = f->ae + (s32)n - 25 + (s32)(p >> 23);
+		e = ecap(f->ae + (s32)n - 25 + (s32)(p >> 23));
+		if (e <= 0)
+			m = 0;
 	}
 	else
 	{
-		//24 bits , wraps , the top 12 of it
+		//24 bits , wraps , the top 12 of it . 0 : a 2^127
 		u32 dm = top12(cutu(f->b - (z >> f->bsh), 24), &n);
-		inf = !n && m;
-		u32 p = n ? (u32)mul(MU_FOG, m, -12, rcp12(dm), -13) : 0;
-		m = p >> 23 ? p >> 12 : p >> 11;
-		e = f->ae + 24 - (s32)n + (s32)(p >> 23);
-	}
-	if (inf)
-		r = f->as ? 0 : 2047;
-	else
-	{
-		//the exponent in 8 bits : 16 up before the range factor (an adder w/o its 4 low bits' carry in) , 1 up after it
-		u32 ex = (u32)(mdl_clampi(e, 16, 271) - 16);
-		if (f->range)
+		if (n)
 		{
-			//|distance| 9 bits , saturated
-			s32 d = (x | 1) + ofs_x - f->center;
-			d = d < 0 ? -d : d;
-			d = d > 320 ? 320 : d;
-			u32 i = (u32)d >> 5, t = (u32)d & 31;
-			u32 k = f->k[i] + (u32)(((s32)mul(MU_FOG, (s32)f->k[i < 10 ? i + 1 : 10] - (s32)f->k[i], 13, t, -5) + 16) >> 5);
-			if (k)
-			{
-				u32 kn, km = top12(k, &kn), p = (u32)mul(MU_FOG, m, -12, km, -12);
-				m = p >> 23 ? p >> 12 : p >> 11;
-				ex = (u32)mdl_clampi((s32)ex + 16 + (s32)kn - 9 + (s32)(p >> 23), 1, 256) - 1;
-			}
-			else//0 works as 1/4096 , 1/16 of the last bit
-				ex = (u32)mdl_clampi((s32)ex + 16 - 12, 1, 256) - 1;
+			u32 p = (u32)mul(MU_FOG, m, -12, rcp12(dm), -13);
+			m = p >> 23 ? p >> 12 : p >> 11;
+			e = ecap(f->ae + 24 - (s32)n + (s32)(p >> 23));
 		}
 		else
-			ex = (u32)mdl_clampi((s32)ex + 16, 1, 256) - 1;
-		r = fsub(f, m, ex + 1);
+			e = ecap(f->ae + 127);
 	}
+	if (f->range)
+	{
+		//|distance| 9 bits , saturated
+		s32 d = (x | 1) + ofs_x - f->center;
+		d = d < 0 ? -d : d;
+		d = d > 320 ? 320 : d;
+		u32 i = (u32)d >> 5, t = (u32)d & 31;
+		u32 k = f->k[i] + (u32)(((s32)mul(MU_FOG, (s32)f->k[i < 10 ? i + 1 : 10] - (s32)f->k[i], 13, t, -5) + 16) >> 5);
+		if (k)
+		{
+			u32 kn, km = top12(k, &kn), p = (u32)mul(MU_FOG, m, -12, km, -12);
+			m = p >> 23 ? p >> 12 : p >> 11;
+			e = ecap(e + (s32)kn - 9 + (s32)(p >> 23));
+		}
+		else//0 works as 1/4096 , 1/16 of the last bit
+			e -= 12;
+	}
+	//held at >= 0 , e 0 w/ a 0 fraction is 0 : 8 bits into the sum
+	if (e < 0)
+		e = 0;
+	if (!e && m == 2048)
+		m = 0;
+	r = fsub(f, m, e);
 	u32 o;
 	if (f->type < 4)
 		o = f->type ? r >> 3 : 0;

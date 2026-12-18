@@ -56,7 +56,7 @@ Header, 8 words:
 | Word | Value |
 |---|---|
 | 0 | GV_MAGIC 0x56474E4E ("NNGV" in file byte order) |
-| 1 | GV_VERSION, 4 (1 had the older primitive record; 2 had neither the measured texture divide nor the EARLY bit in the ISP word, and treated blend bit 11 as subtract; 3 was never released) |
+| 1 | GV_VERSION, 5 (1 had the older primitive record; 2 had neither the measured texture divide nor the EARLY bit in the ISP word, and treated blend bit 11 as subtract; 3 was never released; 4 had no copy ring in INIT, wrote XFB lines (w + 1) & ~1 pixels wide and ignored the copy field mode and odd source x) |
 | 2 | guest RAM bytes (24 MB) |
 | 3, 4 | EFB width, height (640, 528) |
 | 5 | tile size (32) |
@@ -77,7 +77,7 @@ constants are in `src/gc/gx/sw/sw_gold_fmt.h` (the writer and all readers share 
 
 | Type | Name | Payload |
 |---|---|---|
-| 1 | INIT | 340 tiles in tile order, each 1024 colour words then 1024 z words (row major, 32 wide; rows y >= 528 are 0); then the TMEM image, 1 MB in guest order |
+| 1 | INIT | 340 tiles in tile order, each 1024 colour words then 1024 z words (row major, 32 wide; rows y >= 528 are 0); then the TMEM image, 1 MB in guest order; then the copy ring, 2 KB: [tile 2][y 16][x 16] pixels of 4 bytes (r g b a, or y u v a; COMMANDS.md 7.3) |
 | 2 | MEM | w0 guest address pa, w1 byte count n, then n bytes in guest order. pa and n are multiples of 32 |
 | 3 | DDR | w0 phys address, w1 byte count, then the bytes as they are in DDR3 (the arena words little-endian) |
 | 4 | CMD | one ring command: the header word and its payload words, exactly as in the ring (COMMANDS.md 4.2) |
@@ -105,7 +105,7 @@ Tile flags in CHECK_TILES: bit 0 ZDEAD, the tile's z store is elided (COMMANDS.m
 A consumer keeps three memories: guest RAM (24 MB, all zero at the start), a DDR3 image (sparse; the arenas),
 and the FPGA's own state (EFB tiles in SDRAM, TMEM image, caches). It then handles the records in file order:
 
-1. INIT: load all 340 tiles (no pending clears) and the TMEM image; drop all texture caches.
+1. INIT: load all 340 tiles (no pending clears), the TMEM image and the copy ring; drop all texture caches.
 2. MEM: write the bytes into guest RAM. With GUEST_FWD = 0 guest byte pa lives at phys GUEST_TOP - 1 - pa
    (COMMANDS.md 3.3, default GUEST_TOP 0x35800000); the file always has guest order.
 3. DDR: write the bytes into the DDR3 image.
@@ -173,7 +173,8 @@ checks (8 KB per tile) plus INIT and the final check (about 6.5 MB together).
 - INEXACT is conservative: when the sw cache drops everything because it passed its budget, the next decode
   may flag segments that are in fact exact.
 - Copy destination ranges are the bounding range of the copy's rows (stride gaps included). The gaps are sent
-  before the copy, so they compare equal.
+  before the copy, so they compare equal. An XFB copy writes lines of its width rounded up to 16 pixels; with
+  field mode 2 or 3 every other line, with mode 1 none (no CHECK_RAM).
 - A capture taken with the threaded GX consumer may see guest RAM at a different time than the renderer did
   (section 1).
 - Only the sw backend records, from its serial rasterizer: `--gx-golden` turns off the deferred tile-parallel

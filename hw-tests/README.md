@@ -82,6 +82,7 @@ Load the DOL with any DOL loader (Swiss, an SD Gecko, etc). It runs with no OS a
 - `load` sends the monitor to the Homebrew Channel, which must be open. The monitor stays resident and takes back control after a test, a crash, or a hang with MSR[EE] on. A hang with EE off needs a reset of the console.
 - `run` only takes these groups. It refuses the whole list, before it connects, if any other test is in it. `--force` overrides that.
 - **The `gx_*` and phase 3 tests can hang the console so that it needs a power cycle.** `gx_pe_irq` did. `gx_copy_tex` sets PE format 3 (BP 0x43): a Wii locked up right after a scene with format 2, seen once, and 3 is untested. `wii/gx.py` refuses both formats.
+- `wii/gxk.c` is the GX probe kernel of `wii/gx.py`. Its flag 16 pulses the Hollywood graphics reset (HW_RESETS bits 12-13) before the GP reset, only when HW_AHBPROT bit 31 gives the PPC that access (under the Homebrew Channel the monitor reads AHBPROT FFFFFFFF, RESETS 07FFFFFF). It is meant for a GP that the plain reset does not bring back, before a power cycle, and is **untested**: no wedge came after it was written. What wedged the GP so far is listed in `docs/hw/GX_RASTER.md` (hardware notes).
 - `NGC_HW_WII` links the tests at 0x80004000 (IOS keeps writing to 0x800031A0) and makes them return to the monitor. nullGC runs the normal build.
 - `sys_tau` expects other values there: the Wii's CPU has the thermal registers but no sensor, so TIN stays 0.
 - All the `smoke_*`, `int_*`, `br_*`, `ext_*`, `ls_*`, `sys_*`, `fp_*` and `ps_*` tests pass on a Wii.

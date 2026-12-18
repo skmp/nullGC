@@ -235,14 +235,6 @@ static u32 key_hash(const u32* k)
 	return (h ^ (h >> 16)) & (TS_HASH - 1);
 }
 
-static u32 ilog2(u32 v)
-{
-	u32 r = 0;
-	while (v >>= 1)
-		r++;
-	return r;
-}
-
 //flush , then the live slots moved down to TC_RAM (host copies -> tc) . true : a slot moved
 static bool compact()
 {
@@ -307,9 +299,14 @@ static bool ghost_touch(const u32* k)
 	u32 fmt = k[3], w = k[4] & 0xFFFF, hh = k[4] >> 16, a = k[1];
 	g->cost = tex_img_cost(fmt, w, hh, k[5]);
 	g->lo = a & GX_PA_MASK;
-	for (u32 l = 0; l < k[5]; l++)
-		a += tex_level_bytes(fmt, w >> l ? w >> l : 1, hh >> l ? hh >> l : 1);
-	g->hi = a & GX_PA_MASK;
+	u32 end = a;
+	for (u32 l = 0, p = a; l < k[5]; l++)
+	{
+		u32 sz = tex_level_bytes(fmt, w >> l ? w >> l : 1, hh >> l ? hh >> l : 1), v = !k[0] && tex_lvl_base(l, w, hh) ? a : p;
+		end = v + sz > end ? v + sz : end;
+		p += sz;
+	}
+	g->hi = end & GX_PA_MASK;
 	gbytes += g->cost;
 	g->next = ghash[h];
 	ghash[h] = g;
@@ -357,20 +354,22 @@ static tc_slot* slot_get(const u32* k, bool* moved)
 	s->bytes = n;
 	s->ofs = top;
 	top += n;
-	//levels as tex/tex.cpp img_make + tex_dec_level read them
-	u32 a = k[K_A];
+	//levels as tex/tex.cpp img_make + tex_dec_level read them , one after another here (past the 1x1 one from where a
+	//wii reads them , tex_nlev)
+	u32 a = k[K_A], end = a;
 	s->lo = a & GX_PA_MASK;
 	for (u32 l = 0, o = 0; l < k[K_NLEV]; l++)
 	{
-		u32 pa = a & GX_PA_MASK;
+		u32 v = tex_lvl_base(l, w, hh) ? k[K_A] : a, pa = v & GX_PA_MASK;
 		if (gx_ram_ok(pa, lb[l]))
 			g_copy_out(raw + o, pa, lb[l]);
 		else
 			s->bad |= 1 << l;
+		end = v + lb[l] > end ? v + lb[l] : end;
 		o += lb[l];
 		a += lb[l];
 	}
-	s->hi = a & GX_PA_MASK;
+	s->hi = end & GX_PA_MASK;
 	wg_write(WG_B_TC, s->ofs, raw, n);
 	s->next = hash[h];
 	hash[h] = s;
@@ -391,17 +390,11 @@ static bool map_desc(const gx_snap* st, u32 n, u32* d)
 	u32 maxlod = (m1 >> 8) & 0xFF;
 	u32 fmt = (i0 >> 20) & 15;
 	u32 w = (i0 & 0x3FF) + 1, h = ((i0 >> 10) & 0x3FF) + 1;
-	u32 nlev = 1;
-	if (min & 3)
-	{
-		u32 t = ilog2(w > h ? w : h);
-		u32 ml = (maxlod + 15) >> 4;
-		nlev = (ml < t ? ml : t) + 1;
-	}
+	bool pre = ((i1 >> 21) & 1) != 0;
+	u32 nlev = tex_nlev(min, maxlod, w, h, pre);
 	memset(d, 0, 16 * 4);
 	if (!tex_fmt_ok(fmt))
 		return true;
-	bool pre = ((i1 >> 21) & 1) != 0;
 	d[0] = 1 | (pre ? 2 : 0) | fmt << 4 | (m0 & 15) << 8 | ((m0 >> 4) & 1) << 12 | min << 13 | ((m0 >> 8) & 1) << 16 | ((tl >> 10) & 3) << 17;
 	d[1] = w | h << 16;
 	d[3] = (u32)(s32)(s8)((m0 >> 9) & 0xFF);

@@ -5,13 +5,17 @@
 //the xf's second float unit , 12 bit mantissas (docs/hw/GX_RASTER.md , measured on a wii) : normal matrix , light
 //direction , lighting , the dot product of emboss . the rules of xf_fp.h :
 //  inputs are cut toward 0 to 12 bits (xl_cut)
-//  mul : the product cut toward 0 ; 0 times anything is 0 , a nan counts as 0
-//  add : both operands cut toward 0 to 2 bits below the larger one's ulp , added , cut toward 0
+//  mul : the product cut toward 0 ; 0 times anything is 0 , a nan counts as 0 . a product w/ an exponent field of 254 or
+//    more (>= 2^127) is inf
+//  add : both operands cut toward 0 to 2 bits below the larger one's ulp , added , cut toward 0 . a sum in [2^127 , 2^128)
+//    stays a number
 //  1/x , 1/sqrt(x) : plain tables by the top 11 mantissa bits (1/sqrt : + the exponent's low bit) , 12 bit results , no
 //    newton step , never above the true value : 1 -> 4095/4096
+//  1/x's exponent field is (253 - e) mod 256 , e x's field : x in [2^126 , 2^127) gives 0 , [2^127 , 2^128) m 2^128 past
+//    the f32 range (a number , not inf) , inf gives 2^128 . so 1/x is an f64 , what it multiplies is cut back to f32
 //the f32 ops below are exact (24 bit products , 15 bit sums) , the cuts are integer ops
 //1/0 acts as a huge value (measured as a light's denominator) : inf here . not measured , our choice : results under
-//2^-126 are 0 , over the f32 range inf
+//2^-126 are 0
 extern const u32 xl_rcp_tab[256], xl_rsq_tab[256];//pieces of 8 / 16 entries , base << 6 | slope
 
 static INLINE f32 xl_cut(f32 v)
@@ -23,7 +27,12 @@ static INLINE f32 xl_mul(f32 a, f32 b)
 {
 	//0 * inf is the only nan that gets here (+ 0 : no -0)
 	f32 p = a * b + 0.0f;
-	return xl_cut(p == p ? p : 0);
+	u32 x = xf_bits(p);
+	if (p != p)
+		return 0;
+	if ((x >> 23 & 0xFF) >= 254)
+		return xf_f32((x & 0x80000000) | 0x7F800000);
+	return xl_cut(p);
 }
 static INLINE f32 xl_add(f32 a, f32 b)
 {
@@ -33,14 +42,34 @@ static INLINE f32 xl_add(f32 a, f32 b)
 	d = d >= 0 ? d : -d;
 	return xl_cut(xf_f32(h) + xf_f32(d > 13 ? 0 : l & ~0u << (10 + d)));
 }
-static INLINE f32 xl_rcp(f32 x)
+//f64 : the 2^128 ones
+static INLINE f64 xl_rcp(f32 x)
 {
-	u32 b = xf_bits(x), s = b & 0x80000000, e = b >> 23 & 0xFF, t = xl_rcp_tab[b >> 15 & 0xFF];
+	u32 b = xf_bits(x), e = b >> 23 & 0xFF, t = xl_rcp_tab[b >> 15 & 0xFF];
+	u64 s = (u64)(b >> 31) << 63;
 	if (!e)
-		return xf_f32(s | 0x7F800000);
-	if (e > 252)
-		return xf_f32(s);
-	return xf_f32(s | (253 - e) << 23 | (((t >> 6) - (t & 63) * (b >> 12 & 7)) >> 5 & 0x7FF) << 12);
+		return xf_f64(s | 0x7FF0000000000000ull);
+	if (e == 253)
+		return xf_f64(s);
+	//inf : 2^128 , not the table's (fitted , see GX_PIXEL)
+	if (e == 255)
+		return xf_f64(s | (u64)(1023 + 128) << 52);
+	u64 m = ((t >> 6) - (t & 63) * (b >> 12 & 7)) >> 5 & 0x7FF;
+	return xf_f64(s | (u64)(1023 - 127 + ((253 - e) & 0xFF)) << 52 | m << 41);
+}
+//a (12 bits) times b (an xl_rcp) , as xl_mul
+static INLINE f32 xl_mulw(f32 a, f64 b)
+{
+	if (a == 0 || b == 0)
+		return 0;
+	f64 p = a * b;
+	if (p != p)
+		return 0;
+	if (p >= 0x1p127 || p <= -0x1p127)
+		return xf_f32((p < 0 ? 0x80000000 : 0) | 0x7F800000);
+	if (p < 0x1p-126 && p > -0x1p-126)
+		return 0;
+	return xl_cut((f32)p);
 }
 //x >= 0 , 0 : 0 (only ever times 0)
 static INLINE f32 xl_rsq(f32 x)
@@ -48,6 +77,8 @@ static INLINE f32 xl_rsq(f32 x)
 	u32 b = xf_bits(x) & 0x7FFFFFFF, e = b >> 23, o = ~e & 1, t = xl_rsq_tab[o << 7 | (b >> 16 & 0x7F)];
 	if (!e)
 		return 0;
+	if (e == 255)
+		return 0x1p-64f;
 	return xf_f32((189 - ((e - o) >> 1)) << 23 | (((t >> 6) - (t & 63) * (b >> 12 & 15)) >> 6 & 0x7FF) << 12);
 }
 //x x' + y y' first

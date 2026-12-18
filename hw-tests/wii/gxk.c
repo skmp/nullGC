@@ -13,12 +13,13 @@ struct req
 {
 	//1 : gp reset first , 2 : keep the fifo as it is , 4 : 20 ms between the stream and the wait ,
 	//8 : no readback , rect[] is nrect steps on the pe isr (pe.py)
+	//16 : wii only , hollywood gfx reset (HW_RESETS bits 12 13) before the gp reset , if ahbprot lets the ppc write it
 	u32 flags;
 	u32 src, bytes;//stream , 32 byte multiple
 	u32 nrect;
 	u32 rect[8][6];//x y w h z(1) dst : words , 32 bits a pixel
 	//out
-	u32 done;//1 : draw done came , 2 : the pipe blocked (fifo didn't drain)
+	u32 done;//1 : draw done came , 2 : the pipe blocked (fifo didn't drain) , 3 : gfx reset done , no draw done
 	u32 cp_sr, dist, token, isr;
 };
 
@@ -48,6 +49,19 @@ u32 gxk(struct req* q) __attribute__((section(".init")));
 u32 gxk(struct req* q)
 {
 	q->done = 0;
+	if (q->flags & 16)
+	{
+		//only with full access (HW_AHBPROT bit 31) and a sane read : a 0 written back would reset the whole system
+		u32 r = R32(0xCD800194);
+		if ((R32(0xCD800064) & 0x80000000) && (r & 0x3001) == 0x3001)
+		{
+			R32(0xCD800194) = r & ~0x3000;
+			us(50);
+			R32(0xCD800194) = r;
+			us(50);
+			q->done = 3;
+		}
+	}
 	if (q->flags & 1)
 	{
 		R16(0xCC000002) = 0;

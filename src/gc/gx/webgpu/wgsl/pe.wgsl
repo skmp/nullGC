@@ -35,7 +35,8 @@ fn pe_ztest(f: u32, z: u32, o: u32) -> bool {
 	}
 }
 
-fn pe_zquad(z: array<u32, 4>, m: u32) -> u32 {
+//the z test on m , updates on m & wr
+fn pe_zquad(z: array<u32, 4>, m: u32, wr: u32) -> u32 {
 	var o = 0u;
 	for (var i = 0u; i < 4u; i++) {
 		if (((m >> i) & 1u) == 0u) {
@@ -45,7 +46,7 @@ fn pe_zquad(z: array<u32, 4>, m: u32) -> u32 {
 		if (!pe_ztest((pe_zm >> 1u) & 7u, zz, fbz[i])) {
 			continue;
 		}
-		if (((pe_zm >> 4u) & 1u) != 0u) {
+		if (((pe_zm >> 4u) & 1u) != 0u && ((wr >> i) & 1u) != 0u) {
 			fbz[i] = zz;
 		}
 		o = o | (1u << i);
@@ -92,11 +93,11 @@ var<private> pe_exp: array<u32, 64> = array<u32, 64>(
 fn pe_bits(v: u32) -> u32 {
 	return select(0u, firstLeadingBit(v) + 1u, v != 0u);
 }
-//a 12 bit mantissa , y its exponent
+//a 12 bit mantissa , y its exponent , held to at most 255
 fn pe_mul12(m: vec2<i32>, v: u32) -> vec2<i32> {
 	let p = u32(m.x) * v;
 	let n = pe_bits(p);
-	return vec2<i32>(i32(select(p << (12u - min(n, 12u)), p >> (max(n, 12u) - 12u), n > 12u)), m.y + i32(n) - 12);
+	return vec2<i32>(i32(select(p << (12u - min(n, 12u)), p >> (max(n, 12u) - 12u), n > 12u)), min(m.y + i32(n) - 12, 255));
 }
 
 //fog_sub
@@ -107,7 +108,8 @@ fn pe_fog_sub(a: vec2<i32>) -> u32 {
 	var l = vec2<i32>(cm, select(-1000, i32(aux_pe(5u)), cm != 0));
 	var hs = (fl & 4u) != 0u;
 	var ls = (fl & 8u) == 0u;
-	if (l.y > h.y || (l.y == h.y && l.x > h.x)) {
+	let sw = l.y > h.y || (l.y == h.y && l.x > h.x);
+	if (sw) {
 		let t = h;
 		h = l;
 		l = t;
@@ -115,7 +117,7 @@ fn pe_fog_sub(a: vec2<i32>) -> u32 {
 		hs = ls;
 		ls = ts;
 	}
-	if (h.x == 0 || hs) {
+	if (h.x == 0) {
 		return 0u;
 	}
 	let d = u32(h.y - l.y);
@@ -126,9 +128,20 @@ fn pe_fog_sub(a: vec2<i32>) -> u32 {
 	} else {
 		y = (y >> d) | select(0u, 1u, (y & ((1u << d) - 1u)) != 0u);
 	}
-	var s = select(x - y, x + y, hs == ls);
-	if (s >= 32768u && (s & 7u) == 7u) {
+	var s = select(x + y, x - y, ls);
+	let cy = s >= 32768u;
+	if (cy && (s & 7u) == 7u) {
 		s += 1u;
+	}
+	if ((cy && h.y == 255) || s == 0u) {
+		return 0u;
+	}
+	let er = h.y + i32(pe_bits(s)) - 15;
+	if (l.x != 0 && hs != ls && er < 0) {
+		return select(2047u, 0u, hs);
+	}
+	if (hs) {
+		return 0u;
 	}
 	let sh = h.y - 130;
 	if (sh >= 0) {
@@ -141,11 +154,13 @@ fn pe_fog_sub(a: vec2<i32>) -> u32 {
 fn pe_fog(x: i32, z: u32) -> u32 {
 	let fl = aux_pe(1u);
 	var m = vec2<i32>(i32(aux_pe(2u)), i32(aux_pe(3u)));
-	var inf = false;
 	if ((fl & 1u) != 0u) {
 		let n = pe_bits(z);
 		m.y += select(-24, i32(n) - 36, n > 12u);
 		m = pe_mul12(m, z >> (max(n, 12u) - 12u));
+		if (m.y <= 0) {
+			m.x = 0;
+		}
 	} else {
 		let den = (aux_pe(6u) - (z >> (aux_pe(7u) & 31u))) & 0xFFFFFFu;
 		let n = pe_bits(den);
@@ -154,30 +169,31 @@ fn pe_fog(x: i32, z: u32) -> u32 {
 			m.y += 13 - i32(n);
 			m = pe_mul12(m, (0x1000000u / dm + 1u) >> 1u);
 		} else {
-			inf = m.x != 0;
+			m.y = min(m.y + 127, 255);
 		}
 	}
-	var r: u32;
-	if (inf) {
-		r = select(2047u, 0u, (fl & 4u) != 0u);
-	} else {
-		if ((fl & 2u) != 0u) {
-			let d = u32(abs((x | 1) + bitcast<i32>(stb[st_base + SW_OFSX]) - bitcast<i32>(aux_pe(8u))));
-			let i = d >> 5u;
-			let t = d & 31u;
-			var k = aux_pe(19u);
-			if (i < 10u) {
-				k = (aux_pe(9u + i) * (32u - t) + aux_pe(10u + i) * t + 16u) >> 5u;
-			}
-			if (k != 0u) {
-				m.y -= 8;
-				m = pe_mul12(m, k);
-			} else {
-				m.y -= 12;
-			}
+	if ((fl & 2u) != 0u) {
+		let d = u32(abs((x | 1) + bitcast<i32>(stb[st_base + SW_OFSX]) - bitcast<i32>(aux_pe(8u))));
+		let i = d >> 5u;
+		let t = d & 31u;
+		var k = aux_pe(19u);
+		if (i < 10u) {
+			k = (aux_pe(9u + i) * (32u - t) + aux_pe(10u + i) * t + 16u) >> 5u;
 		}
-		r = pe_fog_sub(m);
+		if (k != 0u) {
+			m.y -= 8;
+			m = pe_mul12(m, k);
+		} else {
+			m.y -= 12;
+		}
 	}
+	if (m.x != 0) {
+		m.y = max(m.y, 0);
+		if (m.y == 0 && m.x == 2048) {
+			m.x = 0;
+		}
+	}
+	var r = pe_fog_sub(m);
 	let ty = aux_pe(0u);
 	var o: u32;
 	if (ty < 4u) {
@@ -281,20 +297,27 @@ fn pe_pixel(i: u32, f: u32) {
 	fbc[i] = (fbc[i] & ~pe_wmask) | (pe_enc(o) & pe_wmask);
 }
 
-fn pe_early() -> bool {
+//the pixels on written lines (BP_FIELD_MASK bit 0 even , 1 odd ; pixels 0 1 even)
+fn pe_field() -> u32 {
 	let l = bp(0x44u) & 3u;
-	var m = q.mask & (select(0u, 3u, (l & 2u) != 0u) | select(0u, 12u, (l & 1u) != 0u));
-	if (m != 0u && pe_early_z && (pe_zm & 1u) != 0u) {
-		m = pe_zquad(q.z, m);
+	return select(0u, 3u, (l & 1u) != 0u) | select(0u, 12u, (l & 2u) != 0u);
+}
+
+//q.mask : the fog's pixels (covered , early z) , the field only masks the writes (sw_pe.cpp)
+fn pe_early() -> bool {
+	let fl = pe_field();
+	var m = q.mask;
+	if ((m & fl) != 0u && pe_early_z && (pe_zm & 1u) != 0u) {
+		m = pe_zquad(q.z, m, fl);
 	}
 	q.mask = m;
-	return m != 0u;
+	return (m & fl) != 0u;
 }
 
 fn pe_late() {
-	var m = q.mask & qo.mask;
+	var m = q.mask & qo.mask & pe_field();
 	if (!pe_early_z && (pe_zm & 1u) != 0u) {
-		m = pe_zquad(qo.z, m);
+		m = pe_zquad(qo.z, m, 15u);
 	}
 	var f = 0u;
 	if (m != 0u && aux_pe(0u) != 0u) {

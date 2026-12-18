@@ -36,6 +36,29 @@ u32 tex_blk_hl(u32 fmt);
 //bytes of a w x h level (whole blocks)
 u32 tex_level_bytes(u32 fmt, u32 w, u32 h);
 
+//the levels a map reads (BP_TX_MODE0 min , MODE1 max lod) : up to ceil(max lod) , a preloaded one stops at the 1x1
+//level (top) , a ram one at level 10 . a wii reads ram levels past top (measured , pin/tex mip rule) as 1x1 levels :
+//at the end of level top + (l - top - 1) blocks while l <= max(top + 1 , 3) , then at the base address . levels 11 up
+//read stale cache lines on a wii , here level 10 (our choice)
+static INLINE u32 tex_nlev(u32 min, u32 maxlod, u32 w, u32 h, bool tmem)
+{
+	if (!(min & 3))
+		return 1;
+	u32 top = 0, ml = (maxlod + 15) >> 4, last;
+	for (u32 v = w > h ? w : h; v >>= 1;)
+		top++;
+	last = tmem ? top : 10;
+	return (ml < last ? ml : last) + 1;
+}
+//level l of a ram map at its base address (true) or where the last one ended (false)
+static INLINE bool tex_lvl_base(u32 l, u32 w, u32 h)
+{
+	u32 top = 0;
+	for (u32 v = w > h ? w : h; v >>= 1;)
+		top++;
+	return l > top + 1 && l > 3;
+}
+
 //texture cache budget , the same rule in every renderer's cache (tex.cpp , webgpu/wg_tex.cpp) : an image
 //(levels 0 .. nlev - 1 of a w x h map) costs tex_img_cost , a miss w/ more than TEX_BUDGET cached drops
 //the whole cache first . the cost is the larger of the decoded (4 bytes a texel) and raw sizes per level ,

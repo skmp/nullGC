@@ -357,10 +357,10 @@ static void tile_quads(const sw_ds* s, const gx_prim* p, const sw_fp* f, sw_cst*
 	}
 }
 
-//efb line y has its pixels written (BP_FIELD_MASK : bit 1 even lines , 0 odd)
+//efb line y has its pixels written (BP_FIELD_MASK : bit 0 even lines , 1 odd)
 static INLINE bool line_on(const sw_ds* s, s32 y)
 {
-	return (s->pe.lines >> (~y & 1)) & 1;
+	return (s->pe.lines >> (y & 1)) & 1;
 }
 
 //the covered pixels of line y in [x0 , x1] (no wrap there) , false : none
@@ -404,7 +404,7 @@ s32 sw_prim_covered(const gx_prim* p, u32 lines)
 	for (s32 y = p->y0; y <= p->y1; y++)
 	{
 		s32 l, r;
-		if ((lines >> (~y & 1)) & 1 && span(p, y, p->x0, p->x1, &l, &r))
+		if ((lines >> (y & 1)) & 1 && span(p, y, p->x0, p->x1, &l, &r))
 			return 1;
 	}
 	return 0;

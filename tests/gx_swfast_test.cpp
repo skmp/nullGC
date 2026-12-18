@@ -389,8 +389,12 @@ static void t_draw()
 		u32 r0 = ey0, r1 = ey1;
 		efb_rand(r0, r1);
 		efb_cp(efb0, sw_efb, r0, r1);
+		//both from the same ring
+		u8 ring[SW_RING_BYTES];
+		sw_copy_ring(ring, 0);
 		for (u32 m = 0; m < 2; m++)
 		{
+			sw_copy_ring(0, ring);
 			efb_cp(sw_efb, efb0, r0, r1);
 			sw_generic = m == 1;
 			for (u32 d = 0; d < nd; d++)
@@ -455,8 +459,12 @@ static void t_cover()
 		u32 r0 = lclamp(wy0 - 70), r1 = lclamp(wy0 + 200);
 		efb_rand(r0, r1);
 		efb_cp(efb0, sw_efb, r0, r1);
+		//both from the same ring
+		u8 ring[SW_RING_BYTES];
+		sw_copy_ring(ring, 0);
 		for (u32 m = 0; m < 2; m++)
 		{
+			sw_copy_ring(0, ring);
 			efb_cp(sw_efb, efb0, r0, r1);
 			sw_generic = m == 1;
 			gx_be_sw.draw(&S, t, n);
@@ -516,7 +524,7 @@ static void t_copy()
 		u32 lines, stride;
 		if (rb(40))
 		{
-			ctrl |= 1 << 14;
+			ctrl |= 1 << 14 | (rb(30) ? rn(4) : 0) << 12;
 			u32 sc = 256;
 			if (rb(50))
 			{
@@ -545,8 +553,12 @@ static void t_copy()
 		u32 r0 = lclamp((s32)y - 1), r1 = lclamp((s32)(y + h));
 		efb_rand(r0, r1);
 		efb_cp(efb0, sw_efb, r0, r1);
+		//both from the same ring
+		u8 ring[SW_RING_BYTES];
+		sw_copy_ring(ring, 0);
 		for (u32 m = 0; m < 2; m++)
 		{
+			sw_copy_ring(0, ring);
 			efb_cp(sw_efb, efb0, r0, r1);
 			g_fill(DST, 0xEE, sz);
 			sw_generic = m == 1;

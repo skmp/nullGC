@@ -169,8 +169,9 @@ fn tx_texel(d: u32, lv: TxLv, x: u32, y: u32) -> vec4<u32> {
 	}
 }
 
-//level l of map descriptor d (tex/tex.cpp img_make : ram levels follow each other , preloaded rgba8 levels
-//move both halves on , other preloaded levels alternate even/odd)
+//level l of map descriptor d (tex/tex.cpp img_make : ram levels follow each other in the tc slot , the ones past
+//the 1x1 level copied from where a wii reads them (wg_tex.cpp) , preloaded rgba8 levels move both halves on , other
+//preloaded levels alternate even/odd)
 fn tx_level(d: u32, l: u32) -> TxLv {
 	let fl = aux_tex(d);
 	let f = (fl >> 4u) & 15u;
@@ -198,22 +199,33 @@ fn tx_level(d: u32, l: u32) -> TxLv {
 	return lv;
 }
 
+//a mask w/ n - 1 (tex/tex.cpp wrap)
 fn tx_wrap(i: i32, n: u32, mode: u32) -> u32 {
-	if (mode == 1u || mode == 2u) {
-		let p = select(n, n * 2u, mode == 2u);
-		var r: u32;
-		if ((p & (p - 1u)) != 0u) {
-			let pi = i32(p);
-			r = u32((i % pi + pi) % pi);
-		} else {
-			r = bitcast<u32>(i) & (p - 1u);
-		}
-		return select(p - 1u - r, r, r < n);
+	let u = bitcast<u32>(i);
+	if (mode == 1u) {
+		return u & (n - 1u);
+	}
+	if (mode == 2u) {
+		return select(u, ~u, (u & n) != 0u) & (n - 1u);
 	}
 	if (i < 0) {
 		return 0u;
 	}
 	return min(u32(i), n - 1u);
+}
+
+//the second texel of a linear pair , a = tx_wrap(i , n , mode) (wrap1)
+fn tx_wrap1(i: i32, a: u32, n: u32, mode: u32) -> u32 {
+	if (mode == 1u) {
+		return select(a + 1u, 0u, a == n - 1u);
+	}
+	if (mode == 2u) {
+		if ((bitcast<u32>(i) & n) != 0u) {
+			return select(a - 1u, 0u, a == 0u);
+		}
+		return select(a + 1u, a, a == n - 1u);
+	}
+	return tx_wrap(i + 1, n, mode);
 }
 
 //a level 0 coord (7 fraction bits) -> level l's first texel w/ the 6 bit weight of the second (tex/tex.cpp lin_pos)
@@ -222,7 +234,7 @@ fn tx_lin(s: i32, l: u32) -> i32 {
 }
 //the same at level l + 1 , blended w/ l : halved after the mirroring . n : level l's size (lin_next)
 fn tx_lin_next(s: i32, l: u32, n: u32, mode: u32) -> i32 {
-	if (mode == 2u && tx_wrap(s >> (l + 7u), n * 2u, 1u) >= n) {
+	if (mode == 2u && (bitcast<u32>(s >> (l + 7u)) & n) != 0u) {
 		return -((32 - tx_lin(s, l)) >> 1u);
 	}
 	return tx_lin(s, l + 1u);
@@ -255,9 +267,9 @@ fn tx_filter(d: u32, l0: u32, k: u32, c: vec2<i32>, lin: bool) -> vec4<u32> {
 	let fu = u32(u & 63);
 	let fv = u32(v & 63);
 	let x0 = tx_wrap(u >> 6u, lv.w, ws);
-	let x1 = tx_wrap((u >> 6u) + 1, lv.w, ws);
+	let x1 = tx_wrap1(u >> 6u, x0, lv.w, ws);
 	let y0 = tx_wrap(v >> 6u, lv.h, wt);
-	let y1 = tx_wrap((v >> 6u) + 1, lv.h, wt);
+	let y1 = tx_wrap1(v >> 6u, y0, lv.h, wt);
 	let p00 = tx_texel(d, lv, x0, y0);
 	let p10 = tx_texel(d, lv, x1, y0);
 	let p01 = tx_texel(d, lv, x0, y1);

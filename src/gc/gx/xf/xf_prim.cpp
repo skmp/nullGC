@@ -233,10 +233,10 @@ static void tri(const xf_vert* a, const xf_vert* b, const xf_vert* c)
 		tri_out(l[0], l[i], l[i + 1]);
 }
 
-//texcoord offset in 1/16 units : none , 1/16 , 1/8 , 1/4 , 1/2 , 1
+//texcoord offset in 1/16 units : none , 1/16 , 1/8 , 1/4 , 1/2 , 1 , 1 , 1 (measured)
 static f32 tc_off(u32 sel)
 {
-	static const u8 o[8] = { 0, 1, 2, 4, 8, 16, 0, 0 };
+	static const u8 o[8] = { 0, 1, 2, 4, 8, 16, 16, 16 };
 	return (f32)o[sel & 7] / 16.0f;
 }
 
@@ -250,20 +250,23 @@ static void tex_ofs(gx_svtx* v, u32 en, u32 k, f32 off)
 			v->tex[i][k] += off;
 }
 
+//the triangle a b c , none when it has no area
+static void tri3(const gx_svtx* a, const gx_svtx* b, const gx_svtx* c, u32 flags)
+{
+	if ((b->x - a->x) * (c->y - a->y) == (c->x - a->x) * (b->y - a->y))
+		return;
+	gx_tri* t = gx_tri_new();
+	t->v[0] = *a;
+	t->v[1] = *b;
+	t->v[2] = *c;
+	t->flags = flags;
+}
+
 //the quad p[f] p[f + 1] .. (f wraps at 4) as 2 triangles
 static void quad_out(const gx_svtx p[4], u32 f, u32 flags)
 {
 	for (u32 i = 1; i < 3; i++)
-	{
-		const gx_svtx *a = &p[f], *b = &p[(f + i) & 3], *c = &p[(f + i + 1) & 3];
-		if ((b->x - a->x) * (c->y - a->y) == (c->x - a->x) * (b->y - a->y))
-			continue;
-		gx_tri* t = gx_tri_new();
-		t->v[0] = *a;
-		t->v[1] = *b;
-		t->v[2] = *c;
-		t->flags = flags;
-	}
+		tri3(&p[f], &p[(f + i) & 3], &p[(f + i + 1) & 3], flags);
 }
 
 static void line(const xf_vert* a, const xf_vert* b)
@@ -298,10 +301,13 @@ static void line(const xf_vert* a, const xf_vert* b)
 	p[3] = p[0];
 	for (u32 i = 0; i < 4; i++)
 		(xmaj ? p[i].y : p[i].x) += i < 2 ? -w : w;
+	//the offset : s only , on the + side (p2 p3) when x major w/ dx >= 0 or y major w/ dy < 0 (measured)
 	f32 off = tc_off(lp >> 16);
-	tex_ofs(&p[2], xf_st.tc_ofs & 0xFF, xmaj ? 1 : 0, off);
-	tex_ofs(&p[3], xf_st.tc_ofs & 0xFF, xmaj ? 1 : 0, off);
-	quad_out(p, (xmaj ? dx : dy) < 0 ? 3 : 0, GX_TRI_LINE);
+	bool neg = (xmaj ? dx : dy) < 0;
+	u32 os = xmaj != neg ? 2 : 0;
+	tex_ofs(&p[os], xf_st.tc_ofs & 0xFF, 0, off);
+	tex_ofs(&p[os + 1], xf_st.tc_ofs & 0xFF, 0, off);
+	quad_out(p, neg ? 3 : 0, GX_TRI_LINE);
 }
 
 static void point(const xf_vert* a)
@@ -325,7 +331,9 @@ static void point(const xf_vert* a)
 	tex_ofs(&c[2], en, 0, off);
 	tex_ofs(&c[2], en, 1, off);
 	tex_ofs(&c[3], en, 1, off);
-	quad_out(c, 0, GX_TRI_POINT);
+	//as (top left , top right , bottom left) (top right , bottom left , bottom right) (measured)
+	tri3(&c[0], &c[1], &c[3], GX_TRI_POINT);
+	tri3(&c[1], &c[3], &c[2], GX_TRI_POINT);
 }
 
 void xf_assemble(u32 prim, const xf_vert* v, u32 n)

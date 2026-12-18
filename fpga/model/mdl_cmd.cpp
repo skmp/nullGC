@@ -69,6 +69,8 @@ const char* mdl_cov_name(u32 i, char* b, u32 n)
 		nm[C_CP_FILT] = "copy : vertical filter not identity";
 		nm[C_CP_INTEN] = "copy : texture , y";
 		nm[C_CP_CLAMP] = "copy : filter clamp top / bottom";
+		nm[C_CP_RING] = "copy : grid pixels from the ring";
+		nm[C_CP_FIELD] = "copy : xfb field mode";
 		nm[C_CL_FULL] = "clear : whole tiles (pending)";
 		nm[C_CL_PART] = "clear : partial tiles (sdram)";
 		nm[C_CL_Z] = "clear : z written (tiles)";
@@ -244,8 +246,9 @@ void mdl_tile_set(mdl* m, u32 t, const u32* c, const u32* z)
 	m->ts[t].cpend = false;
 }
 
-void mdl_init_efb(mdl* m, const u32* tiles, const u8* tmem)
+void mdl_init_efb(mdl* m, const u32* tiles, const u8* tmem, const u8* ring)
 {
+	memcpy(m->cring, ring, sizeof(m->cring));
 	for (u32 t = 0; t < MDL_TILES; t++)
 	{
 		memcpy(m->sd_c[t], tiles + t * 2048, 4096);

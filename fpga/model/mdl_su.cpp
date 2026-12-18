@@ -226,6 +226,31 @@ static INLINE s32 fdiv12(s32 v)
 	return (s32)((u32)(v + 12 * 1024) / 12) - 1024;
 }
 
+//the scissor limit (gx_su_lost) : 14 bit clamped coords , a 3 entry sort , 2 products (an 18x18 block , only for a
+//triangle over row 1364)
+static bool su_lost(const gx_rs* rs, const s32 x[3], const s32 y[3])
+{
+	s32 cx[3], cy[3], mx = 0, my = 0;
+	for (u32 k = 0; k < 3; k++)
+	{
+		cx[k] = mdl_clampi(x[k], 0, GX_SU_MAX);
+		cy[k] = mdl_clampi(y[k], 0, GX_SU_MAX);
+		mx = cx[k] > mx ? cx[k] : mx;
+		my = cy[k] > my ? cy[k] : my;
+	}
+	const s32 e = GX_SC_LIM * GX_SU_ONE + GX_SU_HALF;
+	if (rs->by0 > GX_SC_LIM || rs->by1 < GX_SC_LIM || my < e || (rs->bx0 <= GX_SC_LIM && rs->bx1 >= GX_SC_LIM && mx >= e))
+		return false;
+	u32 l = 0, m = 1, r = 2, t;
+	if (cx[m] < cx[l])
+		t = l, l = m, m = t;
+	if (cx[r] < cx[m] || (cx[r] == cx[m] && r < m))
+		t = m, m = r, r = t;
+	if (cx[m] < cx[l] || (cx[m] == cx[l] && m < l))
+		t = l, l = m, m = t;
+	return mul(MU_SU, cy[r] - cy[l], 15, cx[m] - cx[l], 15) > mul(MU_SU, cx[r] - cx[l], 15, cy[m] - cy[l], 15);
+}
+
 bool mdl_su_prim(const gx_rs* rs, const gx_tri* t, gx_prim* p)
 {
 	const gx_svtx* v = t->v;
@@ -233,7 +258,7 @@ bool mdl_su_prim(const gx_rs* rs, const gx_tri* t, gx_prim* p)
 	memset(p, 0, sizeof(*p));
 	s32 x[3] = { v[0].x, v[1].x, v[2].x }, y[3] = { v[0].y, v[1].y, v[2].y };
 	s32 area = cuts((s32)(mul(u, x[1] - x[0], 16, y[2] - y[0], 16) - mul(u, x[2] - x[0], 16, y[1] - y[0], 16)), 29);
-	if (!area)
+	if (!area || su_lost(rs, x, y))
 		return false;
 	s32 x0 = x[0], x1 = x[0], y0 = y[0], y1 = y[0];
 	for (u32 k = 1; k < 3; k++)

@@ -86,6 +86,14 @@ Every step is in the 12 bit unit and in the order of the brackets. N is the tran
 
 A den of 0 gives a huge reciprocal, and 0 times it is 0.
 
+Past the f32 range (pin/xf r2; the reciprocal of sums held out, products fitted on 6 frames, not held out):
+
+    mul : a product with an exponent field of 254 or more (>= 2^127) is inf ; a sum there stays a number
+    rc(x) : the table's mantissa , exponent field (253 - e) & 255 , e = x's field
+            x in [2^126 , 2^127) : 0 ; x in [2^127 , 2^128) : m 2^128 (past f32 , kept wide until f) ; inf : 2^128
+            (inf : the frozen rule's (4095/4096) 2^128 is 1 low in 1,280 of the 6 frames' px ; 2^128 fitted on them)
+    rs(inf) = 2^-64                          (fitted on one frame , 40 px)
+
 The rest is integer:
 
     sum = ambient                            8 bits
@@ -101,10 +109,18 @@ In the transform unit, 24 bits:
 
     s , t , q = rows of the texture matrix
     normalize : each one times rs((s s + q q) + t t)
+    color :  s = c f32(1/255) = (c 0x808081) >> 11 in 2^-20 units          c the 8 bit color
     emboss : s' = s + (L.B) rs(L.L) , t' with the tangent , q = 1
     out : s rcp(q) , t rcp(q) , W = rcp(w) q
 
-The multiply by rcp(q) happens for q = 1 too, where it is 1 - 2^-24. It does not happen for emboss and color texgens, and not for a 2 row texgen without post transform when the vertex has only a position and one coordinate and there is one texgen. Emboss reads its source before the post transform, s and t not divided by the source's q. Color texgens are color / 255, **approximate**: the low bits are not solved.
+    k embosses among n texgens , E0 the first emboss slot :
+      every slot as a regular texgen first (an emboss slot : its own row , 2 rows , its matrices)
+      slots 0 .. n - k - 1 keep it
+      slot n - k + j = emboss j : source bits 12-14 of the j-th emboss , light bits 15-17 of texgen E0 + j
+
+The multiply by rcp(q) happens for q = 1 too, where it is 1 - 2^-24. It does not happen for emboss and color texgens, and not for one regular 2 row texgen when XF 0x1008 bits 0-3 (vertex colors, normal) and XF 0x1009 (color channels) are 0 (held out on 31 more vertex formats). Emboss reads its source before the post transform, s and t not divided by the source's q.
+
+Lines and points add `(0 1 2 4 8 16 16 16)[sel] / 16` to each texture coordinate n whose scale register has the enable (BP 0x30 + 2n bit 18 lines, 19 points), after the texture matrix and the divide by q, before the scale: a line to s of the 2 corners on the plus side when x major and dx >= 0 or y major and dy < 0, else of the minus side; a point to s of its right and t of its bottom corners. A point is drawn as (top left, top right, bottom left) and (top right, bottom left, bottom right).
 
 In the setup, for s (t is the same). n is the texture size:
 
@@ -124,9 +140,35 @@ S and Q of the three vertices make two planes. In every pixel, p and q are the p
     coordinate = P >> (K' + e - 30)          K' is K , 8 when K is 7
                                              the low 25 bits , signed , 1/128 texels
 
+## Texture wrap
+
+    repeat :  i & (n - 1)                    n the level's size , any 1 .. 1024 , the size - 1 field as a mask
+    mirror :  (i & n ? ~i : i) & (n - 1)
+    clamp :   0 .. n - 1
+    bilinear second texel : repeat a == n - 1 ? 0 : a + 1 , mirror (i & n) ? max(a - 1 , 0) : a + 1 , clamp wrap(i + 1)
+
+Repeat at n - 1 for sizes not a power of 2, and a + 1 = n, read past the texture on the Wii (choice: 0 and n - 1).
+
+## Mip levels
+
+    nearest : L = (lod + 16) >> 5 ; linear : L = lod >> 5 and L + 1 , weight lod & 31
+    top = the 1x1 level ; levels 0 .. top one after another
+    top < L <= 10 : a 1x1 level (texel 0 of one block) at
+        the end of level top + (L - top - 1) blocks     L <= max(top + 1 , 3)
+        the texture's base address                      else
+    L >= 11 : stale texture cache lines on the Wii ; level 10 (choice) . preloaded (tmem) textures stop at top (choice)
+
 ## Setup planes
 
 The formulas are at the top of `src/gc/gx/setup/setup.h`, with each rounding. In short: the sample is the pixel center in 1/12 pixels. The weights are cut at 2^-15, slopes have 15 fraction bits (colors 31 for the constant), and planes start at the first vertex.
+
+The scissor limit, y side (`gx_su_lost`), su clamped to 0 .. 16383, box = the scissor registers:
+
+    box y0 <= 1364 <= box y1 , max y >= 16374 , and not the x case below :
+      sort the vertices by x (ties : lower index first) into L M R
+      s = (Ry - Ly) (Mx - Lx) - (Rx - Lx) (My - Ly)
+      s > 0 : the triangle is lost whole
+    box x0 <= 1364 <= box x1 , max x >= 16374 : drops , fills or draws by a rule not found ; drawn (choice)
 
 ## TEV
 
@@ -154,20 +196,26 @@ Coordinates and D are in 1/128 texels. Indirect stages give texels for all 4 pix
 
 ## Fog
 
-One factor for a 2x2 quad. Numbers are `m 2^(e - 138)` with m of 12 bits. Products are cut to 12 bits.
+One factor for a 2x2 quad. Numbers are `m 2^(e - 138)` with m of 12 bits. a is 0 when its e is 0, c only when e and m are. Products are cut to 12 bits, their exponent held at 255.
 
     z : the plane + 1/2 , floor , at the quad's center if all 4 pixels are covered , else at one covered pixel
-        (covered mask 1 - 14 : pixel 0 1 0 2 0 1 0 3 0 1 1 2 2 3)
+        (covered mask 1 - 14 : pixel 0 1 0 2 0 1 0 3 0 1 1 2 2 3) ; covered : after the scissor and early z ,
+        the field mask , alpha test and late z don't take pixels out
     perspective :  den = (b - (z >> shift)) & 0xFFFFFF , ze = a / den with the table above (top 12 bits of den)
-                   den = 0 : f is 0 or the largest , by the sign of a
-    orthographic : ze = a z                  the top 12 bits of z , no shift
+                   den = 0 : ze = a 2^127 , the exponent held at 255
+    orthographic : ze = a z                  the top 12 bits of z , no shift , 0 when the exponent is 0 or less
     range adjust : ze = ze K                 K 4.8 , lerped , 0 acts as 1/4096 (1/16 of 4.8's last unit)
+    then ze's exponent is held at >= 0 (m kept) , and e = 0 with m = 2048 (fraction 0) is 0
     f = ze - c                               11 bits , held to 0 .. 2047
         the sum has 3 more bits (the last one sticky) , cut , rounded up only on a carry with all 3 set
+        a carry out of exponent 255 : 0
+        ze and c of the same sign (the magnitudes subtract) , er = the larger e + bits(difference) - 15 :
+        er < 0 : 2047 if positive , 0 if negative
 
     range K : d = |quad center - register center| , i = d >> 5 , K = k[i] + ((k[i+1] - k[i]) (d & 31) + 16 >> 5)
               k[0] is 256 , from d = 320 up it is the last register
 
+    type 0     : F = 0 (fog off)
     type 1 2 3 : F = f >> 3
     type 4 5   : F = 255 - E(x)              type 6 7 : F = E(x)
       x = f for 4 , 2047 - f for 6 ; 5 and 7 square it : x = (x (x + (x >> 10))) >> 11
@@ -196,9 +244,7 @@ T, the 8 bit exponential:
 
 With a z texture the quad's z is the smallest of these over the covered pixels:
 
-    replace : texel                          add : (texel + floor of the plane at the center) & 0xFFFFFF
-
-The bias is added too, before the wrap (choice).
+    replace : (texel + bias) & 0xFFFFFF      add : (texel + bias + floor of the plane at the center) & 0xFFFFFF
 
 ## Blend, dither
 
@@ -217,16 +263,35 @@ BP 0x41 bit 11, the subtract bit in public lists, does nothing.
     v = (112 r - 94 g - 18 b + 32896) >> 8
     xfb u v      : (left + 2 even + odd) >> 2       the first pair's left is its even pixel
     texture box  : (a + b + c + d) >> 2             on the stored bytes
-    xfb y scale  : line i at t = i s : a + ((b - a) (t & 255) + 128 >> 8) , a b = source lines t >> 8 and the next
+    xfb y scale  : line i at t = i s : a + ((b - a) (t & 255) + 128 >> 8) , a b = grid lines t >> 8 and the next
                    while t <= (h - 1) 256
-    clear        : x0 .. x0 + ((w - 1) | 3) , the source lines , held to the EFB
+    field mode   : 0 every line i , 1 none , 2 i even , 3 i odd , written one stride apart
+    clear        : x' = x & ~1 .. x' + ((w - 1) | 3) , held to the EFB
+                   even h : lines y .. y + h - 1
+                   odd h  : 16 line tiles from y , all full but the last ; the last has t lines , n = (t + 1) / 2
+                            quad rows , pair p = (px - x') >> 1 ; bottom clamp (BP 0x52 bit 1) set : quad rows
+                            0 .. n - 3 full , n - 2 and n - 1 only pairs with p + n + 1 even ; clamp off : quad rows
+                            0 .. n - 2 full , n - 1 only pairs with p + n even . quad row n - 1's second line is
+                            the line below the rect . z the same
+
+    odd x        : read from x & ~1
+    grid         : texture  nbx bw x nby bh (x 2 with the box filter) , xfb  (w + 15) & ~15 x h
+    grid pixel   : texture  r g b a after filter and gamma , y u v a for I formats without bit 3
+                   xfb      even (y , u' , v' , a) , odd (y , 0 , 0 , a)
+    ring R[2][16][16] , never cleared :
+      for g = 0 .. (gw + 15) / 16 - 1 , for ty = 0 .. (gh + 15) / 16 - 1 : n = g nty + ty , tile (g , ty) :
+        pixel (x , y) inside the rect , and x != min(w , 16) - 1 when x is odd : R[n & 1][y & 15][x & 15] = it
+        else : it = R[n & 1][y & 15][x & 15]
+    then the box filter on the grid , the format's bits ; xfb bytes y0 u y1 v = E.y E.u' O.y E.v' , then the y scale
 
 ## Open
 
-- Color texgens, the low bits.
-- Emboss before a regular texgen: the Wii does something else, not solved.
-- q = 0 at a pixel or a vertex, w = 0, infinities, NaN.
-- What the units do past the widths they need. One fog sum past the exponent range gave 0, nullGC gives the largest value.
-- Fog with a z texture's bias or with the field mask, and a = 0 with den = 0 (seen once: 0).
-- RGB565 and z copies, y scale above 256, antialiasing, 16 bit z.
+- An emboss whose source slot shows an emboss, and 8 texgens with a regular one in slot 7 moved by an emboss (every other vertex of the draw is wrong, by vertex order, not pixel x).
+- Infinities and NaN. Denormals, w = 0 at a vertex, q = 0 at a vertex and a q plane of 0 along a column match nullGC.
+- What the units do past the widths they need; p and q of slivers that need more than 26 bits (coverage matches, the texture coordinate does not, not modelled).
+- What bilinear reads past a texture's size (non power of 2 repeat / mirror: a deterministic residue that looks like texture cache aliasing); mip levels 11 and up.
+- The first draw after an indirect map moves can read the previous map's texel on the Wii (a cache or timing effect). The arithmetic of exponents up to 63 and the final wrap match.
+- Line and point offsets with range bias or cylindrical wrap; light denominators that are denormal or exactly 0.
+- The scissor limit's x side.
+- RGB565 and z copies, y scale above 256, copies from an odd y, odd heights with a vertical filter (a stale line buffer), texture copies from an odd x (partly), the ring's contents at power on, antialiasing, 16 bit z.
 - A bump source in TEV stage 0 puts quads in other places on the Wii. nullGC does not.

@@ -3,8 +3,8 @@
 //window : to the xfb (y scale , gamma , clamp bits , filters) and to every texture format (+ invalid ones , z
 //sources , intensity , 2x box) , odd/off efb source rects , strides narrower/wider than a row , destinations
 //running off the end of ram , clear w/ update masks . the written ram , the efb (clear) and the copy output
-//handed to the tc (wg_copy_out) must match byte for byte ; pokes between copies , peeks in every format and
-//alpha read mode
+//handed to the tc (wg_copy_out) must match byte for byte , the ring (bytes outside the rect) carried from copy to
+//copy , field modes , odd x ; pokes between copies , peeks in every format and alpha read mode
 #include "unit.h"
 #include "gx_util.h"
 #include "gc/gc.h"
@@ -115,6 +115,12 @@ static void t_copy()
 	memset(&S, 0, sizeof(S));
 	gx_be_webgpu.reset();
 	efb_fill();
+	//the same ring in both (random : the bytes outside the rect read it)
+	u8 ring[SW_RING_BYTES];
+	for (u32 i = 0; i < SW_RING_BYTES; i++)
+		ring[i] = (u8)rnd();
+	sw_copy_ring(0, ring);
+	wg_copy_ring(ring);
 	u32 nx = 0, nt = 0, nc = 0, nch = 0, bad = 0;
 	for (u32 k = 0; k < 400 && !bad; k++)
 	{
@@ -153,7 +159,7 @@ static void t_copy()
 		u32 tf = rnd() % 16 == 0 ? rnd() & 15 : rnd() % 13;
 		u32 ctrl = (rnd() & 3) | (tf & 7) << 4 | (tf >> 3) << 3 | (rnd() & 3) << 7 | (rnd() & 1) << 9 | (rnd() & 1) << 10 | (rnd() % 3 == 0) << 11 | (rnd() & 3) << 12 | (u32)xfb << 14 | (rnd() & 3) << 15;
 		//destination : a row stride from tight (or narrower) to wide , sometimes running off the end of ram
-		u32 lb = xfb ? ((w + 1) & ~1u) * 2 : 32 * ((w + 7) / 4);
+		u32 lb = xfb ? ((w + 15) & ~15u) * 2 : 32 * ((w + 7) / 4);
 		u32 stride = rnd() % 4 == 0 ? rnd() & 0x3FF : (lb + 31) / 32 + rnd() % 4;
 		if (big)
 		{

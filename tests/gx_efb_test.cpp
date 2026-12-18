@@ -1,7 +1,8 @@
 //gx sw renderer , efb copies + cpu peek/poke : xfb (yuyv , y scale , gamma , vertical filter , clamp) ,
 //texture copies in every copy format (block tiling , intensity , z source , 2x box downscale) , clear on
-//copy (update masks) , peek/poke format conversion + pe alpha read modes
-//expected values worked out by hand : bt.601 studio range rgb -> ycbcr (white 235/128/128 , red 82/90/240 ,
+//copy (update masks) , peek/poke format conversion + pe alpha read modes , copy sequences a wii made (the ring ,
+//odd x , field modes)
+//expected values worked out by hand (but the wii's copies) : bt.601 studio range rgb -> ycbcr (white 235/128/128 , red 82/90/240 ,
 //blue 41/240/110) , the gx texture block layouts (public texture format descriptions , yagcd)
 #include "unit.h"
 #include "gx_util.h"
@@ -170,7 +171,7 @@ static void t_clear()
 	CHECK_EQ(SW_EFB_Z[3 * SW_EFB_W + 6], 0x111111);
 	//the copy read the old contents
 	CHECK_EQ(g_r32(DST) >> 24, (66 * 0x12 + 129 * 0x34 + 25 * 0x56 + 4224) >> 8);
-	//the width goes up to a multiple of 4 , from the rect's left : 34 wide at 188 clears 188 - 223 , the height doesn't
+	//the width goes up to a multiple of 4 , from the rect's left : 34 wide at 188 clears 188 - 223 , an even height doesn't
 	for (u32 i = 0; i < 3; i++)
 	{
 		st_default();
@@ -203,6 +204,55 @@ static void t_clear()
 	copy(0, 0, 2, 2, 32, XFB | 1 << 11);
 	CHECK_EQ(sw_efb[0], (0x123456u & ~0x3Fu) | 0x10);
 	CHECK_EQ(SW_EFB_Z[0], 0x111111);
+	//the clear's shape , clears of the pin/copy r2 hold-out (rgb exact on a wii) : from x & ~1 ; an odd h clears every
+	//other pixel pair in the last 1 or 2 (bottom clamp) quad rows of its last 16 row tile , the last row below the rect .
+	//the pixels cleared and rows h - 3 .. h at x & ~1 .. + 7 (bit i : pixel i)
+	struct
+	{
+		u32 x, y, w, h, cb, n;
+		u8 row[4];
+	} cl[] = {
+		{ 463, 360, 29, 50, 1, 1600, { 0xFF, 0xFF, 0xFF, 0x00 } },//hr2_9102_0 p0f1
+		{ 580, 460, 38, 22, 0, 880, { 0xFF, 0xFF, 0xFF, 0x00 } },//hr2_9102_0 p0f1
+		{ 98, 348, 49, 8, 0, 416, { 0xFF, 0xFF, 0xFF, 0x00 } },//hr2_9102_0 p0f1
+		{ 198, 368, 11, 9, 1, 96, { 0x33, 0x33, 0x33, 0x33 } },//hr2_9102_0 p0f1
+		{ 30, 338, 79, 45, 1, 3520, { 0x33, 0x33, 0x33, 0x33 } },//hr2_9102_0 p0f1
+		{ 75, 174, 227, 7, 0, 1596, { 0xFF, 0xFF, 0x33, 0x33 } },//hr2_9102_0 p0f1
+		{ 114, 286, 85, 8, 1, 704, { 0xFF, 0xFF, 0xFF, 0x00 } },//hr2_9102_0 p0f1
+		{ 295, 288, 222, 3, 1, 448, { 0xCC, 0xCC, 0xCC, 0xCC } },//hr2_9102_0 p0f1
+		{ 260, 238, 39, 3, 0, 120, { 0xFF, 0xFF, 0x33, 0x33 } },//hr2_9102_0 p0f1
+		{ 533, 182, 67, 28, 0, 1904, { 0xFF, 0xFF, 0xFF, 0x00 } },//hr2_9102_0 p0f1
+		{ 557, 342, 39, 23, 1, 880, { 0xCC, 0xCC, 0xCC, 0xCC } },//hr2_9102_0 p0f2
+		{ 398, 400, 80, 28, 1, 2240, { 0xFF, 0xFF, 0xFF, 0x00 } },//hr2_9102_1 p1f1
+		{ 151, 28, 7, 4, 1, 32, { 0xFF, 0xFF, 0xFF, 0x00 } },//hr2_9102_1 p1f1
+		{ 54, 302, 12, 45, 0, 540, { 0xFF, 0xFF, 0xCC, 0xCC } },//hr2_9102_1 p1f1
+		{ 379, 74, 59, 37, 0, 2220, { 0xFF, 0xFF, 0xCC, 0xCC } },//hr2_9102_2 p2f2
+	};
+	for (auto& c : cl)
+	{
+		st_default();
+		bp(BP_CLEAR_AR, 0xAA);
+		bp(BP_CLEAR_GB, 0xBB << 8 | 0xCC);
+		bp(BP_CLEAR_Z, 0xABCDEF);
+		bp(BP_ZMODE, 1 << 4);
+		copy(c.x, c.y, c.w, c.h, 1280, XFB | c.cb << 1 | 1 << 11);
+		u32 n = 0, nz = 0, x0 = c.x & ~1u;
+		for (u32 y = c.y - 2; y < c.y + c.h + 3 && y < SW_EFB_H; y++)
+			for (u32 x = x0 > 8 ? x0 - 8 : 0; x < x0 + c.w + 12 && x < SW_EFB_W; x++)
+			{
+				n += sw_efb[y * SW_EFB_W + x] == 0xAABBCC;
+				nz += SW_EFB_Z[y * SW_EFB_W + x] == 0xABCDEF;
+			}
+		CHECK_EQ(n, c.n);
+		CHECK_EQ(nz, c.n);
+		for (u32 r = 0; r < 4; r++)
+		{
+			u32 m = 0;
+			for (u32 i = 0; i < 8; i++)
+				m |= (u32)(sw_efb[(c.y + c.h - 3 + r) * SW_EFB_W + x0 + i] == 0xAABBCC) << i;
+			CHECK_EQ(m, c.row[r]);
+		}
+	}
 }
 
 //texel byte offset of (x , y) in a w wide texture , block bw x bh of bsz bytes , bits per texel bpp
@@ -402,6 +452,105 @@ static void t_peek()
 	c->pe.cfg[4] = 0;
 }
 
+//copies a wii made (pin/copy p3 p8 p10 captures) of an efb holding the coordinate pattern (r x , g y , b x >> 8 |
+//(y >> 8) << 2 | 0xA0 , rgb8) , every copy of a frame in order , fnv-1a of the bytes it wrote for the checked ones :
+//the bytes outside the rect from the ring (an earlier copy's tiles , the walk strip by strip) , odd x , field modes
+struct gxt_pcopy
+{
+	u8 frame, chk;
+	u16 x, y, w, h;
+	u32 ctrl, f0, f1, ys, stride, o, n, fnv;
+};
+static const gxt_pcopy gxt_pcopies[] = {
+	{ 0, 0, 0, 0, 16, 16, 0x00063, 0x595000, 0x00015, 256, 256, 0x00000, 1024, 0x00000000 },//p3 a
+	{ 0, 1, 100, 200, 2, 2, 0x00063, 0x595000, 0x00015, 256, 64, 0x00600, 64, 0x4259F225 },//p3 a
+	{ 1, 0, 10, 20, 64, 64, 0x00063, 0x595000, 0x00015, 256, 1024, 0x00000, 16384, 0x00000000 },//p3 k
+	{ 1, 1, 100, 200, 66, 2, 0x00063, 0x595000, 0x00015, 256, 1088, 0x04200, 1088, 0x576C1A05 },//p3 k
+	{ 1, 1, 300, 300, 2, 66, 0x00063, 0x595000, 0x00015, 256, 64, 0x04840, 1088, 0x8C085D85 },//p3 k
+	{ 2, 0, 41, 100, 2, 4, 0x00060, 0x595000, 0x00015, 256, 64, 0x00000, 64, 0x00000000 },//p8 ox
+	{ 2, 0, 171, 100, 3, 4, 0x00060, 0x595000, 0x00015, 256, 64, 0x00240, 64, 0x00000000 },//p8 ox
+	{ 2, 0, 301, 100, 4, 4, 0x00060, 0x595000, 0x00015, 256, 64, 0x00480, 64, 0x00000000 },//p8 ox
+	{ 2, 0, 431, 100, 5, 4, 0x00060, 0x595000, 0x00015, 256, 128, 0x006C0, 128, 0x00000000 },//p8 ox
+	{ 2, 0, 41, 140, 8, 4, 0x00060, 0x595000, 0x00015, 256, 128, 0x00940, 128, 0x00000000 },//p8 ox
+	{ 2, 0, 171, 140, 15, 4, 0x00060, 0x595000, 0x00015, 256, 256, 0x00BC0, 256, 0x00000000 },//p8 ox
+	{ 2, 0, 301, 140, 16, 4, 0x00060, 0x595000, 0x00015, 256, 256, 0x00EC0, 256, 0x00000000 },//p8 ox
+	{ 2, 0, 431, 140, 17, 4, 0x00060, 0x595000, 0x00015, 256, 320, 0x011C0, 320, 0x00000000 },//p8 ox
+	{ 2, 0, 41, 180, 18, 4, 0x00060, 0x595000, 0x00015, 256, 320, 0x01500, 320, 0x00000000 },//p8 ox
+	{ 2, 0, 171, 180, 31, 4, 0x00060, 0x595000, 0x00015, 256, 512, 0x01840, 512, 0x00000000 },//p8 ox
+	{ 2, 0, 301, 180, 32, 4, 0x00060, 0x595000, 0x00015, 256, 512, 0x01C40, 512, 0x00000000 },//p8 ox
+	{ 2, 0, 431, 180, 33, 4, 0x00060, 0x595000, 0x00015, 256, 576, 0x02040, 576, 0x00000000 },//p8 ox
+	{ 2, 0, 41, 220, 34, 4, 0x00060, 0x595000, 0x00015, 256, 576, 0x02480, 576, 0x00000000 },//p8 ox
+	{ 2, 0, 171, 220, 40, 4, 0x00060, 0x595000, 0x00015, 256, 640, 0x028C0, 640, 0x00000000 },//p8 ox
+	{ 2, 0, 301, 220, 47, 4, 0x00060, 0x595000, 0x00015, 256, 768, 0x02D40, 768, 0x00000000 },//p8 ox
+	{ 2, 0, 431, 220, 48, 4, 0x00060, 0x595000, 0x00015, 256, 768, 0x03240, 768, 0x00000000 },//p8 ox
+	{ 2, 1, 41, 260, 49, 4, 0x00060, 0x595000, 0x00015, 256, 832, 0x03740, 832, 0xAFCA81E5 },//p8 ox
+	{ 2, 1, 171, 260, 63, 4, 0x00060, 0x595000, 0x00015, 256, 1024, 0x03C80, 1024, 0x47BE1655 },//p8 ox
+	{ 2, 1, 301, 260, 64, 4, 0x00060, 0x595000, 0x00015, 256, 1024, 0x04280, 1024, 0x47262285 },//p8 ox
+	{ 2, 1, 431, 260, 65, 4, 0x00060, 0x595000, 0x00015, 256, 1088, 0x04880, 1088, 0xCC82D555 },//p8 ox
+	{ 3, 1, 100, 100, 24, 20, 0x04000, 0x595000, 0x00015, 256, 64, 0x00000, 1280, 0x5710A8C7 },//p10 xfb
+	{ 3, 1, 100, 228, 24, 20, 0x04400, 0x595000, 0x00015, 128, 64, 0x00D00, 2496, 0x879B3042 },//p10 xfb
+	{ 3, 1, 100, 300, 24, 20, 0x04400, 0x595000, 0x00015, 200, 64, 0x02380, 1600, 0xC62D6F64 },//p10 xfb
+	{ 3, 1, 200, 100, 24, 20, 0x05000, 0x595000, 0x00015, 256, 64, 0x03300, 0, 0x811C9DC5 },//p10 xfb
+	{ 3, 1, 200, 228, 24, 20, 0x05400, 0x595000, 0x00015, 128, 64, 0x04000, 0, 0x811C9DC5 },//p10 xfb
+	{ 3, 1, 200, 300, 24, 20, 0x05400, 0x595000, 0x00015, 200, 64, 0x05680, 0, 0x811C9DC5 },//p10 xfb
+	{ 3, 1, 300, 100, 24, 20, 0x06000, 0x595000, 0x00015, 256, 64, 0x06600, 640, 0xC872FF4B },//p10 xfb
+	{ 3, 1, 300, 228, 24, 20, 0x06400, 0x595000, 0x00015, 128, 64, 0x07300, 1280, 0x8D488A21 },//p10 xfb
+	{ 3, 1, 300, 300, 24, 20, 0x06400, 0x595000, 0x00015, 200, 64, 0x08980, 832, 0xA67BAFD8 },//p10 xfb
+	{ 3, 1, 400, 100, 24, 20, 0x07000, 0x595000, 0x00015, 256, 64, 0x09900, 640, 0xD13B0D66 },//p10 xfb
+	{ 3, 1, 400, 228, 24, 20, 0x07400, 0x595000, 0x00015, 128, 64, 0x0A600, 1216, 0xFA508D6D },//p10 xfb
+	{ 3, 1, 400, 300, 24, 20, 0x07400, 0x595000, 0x00015, 200, 64, 0x0BC80, 768, 0xB0829EF3 },//p10 xfb
+};
+
+static u32 fnv(u32 pa, u32 n)
+{
+	u32 h = 0x811C9DC5;
+	for (u32 i = 0; i < n; i++)
+		h = (h ^ g_r8(pa + i)) * 0x01000193;
+	return h;
+}
+
+static void t_pin()
+{
+	st_default();
+	for (u32 y = 0; y < SW_EFB_H; y++)
+		for (u32 x = 0; x < SW_EFB_W; x++)
+			put(x, y, (x & 255) << 16 | (y & 255) << 8 | (x >> 8 | (y >> 8) << 2 | 0xA0));
+	g_fill(DST, 0xEE, 0x10000);
+	u32 fr = ~0u, nc = 0;
+	for (const gxt_pcopy& c : gxt_pcopies)
+	{
+		if (c.frame != fr)
+			g_fill(DST, 0xEE, 0x10000);
+		fr = c.frame;
+		bp(BP_COPY_FILTER0, c.f0);
+		bp(BP_COPY_FILTER1, c.f1);
+		bp(BP_COPY_YSCALE, c.ys);
+		bp(BP_COPY_SRC, c.x | c.y << 10);
+		bp(BP_COPY_SIZE, (c.w - 1) | (c.h - 1) << 10);
+		bp(BP_COPY_DST, (DST + c.o) >> 5);
+		bp(BP_COPY_STRIDE, c.stride >> 5);
+		bp(BP_COPY, c.ctrl);
+		gx_be_sw.op(&S, BP_COPY);
+		if (!c.chk)
+			continue;
+		nc++;
+		if (c.n)
+			CHECK_EQ(fnv(DST + c.o, c.n), c.fnv);
+		else//field mode 1 : nothing written
+			for (u32 i = 0; i < c.stride * 40; i++)
+				CHECK_EQ(g_r8(DST + c.o + i), 0xEE);
+		if (&c == &gxt_pcopies[1])
+		{
+			//2x2 at (100 , 200) : pixel (2 , 0) of the block is the 16x16 fill copy's (2 , 0) , rgba8 a r / g b
+			CHECK_EQ(g_r8(DST + c.o + 4), 0xFF);
+			CHECK_EQ(g_r8(DST + c.o + 5), 0x02);
+			CHECK_EQ(g_r8(DST + c.o + 36), 0x00);
+			CHECK_EQ(g_r8(DST + c.o + 37), 0xA0);
+		}
+	}
+	CHECK_EQ(nc, 19);
+}
+
 static int gx_efb_tests()
 {
 	fails = 0;
@@ -415,6 +564,7 @@ static int gx_efb_tests()
 	t_clear();
 	t_tex();
 	t_peek();
+	t_pin();
 	gc_reset(0x80003100);
 	return fails;
 }

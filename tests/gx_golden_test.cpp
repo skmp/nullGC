@@ -154,6 +154,22 @@ static void fog()
 		}
 		gx_be_sw.draw(&S, t, 24);
 	}
+	//a field mask : the fog sees every row . early z bit w/ z off , on , and late z
+	for (u32 k = 0; k < 6; k++)
+	{
+		bp(BP_FIELD_MASK, 1 + (k & 1));
+		bp(BP_PE_CTRL, k < 4 ? 1 << 6 : 0);
+		bp(BP_ZMODE, k < 2 ? 0 : 1 | 3 << 1 | 1 << 4);
+		gx_tri t[16];
+		for (u32 i = 0; i < 16; i++)
+		{
+			f64 x = 400 + rnd() % 200, y = 384 + rnd() % 100;
+			for (u32 j = 0; j < 3; j++)
+				t[i].v[j] = V(x + rnd() % 4096 / 128.0, y + rnd() % 4096 / 128.0, (f32)(rnd() % 64) / 64, (f32)(rnd() % 64) / 64, (f32)(rnd() & 0xFFFFFF));
+			t[i].flags = 0;
+		}
+		gx_be_sw.draw(&S, t, 16);
+	}
 	st_default();
 }
 
@@ -287,6 +303,12 @@ static int t_golden()
 	bp(BP_COPY_SRC, 0 | 64 << 10);
 	bp(BP_COPY_SIZE, 637 | 31 << 10);
 	op(BP_COPY, 1 << 14 | 1 << 11);
+	//an odd h clears its last line only every other pixel pair : y 1 , 63 lines leave line 63 partly , tile row 1
+	//keeps its z store
+	rect(5, 40, 60, 60, 0.6f * 0xFFFFFF);
+	bp(BP_COPY_SRC, 0 | 1 << 10);
+	bp(BP_COPY_SIZE, 63 | 62 << 10);
+	op(BP_COPY, 1 << 14 | 1 << 11);
 	gx_be_sw.sync();
 	//reset , a draw after it
 	gx_be_sw.reset();
@@ -308,6 +330,7 @@ static int t_golden()
 	std::vector<u32> ops;
 	u32 n_mem = 0, n_inexact = 0, n_tmem = 0, n_peek = 0, n_poke = 0, n_zdead_tiles = 0, n_rec = 0, seg_flags = 0, n_init = 0;
 	u32 n_clr = 0;//clears that touched tile 1 , 2
+	u32 n_zd01 = 0;//elided z stores of tile (0 , 1)
 	bool zd_seg = false, zd_copy = false, zd_last = false, end = false;
 	while (gold_next(&g, &r))
 	{
@@ -338,6 +361,7 @@ static int t_golden()
 				n_zdead_tiles += (c.flags & GV_CT_ZDEAD) != 0;
 				n_clr += r.flags == GV_CK_CLEAR && c.t == 2 * GV_TILES_X + 1;
 				zd_last |= (c.flags & GV_CT_ZDEAD) && c.t == 2 * GV_TILES_X + 19;
+				n_zd01 += (c.flags & GV_CT_ZDEAD) && c.t == GV_TILES_X;
 			}
 			break;
 		case GV_CHECK_TMEM:
@@ -384,6 +408,8 @@ static int t_golden()
 	//the clears are a multiple of 4 wide
 	CHECK_EQ(n_clr, 5);
 	CHECK(zd_last);
+	//the odd h clear's tile row 1 is not whole
+	CHECK_EQ(n_zd01, 0);
 	u32 nreset = 0, nfence = 0;
 	for (u32 o : ops)
 	{

@@ -38,7 +38,7 @@ static const u64 buf_size[WG_NB] = {
 	(u64)WG_MAX_PRIMS * sizeof(gx_prim),
 	WG_TL_WORDS * 4,
 	WG_MAX_ST * WG_ST_WORDS * 4,
-	WG_OUT_BYTES,
+	WG_OUT_ALL,
 	WG_PRM_WORDS * 4,
 };
 
