@@ -73,15 +73,20 @@ static void rgba(u32 v, u8* o)
 		o[i] = (u8)(v >> (24 - i * 8));
 }
 
-//s t of a 2 row texgen (q = 1) go out as they are when the vertex has a position and one texcoord and there is one texgen
-//(measured) , else they get multiplied by rcp(1) = 1 - 2^-24 like any other . emboss doesn't . a matrix index in the vertex
-//and one texcoord w/ lit colors weren't tried
+//s t of a 2 row texgen (q = 1) go out as they are when there is one texgen , regular w/o the q row , and no color
+//channel and no color or normal in the vertex (XF_INVTXSPEC bits 0-3 , XF_NUM_COLORS) , else they get multiplied by
+//rcp(1) = 1 - 2^-24 like any other (fit on a wii , not held out) . the vertex's texcoord count , matrix indices and the
+//dual tex post (w/ a q row of 1) don't matter . emboss doesn't
 static u32 tc_rcp1()
 {
-	bool plain = xf_st.ntex == 1 && !d.dual && !(d.tg[0] & TG_STQ) && (gx_xf_reg(XF_INVTXSPEC) & 0xFF) == 0x10;
-	u32 m = 0;
+	u32 tg = d.tg[0];
+	bool plain = gx_xf_reg(XF_NUM_TEXGENS) == 1 && TG_TYPE(tg) == 0 && !(tg & TG_STQ) && !(gx_xf_reg(XF_INVTXSPEC) & 15) && gx_xf_reg(XF_NUM_COLORS) == 0;
+	u32 m = 0, nt = xf_st.ntex, k = 0;
+	for (u32 i = 0; i < nt; i++)
+		k += TG_TYPE(d.tg[i]) == 1;
+	//slots below nt - k show regular paths (an emboss slot's own too) , the last k the embosses (texgen())
 	for (u32 i = 0; i < 8 && !plain; i++)
-		m |= (u32)(TG_TYPE(d.tg[i]) == 0) << i;
+		m |= (u32)(i >= nt || (i < nt - k && TG_TYPE(d.tg[i]) <= 1)) << i;
 	return m;
 }
 
@@ -197,16 +202,17 @@ static f32 lfactor(u32 ctl, const xf_light* lt, const xf_eye* e)
 	f32 p = xl_dot(spot ? l : e->n, lt->dir), v2 = spot ? l2 : e->n2;
 	if (!(p > 0) || (!spot && nl < 0))
 		p = 0;
-	f32 c = xl_mul(p, spot ? rl : e->rn), p2 = xl_mul(p, p), r = xl_rcp(v2);
+	f32 c = xl_mul(p, spot ? rl : e->rn), p2 = xl_mul(p, p);
+	f64 r = xl_rcp(v2);
 	const f32 *a = lt->a, *k = lt->k;
-	f32 num = xl_add(xl_add(a[0], xl_mul(a[1], c)), xl_mul(xl_mul(a[2], p2), r)), den;
+	f32 num = xl_add(xl_add(a[0], xl_mul(a[1], c)), xl_mulw(xl_mul(a[2], p2), r)), den;
 	if (spot)
 		den = xl_add(xl_add(k[0], xl_mul(k[2], l2)), xl_mul(k[1], xl_mul(l2, rl)));
 	else
-		den = xl_add(xl_add(k[0], xl_mul(k[1], c)), xl_mul(xl_mul(k[2], p2), r));
+		den = xl_add(xl_add(k[0], xl_mul(k[1], c)), xl_mulw(xl_mul(k[2], p2), r));
 	if (num < 0)
 		num = 0;
-	return xl_mul(xl_mul(f, num), xl_rcp(den));
+	return xl_mulw(xl_mul(f, num), xl_rcp(den));
 }
 
 //one lighting channel , components [c0 , c1) (rgb : 0-3 , alpha : 3-4) , 8 bits in and out
@@ -271,37 +277,34 @@ static void norm3(f32* v)
 //texgens , after lighting (color texgens use the lit channels)
 //regular : source row through the texture matrix (2 or 3 rows) , then the dual tex post matrix (3 rows ,
 //optionally on the normalized (s t q)) when XF_DUALTEX is on
-//emboss : the source texgen's s t before its post transform (not divided by its q) + the eye space light direction
-//dotted w/ the transformed binormal (s) and tangent (t) , q = 1 , no post transform . one before a regular texgen :
-//something else on a wii , not solved ; color : (r g) / 255 of the 8 bit lit channel , no post
-//transform , approximate (*) : the low bits aren't solved
+//color : (r g) times f32(1 / 255) , cut to 24 bits , q = 1 , no post transform
+//emboss : the k embosses (slot order) come out in the last k slots , every other slot shows its regular path . an
+//emboss slot's own path is its row as a 2 row regular one w/ (a b 1 1) . emboss j : the regular path (before the post)
+//of its source slot , even when that slot shows an emboss , + the eye space light direction dotted w/ the
+//transformed binormal (s) and tangent (t) , q = 1 , no post . its light is the light field of texgen E[0] + j (measured ,
+//docs/hw/GX_PIXEL.md) . not solved : a source that is an emboss's own slot ending up in the last k , nt 8 w/ a
+//regular texgen in slot 7
 static void texgen(const gx_vtx* v, const xf_eye* e, const f32* bt, const f32* tt, const u8 clr[2][4], xf_vert* o)
 {
 	f32* oc = &o->a[XV_T];
 	f32 pre[8 * 3] = {};//before the post transforms
+	u32 nt = xf_st.ntex, emb[8], k = 0;
 	for (u32 i = 0; i < 8 * 3; i++)
 		oc[i] = 0;
-	for (u32 i = 0; i < xf_st.ntex; i++)
+	for (u32 i = 0; i < nt; i++)
 	{
 		u32 tg = d.tg[i];
 		f32* t = &oc[i * 3];
 		u32 ty = TG_TYPE(tg);
 		if (ty == 1)
 		{
-			f32 ld[3];
-			ldir(&d.lt[TG_EMB_LIGHT(tg)], e->pos, ld);
-			f32 r = xl_rsq(xl_dot(ld, ld));
-			const f32* s = &pre[TG_EMB_SRC(tg) * 3];
-			t[0] = xf_add(s[0], xl_mul(xl_dot(ld, bt), r));
-			t[1] = xf_add(s[1], xl_mul(xl_dot(ld, tt), r));
-			t[2] = 1;
-			memcpy(&pre[i * 3], t, 12);
-			continue;
+			emb[k++] = i;
+			tg &= ~(TG_STQ | TG_ABC1);
 		}
 		if (ty == 2 || ty == 3)
 		{
-			t[0] = xf_cut(clr[ty - 2][0] / 255.0);
-			t[1] = xf_cut(clr[ty - 2][1] / 255.0);
+			t[0] = xf_mul((f32)clr[ty - 2][0], 1.0f / 255.0f);
+			t[1] = xf_mul((f32)clr[ty - 2][1], 1.0f / 255.0f);
 			t[2] = 1.0f;
 			memcpy(&pre[i * 3], t, 12);
 			continue;
@@ -317,8 +320,8 @@ static void texgen(const gx_vtx* v, const xf_eye* e, const f32* bt, const f32* t
 			memcpy(in, v->nrm, 12);
 			break;
 		case 2:
-			for (u32 k = 0; k < 3; k++)
-				in[k] = (f32)v->clr[0][k] / 255.0f;
+			for (u32 c = 0; c < 3; c++)
+				in[c] = (f32)v->clr[0][c] / 255.0f;
 			break;
 		case 3:
 			memcpy(in, v->bin, 12);
@@ -353,6 +356,17 @@ static void texgen(const gx_vtx* v, const xf_eye* e, const f32* bt, const f32* t
 			t[1] = row4(pm + 4, q);
 			t[2] = row4(pm + 8, q);
 		}
+	}
+	for (u32 j = 0; j < k; j++)
+	{
+		f32* t = &oc[(nt - k + j) * 3];
+		f32 ld[3];
+		ldir(&d.lt[TG_EMB_LIGHT(d.tg[emb[0] + j])], e->pos, ld);
+		f32 r = xl_rsq(xl_dot(ld, ld));
+		const f32* s = &pre[TG_EMB_SRC(d.tg[emb[j]]) * 3];
+		t[0] = xf_add(s[0], xl_mul(xl_dot(ld, bt), r));
+		t[1] = xf_add(s[1], xl_mul(xl_dot(ld, tt), r));
+		t[2] = 1;
 	}
 }
 
