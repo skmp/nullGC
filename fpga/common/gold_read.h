@@ -86,9 +86,11 @@ struct gold_ctile
 uint32_t gold_ctiles(const gold_rec* r);
 gold_ctile gold_ctile_get(const gold_rec* r, uint32_t i);
 
-//GV_INIT : tile t (color then z , 2048 words) , the tmem image (1mb , guest order)
+//GV_INIT : tile t (color then z , 2048 words) , the tmem image (1mb , guest order) , the copy ring
 const uint32_t* gold_init_tile(const gold_rec* r, uint32_t t);
 const uint8_t* gold_init_tmem(const gold_rec* r);
+//the copy ring (GV_RING_BYTES)
+const uint8_t* gold_init_ring(const gold_rec* r);
 
 //guest ram phys address as COMMANDS.md 3.3 (GUEST_FWD 0 : byte reversed below GUEST_TOP)
 static inline uint32_t gold_guest_phys(uint32_t pa, uint32_t top, bool fwd)

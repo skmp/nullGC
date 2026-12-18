@@ -222,6 +222,66 @@ static void grid()
 	tex_invalidate(&snap);
 }
 
+//repeat / mirror on sizes not a power of 2 , nearest : what a wii read (pin/tex wrap2 , texel coordinate i -> x) . the
+//size - 1 field masks the index : repeat i & (n - 1) , mirror (i & n ? ~i : i) & (n - 1)
+static const struct
+{
+	u32 n, mode;
+	s32 i;
+	u32 x;
+} wrap_np2[] = {
+	{ 5, 1, 3780, 4 },
+	{ 10, 2, 35336, 1 },
+	{ 13, 1, -1407, 0 },
+	{ 13, 2, 524, 0 },
+	{ 20, 2, -13546, 1 },
+	{ 30, 1, -2159, 17 },
+	{ 30, 2, 621, 16 },
+	{ 36, 1, -59263, 1 },
+	{ 36, 2, 18259, 3 },
+	{ 63, 1, -12839, 24 },
+	{ 65, 1, 1186, 0 },
+	{ 65, 2, 508, 0 },
+	{ 96, 2, -1183, 30 },
+	{ 100, 1, -1709, 67 },
+	{ 100, 2, 1858, 33 },
+	{ 127, 1, -13322, 118 },
+	{ 129, 1, 1902, 0 },
+	{ 200, 1, 2801, 193 },
+	{ 257, 2, -2103, 0 },
+	{ 533, 1, 884, 532 },
+	{ 533, 2, -431, 4 },
+	{ 700, 2, -5529, 152 },
+	{ 713, 2, -197, 192 },
+	{ 726, 1, -958, 64 },
+	{ 726, 2, 1427, 580 },
+	{ 768, 1, -50121, 55 },
+	{ 768, 2, -17386, 22 },
+	{ 947, 1, -2388, 672 },
+	{ 1000, 1, 10957, 709 },
+};
+
+static void t_wrap_np2()
+{
+	for (auto& v : wrap_np2)
+	{
+		//n x 1 rgba8 , texel x : r g = x
+		g_fill(TEX, 0, (v.n + 3) / 4 * 64);
+		for (u32 x = 0; x < v.n; x++)
+		{
+			g_w8(TEX + (x >> 2) * 64 + (x & 3) * 2, 255);
+			g_w8(TEX + (x >> 2) * 64 + (x & 3) * 2 + 1, (u8)x);
+			g_w8(TEX + (x >> 2) * 64 + 32 + (x & 3) * 2, (u8)(x >> 8));
+		}
+		tex_invalidate(&snap);
+		mode0 = v.mode;
+		mode1 = 0;
+		map0(TF_RGBA8, v.n, 1);
+		u32 c = quad(T(v.i) + T(0.5), T(0.5));
+		CHECK_EQ((c >> 24) | ((c >> 16) & 255) << 8, v.x);
+	}
+}
+
 static void t_wrap_filter()
 {
 	grid();
@@ -277,12 +337,12 @@ static void t_wrap_filter()
 	CHECK_EQ(quad(T(1), T(1), T(1) - 1), 30u << 24 | 40 << 16 | 2 << 8 | 252);
 }
 
-//8x8 rgba8 , 4 levels , level l solid
-static const u32 lev_c[4] = { 0xFF0000FF, 0x00FF00FF, 0x0000FFFF, 0xFFFFFFFF };
+//8x8 rgba8 , 4 levels , level l solid , + one 1x1 block after them (what a wii reads as level 4)
+static const u32 lev_c[5] = { 0xFF0000FF, 0x00FF00FF, 0x0000FFFF, 0xFFFFFFFF, 0x80402010 };
 static void mips()
 {
 	u32 o = 0, w = 8;
-	for (u32 l = 0; l < 4; l++, w >>= 1)
+	for (u32 l = 0; l < 5; l++, w >>= 1)
 	{
 		u32 n = tex_level_bytes(TF_RGBA8, w ? w : 1, w ? w : 1);
 		u32 v = lev_c[l];
@@ -315,7 +375,10 @@ static void t_lod()
 	CHECK_EQ(quad(0, 0, T(3)), lev_c[2]);//lod 1.58
 	CHECK_EQ(quad(0, 0, T(4)), lev_c[2]);
 	CHECK_EQ(quad(0, 0, T(8)), lev_c[3]);
-	CHECK_EQ(quad(0, 0, T(64)), lev_c[3]);//past the 1x1 level
+	//past the 1x1 level (3) : 1x1 levels , after it up to level max(3 + 1 , 3) , then at the base (pin/tex mip)
+	CHECK_EQ(quad(0, 0, T(16)), lev_c[4]);
+	CHECK_EQ(quad(0, 0, T(32)), lev_c[0]);
+	CHECK_EQ(quad(0, 0, T(64)), lev_c[0]);
 	CHECK_EQ(quad(0, 0, T(0.25)), lev_c[0]);
 	//lod bias +1 / -1 (s2.5)
 	mode0 = MIN(1) | BIAS(32);
@@ -344,7 +407,10 @@ static void t_lod()
 	CHECK_EQ(quad(0, 0, T(3)), 0x007F7FFF);
 	CHECK_EQ(quad(0, 0, T(2), T(2)), lev_c[1]);
 	CHECK_EQ(quad(0, 0, T(2)), lev_c[1]);
-	CHECK_EQ(quad(0, 0, T(16)), lev_c[3]);
+	CHECK_EQ(quad(0, 0, T(8)), lev_c[3]);
+	CHECK_EQ(quad(0, 0, T(16)), lev_c[4]);
+	//lod 3.5 : half of level 3 and the block after it
+	CHECK_EQ(quad(0, 0, T(12)), 0xBF9F8F87u);
 	//lin mip lin (6) , same
 	mode0 = MIN(6);
 	map0(TF_RGBA8, 8, 8);
@@ -507,6 +573,7 @@ static int gx_tex_tests()
 	t_decode();
 	t_hand();
 	t_wrap_filter();
+	t_wrap_np2();
 	t_lod();
 	t_tmem();
 	t_cache();

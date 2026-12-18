@@ -470,16 +470,16 @@ static void t_blend()
 	bp(BP_PE_CTRL, SW_PF_RGB565);
 	rect(0, 0, 4, 4, 0xFF8000FF);
 	CHECK_EQ(px(1, 1), 31u << 11 | 32 << 5);
-	//field mask : bit 0 odd lines only , bit 1 even lines only
+	//field mask : bit 0 even lines only , bit 1 odd lines only (pin/fog on a wii)
 	st_default();
-	bp(BP_FIELD_MASK, 1);
+	bp(BP_FIELD_MASK, 2);
 	rect(0, 0, 4, 4, 0xFFFFFFFF);
 	CHECK_EQ(px(1, 0), 0);
 	CHECK_EQ(px(1, 1), 0xFFFFFF);
 	CHECK_EQ(px(1, 2), 0);
 	CHECK_EQ(px(1, 3), 0xFFFFFF);
 	st_default();
-	bp(BP_FIELD_MASK, 2);
+	bp(BP_FIELD_MASK, 1);
 	rect(0, 0, 4, 4, 0xFFFFFFFF);
 	CHECK_EQ(px(1, 0), 0xFFFFFF);
 	CHECK_EQ(px(1, 1), 0);

@@ -118,9 +118,9 @@ void mdl_isp_prim(mdl* m, u32 pi)
 	for (s32 y = y0; y <= y1; y++, mdl_walk_next(&w))
 	{
 		u32 ly = (u32)(y - Y0);
-		//field mask : bit 1 even rows , bit 0 odd rows
-		if (!(lines & ((y & 1) ? 1 : 2)))
-			continue;
+		//field mask : bit 0 even rows , bit 1 odd rows . it masks the writes only , the fog sees every row (early z
+		//tested there , not updated)
+		bool on = lines >> (y & 1) & 1;
 		u32 lz[32], in = mdl_walk_row(&w, lz);
 		for (s32 x = x0; x <= x1; x++)
 		{
@@ -128,13 +128,15 @@ void mdl_isp_prim(mdl* m, u32 pi)
 				continue;
 			u32 k = ly * 32 + (u32)(x - X0);
 			u64 pb = 1ull << ((ly & 1) * 32 + (u32)(x - X0));
-			if (!(isp & GV_ISP_EARLY))
+			if (!(isp & GV_ISP_EARLY) || !ispz)
 				frows[ly >> 1] |= pb;
+			if (!on && !(ispz && isp & GV_ISP_EARLY))
+				continue;
 			if (ispz)
 			{
 				u32 z = lz[x - X0];
 				u32 zz = z16 ? z & 0xFFFF00 : z;
-				if (m->hk)
+				if (m->hk && on)
 					m->hk->isp_z(m, k, z, zfunc, zupd, z16);
 				bool pass;
 				switch (zfunc)
@@ -166,6 +168,10 @@ void mdl_isp_prim(mdl* m, u32 pi)
 				}
 				if (!pass)
 					continue;
+				if (isp & GV_ISP_EARLY)
+					frows[ly >> 1] |= pb;
+				if (!on)
+					continue;
 				if (zupd)
 				{
 					m->tb_z[k] = zz;
@@ -173,8 +179,6 @@ void mdl_isp_prim(mdl* m, u32 pi)
 				}
 			}
 			rows[ly >> 1] |= pb;
-			if (isp & GV_ISP_EARLY)
-				frows[ly >> 1] |= pb;
 			npx++;
 		}
 	}

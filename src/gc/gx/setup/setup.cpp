@@ -120,6 +120,10 @@ void gx_rs_setup(gx_rs* rs, const gx_snap* st)
 	rs->sc_x0 = (s32)((bp[BP_SCISSOR_TL] >> 12) & 0x7FF) - rs->ofs_x;
 	rs->sc_y1 = (s32)(bp[BP_SCISSOR_BR] & 0x7FF) - rs->ofs_y;
 	rs->sc_x1 = (s32)((bp[BP_SCISSOR_BR] >> 12) & 0x7FF) - rs->ofs_x;
+	rs->by0 = (s32)(bp[BP_SCISSOR_TL] & 0x7FF);
+	rs->bx0 = (s32)((bp[BP_SCISSOR_TL] >> 12) & 0x7FF);
+	rs->by1 = (s32)(bp[BP_SCISSOR_BR] & 0x7FF);
+	rs->bx1 = (s32)((bp[BP_SCISSOR_BR] >> 12) & 0x7FF);
 	if (rs->sc_x0 < 0)
 		rs->sc_x0 = 0;
 	if (rs->sc_y0 < 0)
@@ -305,7 +309,7 @@ bool gx_prim_setup(const gx_rs* rs, const gx_tri* t, gx_prim* p)
 	const gx_svtx* v = t->v;
 	s32 x[3] = { v[0].x, v[1].x, v[2].x }, y[3] = { v[0].y, v[1].y, v[2].y };
 	s32 area = (x[1] - x[0]) * (y[2] - y[0]) - (x[2] - x[0]) * (y[1] - y[0]);
-	if (area == 0)
+	if (area == 0 || gx_su_lost(rs, x, y))
 		return false;
 	s32 mx0 = x[0], mx1 = x[0], my0 = y[0], my1 = y[0];
 	for (u32 k = 1; k < 3; k++)

@@ -1,10 +1,13 @@
 //efb copies (copy module , sw/sw_copy.cpp's model , bit exact) : entry points run by wg_copy (wg_copy.cpp) ,
 //parameters in prm (CP_* word indices) . the source is fb (color in the BP_PE_CTRL format , or z for z24) ,
 //read clamped to the efb , the vertical filter / 2x box / gamma / yuv as in sw_copy.cpp
-//  copy_xfb : one invocation per yuyv pixel pair , lines [line0 , + n) of the output -> outb , packed (pw * 2
-//    bytes a line)
-//  copy_tex : one invocation per texture block , block rows [row0 , + n) -> outb , packed (nbx blocks a row)
-//  copy_clear : the clear color/z on the (efb clamped) source rect , a multiple of 4 wide
+//  copy_grid : one invocation per source grid pixel of the rect -> outb grid (r g b a / y u v a words)
+//  copy_ring : the ring walk over the grid (the pixels outside the rect take the ring's)
+//  copy_xfb : one invocation per yuyv pixel pair from the grid , lines [line0 , + n) of the output -> outb ,
+//    packed (gw * 2 bytes a line)
+//  copy_tex : one invocation per texture block from the grid , block rows [row0 , + n) -> outb , packed
+//  copy_clear : the clear color/z on the (efb clamped) source rect from x & ~1 , a multiple of 4 wide , odd h as
+//    sw_clear_row
 //outb holds guest order bytes (byte i of a line at bits 8 (i & 3) of word i >> 2)
 
 const CP_FMT = 0u;
@@ -20,8 +23,6 @@ const CP_CB = 9u;
 const CP_Z = 10u;
 //xfb
 const CP_S = 11u;
-const CP_PW = 13u;
-const CP_H = 14u;
 const CP_R0 = 15u;//xfb line / texture block row of outb line 0
 const CP_N = 16u;
 //texture
@@ -32,13 +33,27 @@ const CP_BW = 14u;
 const CP_BH = 17u;
 const CP_NBX = 18u;
 const CP_BSZ = 19u;
-//clear (rect in CP_X0..CP_Y1 , efb clamped)
+//clear (CP_X0 from x & ~1 .. CP_Y1 , efb clamped , CP_CB the bottom clamp)
 const CP_CV = 11u;
 const CP_WM = 12u;
 const CP_ZW = 13u;
 const CP_ZV = 14u;
+const CP_CH = 15u;//the rect's h
 const CP_GAM = 20u;//table (1 1.7 , 2 2.2) , 0 none
-const CP_PRM = 21u;
+//the source grid (cw x rh computed , gw x gh walked , rw x rh in the rect)
+const CP_XFB = 21u;
+const CP_FM = 22u;//xfb field mode
+const CP_GW = 23u;
+const CP_GH = 24u;
+const CP_CW = 25u;
+const CP_RW = 26u;
+const CP_RH = 27u;
+const CP_OX = 28u;//the column an odd x doesn't store , else ~0
+const CP_NTY = 29u;
+const CP_PRM = 30u;
+//out words (wg.h WG_OUT_RING , WG_OUT_GRID) : the ring (512 , never cleared) , the grid
+const CP_RING = 1048576u;
+const CP_GRID = 1049088u;
 
 //gamma 1.7 , 2.2 : round (255 (i / 255) ^ (1 / g)) , 4 per word (sw_copy.cpp's tables)
 var<private> cp_gam: array<u32, 128> = array<u32, 128>(
@@ -128,34 +143,14 @@ fn cp_gamma(c: vec4<u32>) -> vec4<u32> {
 	return vec4<u32>(cp_g(gm - 1u, c.x), cp_g(gm - 1u, c.y), cp_g(gm - 1u, c.z), c.w);
 }
 
-//y0 u y1 v of the pixel pair at column x (even) , efb line y
-fn cp_pair(x: u32, y: i32) -> vec4<u32> {
-	let x0 = bitcast<i32>(prm_w(CP_X0)) + i32(x);
-	let l = cp_yuv(cp_gamma(cp_filt(x0 - select(0, 1, x != 0u), y)));
-	let a = cp_yuv(cp_gamma(cp_filt(x0, y)));
-	let b = cp_yuv(cp_gamma(cp_filt(x0 + 1, y)));
-	return vec4<u32>(a.x, (l.y + 2u * a.y + b.y) >> 2u, b.x, (l.z + 2u * a.z + b.z) >> 2u);
+fn cp_pack(c: vec4<u32>) -> u32 {
+	return c.x | (c.y << 8u) | (c.z << 16u) | (c.w << 24u);
+}
+fn cp_unpack(v: u32) -> vec4<u32> {
+	return (vec4<u32>(v) >> vec4<u32>(0u, 8u, 16u, 24u)) & vec4<u32>(255u);
 }
 
-@compute @workgroup_size(64)
-fn copy_xfb(@builtin(global_invocation_id) g: vec3<u32>) {
-	let np = prm_w(CP_PW) >> 1u;
-	if (g.x >= np || g.y >= prm_w(CP_N)) {
-		return;
-	}
-	let h = prm_w(CP_H);
-	let t = (prm_w(CP_R0) + g.y) * prm_w(CP_S);
-	let y0 = bitcast<i32>(prm_w(CP_Y0));
-	let f = t & 255u;
-	var o = cp_pair(g.x * 2u, y0 + i32(min(t >> 8u, h - 1u)));
-	if (f != 0u) {
-		let n = cp_pair(g.x * 2u, y0 + i32(min((t >> 8u) + 1u, h - 1u)));
-		o = (o * (256u - f) + n * f + vec4<u32>(128u)) >> vec4<u32>(8u);
-	}
-	outb[g.y * np + g.x] = o.x | (o.y << 8u) | (o.z << 16u) | (o.w << 24u);
-}
-
-//a color pixel as a texture stores it : filter , gamma , y in r (z : as is)
+//a color pixel as a texture stores it : filter , gamma , y u v (i formats) (z : as is)
 fn cp_tc(x: i32, y: i32) -> vec4<u32> {
 	var c = cp_filt(x, y);
 	if (prm_w(CP_Z) != 0u) {
@@ -163,25 +158,112 @@ fn cp_tc(x: i32, y: i32) -> vec4<u32> {
 	}
 	c = cp_gamma(c);
 	if (prm_w(CP_INT) != 0u) {
-		c.x = cp_yuv(c).x;
+		c = vec4<u32>(cp_yuv(c), c.w);
 	}
 	return c;
 }
 
-//output pixel (ox , oy) of a texture copy
-fn cp_tpx(ox: u32, oy: u32) -> vec4<u32> {
-	let x0 = bitcast<i32>(prm_w(CP_X0));
-	let y0 = bitcast<i32>(prm_w(CP_Y0));
-	if (prm_w(CP_HALF) == 0u) {
-		return cp_tc(x0 + i32(ox), y0 + i32(oy));
+//grid pixel (x , y) : the rect's pixels (+ the column of the last xfb pair)
+@compute @workgroup_size(16, 16)
+fn copy_grid(@builtin(global_invocation_id) g: vec3<u32>) {
+	if (g.x >= prm_w(CP_CW) || g.y >= prm_w(CP_RH)) {
+		return;
 	}
-	let x = x0 + i32(ox) * 2;
-	let y = y0 + i32(oy) * 2;
+	let x = bitcast<i32>(prm_w(CP_X0)) + i32(g.x);
+	let y = bitcast<i32>(prm_w(CP_Y0)) + i32(g.y);
+	var v: vec4<u32>;
+	if (prm_w(CP_XFB) == 0u) {
+		v = cp_tc(x, y);
+	} else if ((g.x & 1u) != 0u) {
+		let c = cp_gamma(cp_filt(x, y));
+		v = vec4<u32>(cp_yuv(c).x, 0u, 0u, c.w);
+	} else {
+		//y u' v' a , u' v' (left + 2 even + odd) >> 2
+		let c = cp_gamma(cp_filt(x, y));
+		let l = cp_yuv(cp_gamma(cp_filt(x - select(0, 1, g.x != 0u), y)));
+		let a = cp_yuv(c);
+		let b = cp_yuv(cp_gamma(cp_filt(x + 1, y)));
+		v = vec4<u32>(a.x, (l.y + 2u * a.y + b.y) >> 2u, (l.z + 2u * a.z + b.z) >> 2u, c.w);
+	}
+	outb[CP_GRID + g.y * prm_w(CP_GW) + g.x] = cp_pack(v);
+}
+
+//the ring walk , one invocation per ring pixel (tile parity , y & 15 , x & 15) : the tiles of its parity in order ,
+//strip major ; a grid pixel in the rect is stored , one outside takes the ring's
+@compute @workgroup_size(64)
+fn copy_ring(@builtin(global_invocation_id) g: vec3<u32>) {
+	let gw = prm_w(CP_GW);
+	let gh = prm_w(CP_GH);
+	let nty = prm_w(CP_NTY);
+	let nt = ((gw + 15u) >> 4u) * nty;
+	let xx = g.x & 15u;
+	let yy = (g.x >> 4u) & 15u;
+	var r = outb[CP_RING + g.x];
+	for (var n = g.x >> 8u; n < nt; n += 2u) {
+		let x = (n / nty) * 16u + xx;
+		let y = (n % nty) * 16u + yy;
+		if (x >= gw || y >= gh) {
+			continue;
+		}
+		let i = CP_GRID + y * gw + x;
+		if (x < prm_w(CP_RW) && y < prm_w(CP_RH) && x != prm_w(CP_OX)) {
+			r = outb[i];
+		} else {
+			outb[i] = r;
+		}
+	}
+	outb[CP_RING + g.x] = r;
+}
+
+fn cp_grid(x: u32, y: u32) -> vec4<u32> {
+	return cp_unpack(outb[CP_GRID + y * prm_w(CP_GW) + x]);
+}
+
+//y0 u y1 v of the pair at column x (even) , grid line y
+fn cp_pair(x: u32, y: u32) -> vec4<u32> {
+	let e = cp_grid(x, y);
+	let o = cp_grid(x + 1u, y);
+	return vec4<u32>(e.x, e.y, o.x, e.z);
+}
+
+@compute @workgroup_size(64)
+fn copy_xfb(@builtin(global_invocation_id) g: vec3<u32>) {
+	let np = prm_w(CP_GW) >> 1u;
+	if (g.x >= np || g.y >= prm_w(CP_N)) {
+		return;
+	}
+	let h = prm_w(CP_RH);
+	//field mode 2 / 3 : the even / odd lines
+	let fm = prm_w(CP_FM);
+	var i = prm_w(CP_R0) + g.y;
+	if (fm != 0u) {
+		i = fm - 2u + i * 2u;
+	}
+	let t = i * prm_w(CP_S);
+	let f = t & 255u;
+	var o = cp_pair(g.x * 2u, min(t >> 8u, h - 1u));
+	if (f != 0u) {
+		let n = cp_pair(g.x * 2u, min((t >> 8u) + 1u, h - 1u));
+		o = (o * (256u - f) + n * f + vec4<u32>(128u)) >> vec4<u32>(8u);
+	}
+	outb[g.y * np + g.x] = o.x | (o.y << 8u) | (o.z << 16u) | (o.w << 24u);
+}
+
+//output pixel (ox , oy) of a texture copy : the grid , the box filter (z : of the 24 bit z , rounded)
+fn cp_tpx(ox: u32, oy: u32) -> vec4<u32> {
+	if (prm_w(CP_HALF) == 0u) {
+		return cp_grid(ox, oy);
+	}
+	let a = cp_grid(ox * 2u, oy * 2u);
+	let b = cp_grid(ox * 2u + 1u, oy * 2u);
+	let c = cp_grid(ox * 2u, oy * 2u + 1u);
+	let d = cp_grid(ox * 2u + 1u, oy * 2u + 1u);
 	if (prm_w(CP_Z) != 0u) {
-		let z = (fb[EFB_PIX + cp_px(x, y)] + fb[EFB_PIX + cp_px(x + 1, y)] + fb[EFB_PIX + cp_px(x, y + 1)] + fb[EFB_PIX + cp_px(x + 1, y + 1)] + 2u) >> 2u;
+		let k = vec3<u32>(16u, 8u, 0u);
+		let z = (dot(a.xyz << k, vec3<u32>(1u)) + dot(b.xyz << k, vec3<u32>(1u)) + dot(c.xyz << k, vec3<u32>(1u)) + dot(d.xyz << k, vec3<u32>(1u)) + 2u) >> 2u;
 		return cp_zc(z);
 	}
-	return (cp_tc(x, y) + cp_tc(x + 1, y) + cp_tc(x, y + 1) + cp_tc(x + 1, y + 1)) >> vec4<u32>(2u);
+	return (a + b + c + d) >> vec4<u32>(2u);
 }
 
 var<private> cp_blk: array<u32, 16>;
@@ -271,6 +353,25 @@ fn copy_clear(@builtin(global_invocation_id) g: vec3<u32>) {
 	let y = prm_w(CP_Y0) + g.y;
 	if (x > prm_w(CP_X1) || y > prm_w(CP_Y1)) {
 		return;
+	}
+	//sw_clear_row : odd h , the last 16 row tile's last 1 or 2 (bottom clamp) quad rows every other pixel pair
+	let h = prm_w(CP_CH);
+	let r = y - prm_w(CP_Y0);
+	if ((h & 1u) == 0u) {
+		if (r >= h) {
+			return;
+		}
+	} else {
+		let lt = (h - 1u) & ~15u;
+		let n = (h - lt + 1u) >> 1u;
+		let k = 1u + prm_w(CP_CB);
+		let nf = select(0u, n - k, n > k);
+		if (r >= lt + 2u * n) {
+			return;
+		}
+		if (r >= lt + 2u * nf && (((g.x >> 1u) ^ (n + k - 1u)) & 1u) != 0u) {
+			return;
+		}
 	}
 	let i = y * EFB_W + x;
 	let wm = prm_w(CP_WM);

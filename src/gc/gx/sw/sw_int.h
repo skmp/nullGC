@@ -32,10 +32,12 @@ struct sw_pe_t
 	u32 wmask;//efb color bits a pixel write may change (color/alpha update , format)
 	bool dsta;
 	u8 dsta_v;
-	u32 lines;//field mask , bit 0 odd lines , bit 1 even
+	u32 lines;//field mask , bit 0 even lines , bit 1 odd
 	gx_fog fog;//setup/fog.h , fog.type 0 : off
 	bool plain;//no fog , blend , logic op , dither : a pixel is its tev color (+ dst alpha) encoded
 };
+//the pixels of a quad on written lines (quads start on even lines : pixels 0 1 even , 2 3 odd)
+#define SW_FIELD_PX(l) (((l) & 1 ? 3u : 0u) | ((l) & 2 ? 12u : 0u))
 
 //fast paths (sw_raster.cpp , the same bits as the generic quads) , on per draw (sw_ds fast) : not
 //--gx-sw-generic , no trace , no test shader
@@ -176,3 +178,29 @@ void sw_par_limits(u32 prims, u32 states);
 
 //BP_COPY : efb -> xfb / texture , clear
 void sw_copy(const gx_snap* st);
+//the copy unit's ring (2 x 16 x 16 x 4 bytes) -> get , then <- set , either 0
+void sw_copy_ring(u8* get, const u8* set);
+#define SW_RING_BYTES 2048
+
+//copy clear , row r of the rect from its y (0 .. h) : 0 none , 1 all , 2 / 3 only the pixel pairs (x - (x0 & ~1)) >> 1
+//even / odd . odd h : 16 row tiles from y , the last one (t rows) as quad rows n = (t + 1) / 2 , the last 2 (bottom
+//clamp) or 1 of them (2 rows each , the last below the rect) every other pair (measured , docs/hw/GX_PIXEL.md)
+static INLINE u32 sw_clear_row(u32 r, u32 h, bool cb)
+{
+	if (!(h & 1))
+		return r < h;
+	u32 lt = (h - 1) & ~15u, n = (h - lt + 1) >> 1, k = cb ? 2 : 1, nf = n > k ? n - k : 0;
+	if (r < lt + 2 * nf)
+		return 1;
+	if (r >= lt + 2 * n)
+		return 0;
+	return 2 + ((n + k - 1) & 1);
+}
+//the rows from y a clear covers whole (all of them unless h is odd)
+static INLINE u32 sw_clear_full(u32 h, bool cb)
+{
+	if (!(h & 1))
+		return h;
+	u32 lt = (h - 1) & ~15u, n = (h - lt + 1) >> 1, k = cb ? 2 : 1;
+	return lt + (n > k ? 2 * (n - k) : 0);
+}

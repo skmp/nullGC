@@ -161,6 +161,14 @@ static void rtri(gx_tri* t, gx_rs* rs)
 	memset(rs, 0, sizeof(*rs));
 	rs->ofs_x = rn(4) ? 342 : (s32)rn(1024) * 2;
 	rs->ofs_y = rn(4) ? 342 : (s32)rn(1024) * 2;
+	if (!rn(8))//the scissor limit (gx_su_lost) : the box over su pixel 1364 , in x or y or both
+	{
+		u32 k = rn(3);
+		if (k != 1)
+			rs->ofs_x = (GX_SC_LIM - (s32)rn(GX_EFB_W)) & ~1;
+		if (k != 0)
+			rs->ofs_y = (GX_SC_LIM - (s32)rn(GX_EFB_H)) & ~1;
+	}
 	rs->sc_x1 = GX_EFB_W - 1;
 	rs->sc_y1 = GX_EFB_H - 1;
 	if (!rn(3))
@@ -170,6 +178,11 @@ static void rtri(gx_tri* t, gx_rs* rs)
 		rs->sc_x1 = rs->sc_x0 + (s32)rn((u32)(GX_EFB_W - rs->sc_x0));
 		rs->sc_y1 = rs->sc_y0 + (s32)rn((u32)(GX_EFB_H - rs->sc_y0));
 	}
+	//the box as set : su pixels
+	rs->bx0 = rs->sc_x0 + rs->ofs_x;
+	rs->by0 = rs->sc_y0 + rs->ofs_y;
+	rs->bx1 = rs->sc_x1 + rs->ofs_x;
+	rs->by1 = rs->sc_y1 + rs->ofs_y;
 	rs->ntex = rn(4) ? rn(3) : rn(9);
 	rs->ncol = rn(3);
 	for (u32 i = 0; i < 16; i++)
@@ -289,7 +302,7 @@ static void rthin(gx_tri* t, gx_rs* rs)
 		}
 }
 
-static u32 su_px, su_tri;
+static u32 su_px, su_tri, su_lost;
 static void cut64(u32 v[2], u32 w)
 {
 	u64 x = (u64)mdl_sx((u64)v[1] << 32 | v[0], w);
@@ -323,6 +336,8 @@ static void fuzz_su(u32 iters)
 		bool ok = gx_prim_setup(&rs, &t, &p);
 		if (mdl_su_prim(&rs, &t, &o) != ok)
 			fail("setup : one drops the triangle");
+		s32 lx[3] = { t.v[0].x, t.v[1].x, t.v[2].x }, ly[3] = { t.v[0].y, t.v[1].y, t.v[2].y };
+		su_lost += gx_su_lost(&rs, lx, ly);
 		if (!ok)
 			continue;
 		su_tri++;
@@ -562,6 +577,10 @@ static void fuzz_fog(u32 iters)
 		}
 		if (!rn(16))
 			st.bp[BP_FOG0 + (rn(2) ? 3 : 0)] &= ~0x7FFFFu;
+		//the exponent range's ends : held at 255 , carries out of it , wraps under 0
+		for (u32 k = 0; k < 4; k += 3)
+			if (!rn(8))
+				st.bp[BP_FOG0 + k] = (st.bp[BP_FOG0 + k] & ~(0xFFu << 11)) | (rn(2) ? rn(24) : 232 + rn(24)) << 11;
 		if (!rn(32))//ze = c or a step off : b a power of 2 , z 0
 		{
 			st.bp[BP_FOG0 + 1] = 0x800000;
@@ -577,6 +596,8 @@ static void fuzz_fog(u32 iters)
 			s32 x = (s32)rn(640), ofs = (s32)rn(1024) * 2;
 			u32 z = rn(2) ? rnd() & 0xFFFFFF : rn(2) ? (f.b << (f.bsh & 15)) + rn(1 << rn(16))
 			                                         : rn(4) * rn(1 << rn(24));
+			if (!rn(16))//den 0
+				z = f.bsh > 23 && !f.b ? rnd() : f.b << f.bsh;
 			z &= 0xFFFFFF;
 			u32 a = gx_fog_factor(&f, x, ofs, z), b = mdl_fog_factor(&f, x, ofs, z);
 			if (a != b)
@@ -744,6 +765,8 @@ static void fuzz_copy(mdl* m, u32 iters)
 		st.bp[BP_BLEND] = rnd() & 0x18;
 		st.bp[BP_ZMODE] = rnd() & 0x10;
 		st.bp[BP_COPY] = rnd() & 0x1CFFB;
+		if (!rn(4))//field mode
+			st.bp[BP_COPY] |= rn(4) << 12;
 		if (tall)
 		{
 			st.bp[BP_COPY_YSCALE] = rn(2) ? 256 : 256 - rn(8);
@@ -763,6 +786,13 @@ static void fuzz_copy(mdl* m, u32 iters)
 		for (u32 y = 0; y < SW_EFB_H; y++)
 			for (u32 x = 0; x < SW_EFB_W; x++)
 				ne += sw_efb[y * SW_EFB_W + x] != mdl_efb_rd(m, x, y, false) || SW_EFB_Z[y * SW_EFB_W + x] != mdl_efb_rd(m, x, y, true);
+		u8 ring[SW_RING_BYTES];
+		sw_copy_ring(ring, 0);
+		if (memcmp(ring, m->cring, sizeof(ring)))
+		{
+			nb++;
+			memcpy(m->cring, ring, sizeof(ring));
+		}
 		if (nb || ne)
 		{
 			char e[200];
@@ -789,8 +819,9 @@ u32 mdl_fuzz(u32 iters, u32 seed, bool verbose)
 	rs = 0x9E3779B97F4A7C15ull ^ seed;
 	fuzz_su(iters * 50);
 	u32 fs = fails;
-	printf("gx_model fuzz: setup : %u triangles , %u pixels , divides : covered %llu + %llu in two passes , uncovered %llu + %llu\n", su_tri, su_px,
-	       (unsigned long long)mdl_ms.div[0][0], (unsigned long long)mdl_ms.div[0][1], (unsigned long long)mdl_ms.div[1][0], (unsigned long long)mdl_ms.div[1][1]);
+	printf("gx_model fuzz: setup : %u triangles (%u lost at the scissor limit) , %u pixels , divides : covered %llu + %llu in two passes , uncovered %llu + %llu\n",
+	       su_tri, su_lost, su_px, (unsigned long long)mdl_ms.div[0][0], (unsigned long long)mdl_ms.div[0][1], (unsigned long long)mdl_ms.div[1][0],
+	       (unsigned long long)mdl_ms.div[1][1]);
 	fuzz_tev(iters * 16);
 	u32 fv = fails - fs;
 	fuzz_fog(iters * 64);

@@ -24,7 +24,8 @@
 //  truncated (3 like 2 , not measured) . the lod is clamped to [min_lod , max_lod] (BP_TX_MODE1 , 1/16ths) for the
 //  levels only
 //  levels : level n is max(w>>n,1) x max(h>>n,1) , right after level n-1 in ram . the cache decodes up to
-//  ceil(max_lod) or the 1x1 level , whichever comes first
+//  ceil(max_lod) or the 1x1 level (preloaded) / level 10 (ram) , whichever comes first ; ram levels past the 1x1 one
+//  are 1x1 levels where a wii reads them (tex_nlev)
 //  texels : coords are level 0 texels w/ GX_TC_FRAC bits , level n uses them >> n ; nearest : floor ,
 //  linear : the 4 texels around (s-0.5 , t-0.5) , 6 bit weights , lerp in s then in t , each truncated to 8 bits .
 //  mirrored + mip linear : the next level's position halves after the mirroring (rounds the other way there)
@@ -265,14 +266,6 @@ static u32 key_hash(const u32* k)
 	return (h ^ (h >> 16)) & (TEX_HASH - 1);
 }
 
-static u32 ilog2(u32 v)
-{
-	u32 r = 0;
-	while (v >>= 1)
-		r++;
-	return r;
-}
-
 //decodes the image a key describes
 static tex_img* img_make(const u32* k)
 {
@@ -303,15 +296,21 @@ static tex_img* img_make(const u32* k)
 	s.a = k[K_A];
 	s.b = k[K_B];
 	im->lo = s.a & GX_PA_MASK;
-	u32 tl = k[K_TLUT] & 0xFFFFF, tf = k[K_TLUT] >> 20;
+	u32 tl = k[K_TLUT] & 0xFFFFF, tf = k[K_TLUT] >> 20, end = s.a;
 	for (u32 l = 0; l < im->nlev; l++)
 	{
-		im->la[l] = s.a;
-		im->lb[l] = s.b;
-		tex_dec_level(fmt, &s, im->lw[l], im->lh[l], tf, tl, im->px + im->lofs[l] * 4);
 		u32 sz = tex_level_bytes(fmt, im->lw[l], im->lh[l]);
+		tex_src v = s;
+		if (!s.tmem && tex_lvl_base(l, w, h))
+			v.a = k[K_A];
+		im->la[l] = v.a;
+		im->lb[l] = v.b;
+		tex_dec_level(fmt, &v, im->lw[l], im->lh[l], tf, tl, im->px + im->lofs[l] * 4);
 		if (!s.tmem)
+		{
 			s.a += sz;
+			end = v.a + sz > end ? v.a + sz : end;
+		}
 		else if (fmt == TF_RGBA8)
 		{
 			//preloaded mips : rgba8 levels keep the ar/gb split , both halves move on
@@ -326,7 +325,7 @@ static tex_img* img_make(const u32* k)
 			s.a = t;
 		}
 	}
-	im->hi = s.tmem ? im->lo : (s.a & GX_PA_MASK);
+	im->hi = s.tmem ? im->lo : (end & GX_PA_MASK);
 	if (tex_ram_read_hook && !s.tmem)
 		tex_ram_read_hook(im->lo, im->hi);
 	im->cost = tex_img_cost(fmt, w, h, im->nlev);
@@ -400,13 +399,7 @@ static void map_setup(tex_map* m, const gx_snap* st, u32 n)
 	m->maxlod = (m1 >> 8) & 0xFF;
 	u32 fmt = (i0 >> 20) & 15;
 	u32 w = (i0 & 0x3FF) + 1, h = ((i0 >> 10) & 0x3FF) + 1;
-	u32 nlev = 1;
-	if (m->min & 3)
-	{
-		u32 top = ilog2(w > h ? w : h);
-		u32 ml = ((u32)m->maxlod + 15) >> 4;
-		nlev = (ml < top ? ml : top) + 1;
-	}
+	u32 nlev = tex_nlev(m->min, (u32)m->maxlod, w, h, (i1 >> 21) & 1);
 	u32 k[K_N];
 	if ((i1 >> 21) & 1)
 	{
@@ -460,22 +453,25 @@ static INLINE s32 quad_lod(const tex_map* m, const s32 st[4][2])
 	return (e - GX_TC_FRAC - 1) * 32 + (s32)(((u64)r << 5) >> e) + m->bias;
 }
 
-//i mod p
-static INLINE u32 imod(s32 i, u32 p)
-{
-	return (p & (p - 1)) ? (u32)(((s64)i % p + p) % p) : (u32)i & (p - 1);
-}
-
 static INLINE u32 wrap(s32 i, u32 n, u32 mode)
 {
-	if (mode == 1 || mode == 2)
-	{
-		u32 p = mode == 2 ? n * 2 : n;
-		u32 r = imod(i, p);
-		return r < n ? r : p - 1 - r;
-	}
+	if (mode == 1)
+		return (u32)i & (n - 1);
+	if (mode == 2)
+		return ((u32)i & n ? ~(u32)i : (u32)i) & (n - 1);
 	return i < 0 ? 0 : (u32)i >= n ? n - 1
 	                               : (u32)i;
+}
+
+//the second texel of a linear pair , a = wrap(i , n , mode)
+static INLINE u32 wrap1(s32 i, u32 a, u32 n, u32 mode)
+{
+	if (mode == 1)
+		return a == n - 1 ? 0 : a + 1;
+	if (mode == 2)
+		return (u32)i & n ? (a ? a - 1 : 0) : a == n - 1 ? a
+		                                                 : a + 1;
+	return wrap(i + 1, n, mode);
 }
 
 //the levels and filter of a quad sample
@@ -517,7 +513,7 @@ static INLINE s32 lin_pos(s32 s, u32 l)
 //the same at level l + 1 , blended w/ l : halved after the mirroring . n : level l's size
 static INLINE s32 lin_next(s32 s, u32 l, u32 n, u32 mode)
 {
-	if (mode == 2 && imod(s >> (l + GX_TC_FRAC), n * 2) >= n)
+	if (mode == 2 && (u32)(s >> (l + GX_TC_FRAC)) & n)
 		return -((32 - lin_pos(s, l)) >> 1);
 	return lin_pos(s, l + 1);
 }
@@ -542,9 +538,9 @@ static INLINE void level_pos(const tex_map* m, const tex_img* im, const lsel* ls
 	o->fu = u & 63;
 	o->fv = v & 63;
 	o->x[0] = wrap(u >> 6, w, m->wrap_s);
-	o->x[1] = wrap((u >> 6) + 1, w, m->wrap_s);
+	o->x[1] = wrap1(u >> 6, o->x[0], w, m->wrap_s);
 	o->y[0] = wrap(v >> 6, h, m->wrap_t);
-	o->y[1] = wrap((v >> 6) + 1, h, m->wrap_t);
+	o->y[1] = wrap1(v >> 6, o->y[0], h, m->wrap_t);
 }
 
 //one filtered texel
@@ -610,7 +606,7 @@ void tex_touch(const tex_ctx* t, u32 map)
 bool tex_map_flat(const tex_ctx* t, u32 map)
 {
 	const tex_map* m = &t->map[map & 7];
-	return !m->ok || m->key[K_WH] == (1 | 1 << 16);
+	return !m->ok || (m->key[K_WH] == (1 | 1 << 16) && m->key[K_NLEV] == 1);
 }
 
 void tex_copy(tex_ctx* d, const tex_ctx* s)

@@ -77,22 +77,24 @@ void mdl_tex_setup(mdl_map* mp, const gx_snap* st, u32 n, const mdl* m)
 	mp->maxlod = (m1 >> 8) & 0xFF;
 	mp->fmt = (i0 >> 20) & 15;
 	u32 w = (i0 & 0x3FF) + 1, h = ((i0 >> 10) & 0x3FF) + 1;
+	mp->tmem = (i1 >> 21) & 1;
+	//levels : to ceil(max lod) , preloaded to the 1x1 one (top) , ram to level 10 (past top : 1x1 levels , tex_nlev)
+	u32 top = ilog2(w > h ? w : h);
 	mp->nlev = 1;
 	if (mp->min & 3)
 	{
-		u32 top = ilog2(w > h ? w : h), ml = ((u32)mp->maxlod + 15) >> 4;
-		mp->nlev = (ml < top ? ml : top) + 1;
+		u32 ml = ((u32)mp->maxlod + 15) >> 4, last = mp->tmem ? top : MDL_LEVELS - 1;
+		mp->nlev = (ml < last ? ml : last) + 1;
 	}
-	mp->tmem = (i1 >> 21) & 1;
 	mp->ok = fmt_ok(mp->fmt);
 	if (fmt_ci(mp->fmt))
 	{
 		mp->tlut = 0x80000 + ((tl & 0x3FF) << 9);
 		mp->tlut_fmt = (tl >> 10) & 3;
 	}
-	//level walk as img_make : ram levels follow each other , preloaded rgba8 keeps the ar / gb split , other
-	//preloaded levels alternate even / odd
-	u32 a = mp->tmem ? (i1 & 0x7FFF) << 5 : ((i3 & 0xFFFFFF) << 5) & MDL_PA_MASK;
+	//level walk as img_make : ram levels follow each other (past the 1x1 one and past level max(top + 1 , 3) : at the
+	//base address) , preloaded rgba8 keeps the ar / gb split , other preloaded levels alternate even / odd
+	u32 a = mp->tmem ? (i1 & 0x7FFF) << 5 : ((i3 & 0xFFFFFF) << 5) & MDL_PA_MASK, a0 = a;
 	u32 b = mp->tmem ? (i2 & 0x7FFF) << 5 : 0;
 	for (u32 l = 0; l < mp->nlev; l++)
 	{
@@ -102,7 +104,7 @@ void mdl_tex_setup(mdl_map* mp, const gx_snap* st, u32 n, const mdl* m)
 		u32 sz = level_bytes(mp->fmt, v->w, v->h);
 		if (!mp->tmem)
 		{
-			v->a = a & MDL_PA_MASK;
+			v->a = (l > top + 1 && l > 3 ? a0 : a) & MDL_PA_MASK;
 			v->ok = mdl_ram_ok(m, v->a, sz);
 			a += sz;
 		}
@@ -384,19 +386,30 @@ static s32 quad_lod(const mdl_map* mp, const s32 st[4][2])
 	return mdl_clampi((e - GX_TC_FRAC - 1) * 32 + (s32)(((u64)r << 5) >> e) + mp->bias, -1, 320);
 }
 
-//a texel index , the second one's + 1 is in it already (it has to come before the saturation) . 11 bits : signed and
-//saturated to clamp , the low ones to repeat and mirror 2^n sizes . other sizes (our choice , not measured) : a modulo
+//a texel index , 11 bits : signed and saturated to clamp , and w/ n - 1 (any size , measured) for repeat and mirror
+//(mirror : flipped when i & n)
 static INLINE u32 wrap(s32 i, u32 n, u32 mode)
 {
-	if (mode == 1 || mode == 2)
-	{
-		u32 p = mode == 2 ? n * 2 : n;
-		u32 r = (p & (p - 1)) ? (u32)(((s64)i % p + p) % p) : cutu((u32)i, 11) & (p - 1);
-		return r < n ? r : p - 1 - r;
-	}
+	u32 u = cutu((u32)i, 11);
+	if (mode == 1)
+		return u & (n - 1);
+	if (mode == 2)
+		return (u & n ? ~u : u) & (n - 1);
 	i = mdl_clampi(i, -1024, 1023);
 	return i < 0 ? 0 : (u32)i >= n ? n - 1
 	                               : (u32)i;
+}
+
+//the second texel of a linear pair from the first (a = wrap(i , n , mode)) : + 1 , 0 after n - 1 (repeat) , - 1 down to
+//0 where mirror flipped , n - 1 stays (mirror , our choice) ; clamp : i + 1 before the saturation
+static INLINE u32 wrap1(s32 i, u32 a, u32 n, u32 mode)
+{
+	if (mode == 1)
+		return a == n - 1 ? 0 : a + 1;
+	if (mode == 2)
+		return cutu((u32)i, 11) & n ? (a ? a - 1 : 0) : a == n - 1 ? a
+		                                                           : a + 1;
+	return wrap(i + 1, n, mode);
 }
 
 //linear : level 0 coordinate (s17.6 , 24 bits signed , the filter doesn't see the lowest bit of s17.7) -> level l's first
@@ -409,8 +422,7 @@ static INLINE s32 lin_pos(s32 s, u32 l)
 static INLINE s32 lin_next(s32 s, u32 l, u32 n, u32 mode)
 {
 	s32 i = s >> (l + TX_FRAC);
-	//mirrored : wrap gives another texel than repeat over 2n
-	if (mode == 2 && wrap(i, n, 2) != wrap(i, n * 2, 1))
+	if (mode == 2 && cutu((u32)i, 11) & n)
 		return -((32 - lin_pos(s, l)) >> 1);
 	return lin_pos(s, l + 1);
 }
@@ -436,8 +448,8 @@ static void texel(mdl* m, const mdl_map* mp, u32 l0, u32 k, s32 s, s32 t, bool l
 	s32 u = k ? lin_next(s, l0, mp->l[l0].w, mp->wrap_s) : lin_pos(s, l);
 	s32 v = k ? lin_next(t, l0, mp->l[l0].h, mp->wrap_t) : lin_pos(t, l);
 	u32 fu = u & 63, fv = v & 63;
-	u32 x0 = wrap(u >> 6, w, mp->wrap_s), x1 = wrap((u >> 6) + 1, w, mp->wrap_s);
-	u32 y0 = wrap(v >> 6, h, mp->wrap_t), y1 = wrap((v >> 6) + 1, h, mp->wrap_t);
+	u32 x0 = wrap(u >> 6, w, mp->wrap_s), x1 = wrap1(u >> 6, x0, w, mp->wrap_s);
+	u32 y0 = wrap(v >> 6, h, mp->wrap_t), y1 = wrap1(v >> 6, y0, h, mp->wrap_t);
 	fetch(m, mp, l, x0, y0, p[0]);
 	fetch(m, mp, l, x1, y0, p[1]);
 	fetch(m, mp, l, x0, y1, p[2]);

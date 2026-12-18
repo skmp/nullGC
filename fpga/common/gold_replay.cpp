@@ -159,7 +159,7 @@ int main(int argc, char** argv)
 		switch (r.type)
 		{
 		case GV_INIT: {
-			if (r.n != GV_TILES * 2048 + TEX_TMEM_SIZE / 4)
+			if (r.n != GV_TILES * 2048 + TEX_TMEM_SIZE / 4 + GV_RING_BYTES / 4)
 			{
 				bad("bad INIT");
 				break;
@@ -179,6 +179,7 @@ int main(int argc, char** argv)
 			const u8* tm = gold_init_tmem(&r);
 			for (u32 i = 0; i < TEX_TMEM_SIZE / 4; i++)
 				tex_tmem[i] = (u32)tm[i * 4] << 24 | (u32)tm[i * 4 + 1] << 16 | (u32)tm[i * 4 + 2] << 8 | tm[i * 4 + 3];
+			sw_copy_ring(0, gold_init_ring(&r));
 			init = true;
 			break;
 		}

@@ -37,7 +37,7 @@ void tex_sample(const tex_ctx* t, u32 map, const s32 st[4][2], u32 mask, u8 out[
 //map's image , drop the cache) w/o reading it , so skipping a sample whose texels nobody uses keeps the cache
 //(and what a later sample sees) as it was
 void tex_touch(const tex_ctx* t, u32 map);
-//the map gives the same texel for every coordinate : not a usable map (samples read 0) or 1x1 (one level , any
+//the map gives the same texel for every coordinate : not a usable map (samples read 0) or 1x1 w/o mips (one level , any
 //wrap/filter/lod reads texel 0 : nearest wraps every index to 0 , linear's 4 taps are that texel , each lerp's
 //weights sum to 2^6 , (v 2^6) >> 6 = v) . from the regs alone , no decode
 bool tex_map_flat(const tex_ctx* t, u32 map);

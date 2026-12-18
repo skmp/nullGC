@@ -573,8 +573,13 @@ static bool copy_range(const gx_snap* st, u32* lo, u32* hi)
 		u32 s = (ctrl >> 10) & 1 ? bp[BP_COPY_YSCALE] & 0x1FF : 256;
 		if (!s)
 			s = 256;
-		u32 oh = (h - 1) * 256 / s + 1;
-		end = dst + (u64)(oh - 1) * stride + ((w + 1) & ~1u) * 2;
+		u32 oh = (h - 1) * 256 / s + 1, fm = (ctrl >> 12) & 3;
+		//field mode : 1 none , 2 / 3 every other line
+		oh = fm == 1 ? 0 : fm ? (oh + 3 - fm) >> 1
+		                      : oh;
+		if (!oh)
+			return false;
+		end = dst + (u64)(oh - 1) * stride + ((w + 15) & ~15u) * 2;
 	}
 	else
 	{
@@ -622,7 +627,7 @@ static void check_tmem(u32 a, u32 n)
 //recording starts : the efb , tmem , and the ram textures the sw cache holds
 static void start()
 {
-	rec(GV_INIT, 0, GV_TILES * 2048 + TEX_TMEM_SIZE / 4);
+	rec(GV_INIT, 0, GV_TILES * 2048 + TEX_TMEM_SIZE / 4 + GV_RING_BYTES / 4);
 	for (u32 t = 0; t < GV_TILES; t++)
 		put_tile(t);
 	for (u32 i = 0; i < TEX_TMEM_SIZE / 4; i++)
@@ -630,6 +635,9 @@ static void start()
 		u32 v = tex_tmem[i];
 		put(v >> 24 | (v >> 8 & 0xFF00) | (v << 8 & 0xFF0000) | v << 24);
 	}
+	u8 ring[GV_RING_BYTES];
+	sw_copy_ring(ring, 0);
+	put_bytes(ring, GV_RING_BYTES);
 	for (u32 i = 0; i < g_nlive; i++)
 	{
 		u32 lo = g_live[i].lo, hi = g_live[i].hi;
@@ -763,11 +771,14 @@ void sw_gold_op(const gx_snap* st, u32 reg, bool post)
 		{
 			if (!g_rec)
 				return;
-			//ZDEAD : the copy clears z w/o reading it (a multiple of 4 columns , copy_clear)
+			//ZDEAD : the copy clears z w/o reading it (copy_clear : from x & ~1 , a multiple of 4 columns , the rows
+			//it clears whole)
 			s32 zr[4];
 			bool zd = (ctrl >> 11) & 1 && (bp[BP_ZMODE] >> 4) & 1 && sw_fmt(st) != SW_PF_Z24;
-			s32 x0 = (s32)(bp[BP_COPY_SRC] & 0x3FF), y0 = (s32)((bp[BP_COPY_SRC] >> 10) & 0x3FF);
-			s32 x1 = x0 + (s32)((bp[BP_COPY_SIZE] & 0x3FF) | 3), y1 = y0 + (s32)((bp[BP_COPY_SIZE] >> 10) & 0x3FF);
+			s32 x0 = (s32)(bp[BP_COPY_SRC] & 0x3FE), y0 = (s32)((bp[BP_COPY_SRC] >> 10) & 0x3FF);
+			u32 fr = sw_clear_full(((bp[BP_COPY_SIZE] >> 10) & 0x3FF) + 1, (ctrl >> 1) & 1);
+			s32 x1 = x0 + (s32)((bp[BP_COPY_SIZE] & 0x3FF) | 3), y1 = y0 + (s32)fr - 1;
+			zd = zd && fr;
 			zr[0] = x0 < SW_EFB_W - 1 ? x0 : SW_EFB_W - 1;
 			zr[1] = y0 < SW_EFB_H - 1 ? y0 : SW_EFB_H - 1;
 			zr[2] = x1 < SW_EFB_W - 1 ? x1 : SW_EFB_W - 1;
