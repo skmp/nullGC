@@ -77,6 +77,7 @@ struct gx_quad
 {
 	s32 x, y;//efb coordinates of pixel 0 , both even
 	u32 mask;//covered pixels , bit i
+	u32 sm;//rgb565_z16 w/ multisampling : covered samples , bit 3 i + k
 	u32 z[4];//24 bit , interpolated window z (clamped)
 	u32 zf[6];//z for the fog (setup/fog.h , gx_fz_set) , only used w/ fog
 	s32 clr[2][4][4];//[chan][pixel][r g b a] , 0-255 (rasterized lit colors)

@@ -434,4 +434,28 @@ static INLINE s32 mdl_clampi(s32 v, s32 lo, s32 hi)
 }
 //efb pixel formats (BP_PE_CTRL bits 0-2) , decode / encode as the pe
 void mdl_efb_dec(u32 fmt, u32 v, u8 c[4]);
+//BP_ZMODE function
+static INLINE bool mdl_ztest(u32 func, u32 z, u32 old)
+{
+	switch (func)
+	{
+	case 0:
+		return false;
+	case 1:
+		return z < old;
+	case 2:
+		return z == old;
+	case 3:
+		return z <= old;
+	case 4:
+		return z > old;
+	case 5:
+		return z != old;
+	case 6:
+		return z >= old;
+	default:
+		return true;
+	}
+}
+
 u32 mdl_efb_enc(u32 fmt, const u8 c[4]);

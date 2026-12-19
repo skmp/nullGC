@@ -5,6 +5,7 @@
 //format (6/5 bit channels widened by bit replication , narrowed by truncation) ; the alpha a peek returns
 //comes from PE_CFG alpha read (pe 0x08 bits 0-1) : 0 reads 0x00 , 1 reads 0xFF , 2/3 the pixel's alpha
 //(255 in formats w/o one) . z : the 24 bit z word . pokes write the pixel as is (no z test , blend or masks)
+//rgb565_z16 (gx_efb.h) : a peek hangs a wii (measured twice) ; here pixel (x , y < 264) , sample 0 (*) , a poke writes all 3
 #include "sw_int.h"
 #include "gc/gx/gx_cp.h"
 #include "gc/gc_context.h"
@@ -89,9 +90,10 @@ static void sw_draw(const gx_snap* st, const gx_tri* t, u32 n)
 	if (sw_gold)
 		sw_gold_draw(st, t, n);
 	u32 k = 0;
+	//rgb565_z16 : a pixel's words are in other tiles' (gx_efb.h) , drawn serially after what is queued
 	if (sw_par)
 	{
-		k = sw_par_draw(st, t, n);
+		k = sw_ds0.pe.z16 ? 0 : sw_par_draw(st, t, n);
 		if (k == n)
 			return;
 		sw_wait();
@@ -137,12 +139,32 @@ static void sw_sync()
 		sw_gold_sync();
 }
 
+//rgb565_z16 : the word of sample 0 of pixel (x , y) as a 565 / z16 word , set : all 3 samples to v
+static u32 sw_f2_px(u32 x, u32 y, bool z, const u32* set)
+{
+	if (y >= GX_F2_H)
+		return 0;
+	u32* w = (z ? SW_EFB_Z : sw_efb) + gx_f2_idx(x, y);
+	u32 s[3];
+	if (set)
+	{
+		u32 v[3] = { *set & 0xFFFF, *set & 0xFFFF, *set & 0xFFFF };
+		gx_f2_set(w, v);
+		return 0;
+	}
+	gx_f2_get(w, s);
+	return s[0];
+}
+
 static u32 sw_peek(u32 x, u32 y, bool z)
 {
 	if (x >= SW_EFB_W || y >= SW_EFB_H)
 		return 0;
 	sw_wait();
 	u32 i = y * SW_EFB_W + x;
+	bool f2 = sw_fmt(&gx_bp) == SW_PF_RGB565;
+	if (f2 && z)
+		return sw_f2_px(x, y, true, 0);
 	if (z)
 	{
 		if (sw_trc)
@@ -152,7 +174,7 @@ static u32 sw_peek(u32 x, u32 y, bool z)
 		return SW_EFB_Z[i];
 	}
 	u8 c[4];
-	sw_efb_dec(sw_fmt(&gx_bp), sw_efb[i], c);
+	sw_efb_dec(sw_fmt(&gx_bp), f2 ? sw_f2_px(x, y, false, 0) : sw_efb[i], c);
 	u32 ar = gc_ctx()->pe.cfg[4] & 3;
 	u32 a = ar == 0 ? 0 : ar == 1 ? 255
 	                              : c[3];
@@ -172,6 +194,13 @@ static void sw_poke(u32 x, u32 y, bool z, u32 v)
 	u32 i = y * SW_EFB_W + x;
 	if (sw_trc)
 		sw_trc_efb(x, y, z, true, v);
+	if (sw_fmt(&gx_bp) == SW_PF_RGB565)
+	{
+		u8 c[4] = { (u8)(v >> 16), (u8)(v >> 8), (u8)v, (u8)(v >> 24) };
+		u32 e = z ? v : sw_efb_enc(SW_PF_RGB565, c);
+		sw_f2_px(x, y, z, &e);
+		return;
+	}
 	if (z)
 	{
 		if (sw_gold)

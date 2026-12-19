@@ -272,6 +272,12 @@ bool mdl_su_prim(const gx_rs* rs, const gx_tri* t, gx_prim* p)
 	x1 = fdiv12(x1 - 6) - rs->ofs_x;
 	y0 = fdiv12(y0 + 5) - rs->ofs_y;
 	y1 = fdiv12(y1 - 6) - rs->ofs_y;
+	//multisampling : 1 px wider (the samples reach 1/4 px past a pixel)
+	if (rs->aa)
+	{
+		x0--, y0--;
+		x1++, y1++;
+	}
 	p->x0 = x0 > rs->sc_x0 ? x0 : rs->sc_x0;
 	p->y0 = y0 > rs->sc_y0 ? y0 : rs->sc_y0;
 	p->x1 = x1 < rs->sc_x1 ? x1 : rs->sc_x1;

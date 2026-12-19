@@ -284,6 +284,42 @@ BP 0x41 bit 11, the subtract bit in public lists, does nothing.
         else : it = R[n & 1][y & 15][x & 15]
     then the box filter on the grid , the format's bits ; xfb bytes y0 u y1 v = E.y E.u' O.y E.v' , then the y scale
 
+## EFB formats
+
+BP 0x43 bits 0-2 pick the pixel format, bits 3-5 the z format. Format 0 (RGB8_Z24) and 1 (RGBA6_Z24) ignore the z format and keep 24 bit z. Format 2 (RGB565_Z16) has 3 samples a pixel, 16 bits each, for colour and for z:
+
+    lines      : 264 (0 .. 263) , the 640 x 528 word space holds 640 x 264 x 3 samples
+    word       : row 2 (y & ~1) + 2 ((x >> 5) & 1) + (x & 1) , column 64 (x >> 6) + 4 ((x & 31) >> 1) + 2 ((y ^ x >> 5) & 1)
+                 and the next column ; even = s1[7:0] << 16 | s0 , odd = s2 << 8 | s1[15:8]
+    color      : 565 , truncated ; read back by bit replication ; dither : 6 bit channels add bayer m = 0 2 / 3 1 ,
+                 5 bit ones 2 m + ((x >> 1 ^ y >> 1) & 1) , then v + t - (v >> (8 - k)) , k the bits
+    z format f : 0  z >> 8
+                 1-3  (eb , emax , base) = (2 , 3 , 9) (3 , 7 , 10) (4 , 12 , 11) ; e = min(leading 1s of z , emax) ;
+                      e << (16 - eb) | (z >> max(base - min(e , emax - 1) , 0)) & (2^(16 - eb) - 1)
+                 4-7  ~(format f - 4) & 0xFFFF
+                 the z test compares the stored values
+    copy       : r g b = ((p1 c0 + p2 c1 + t0 c2 + t1 c3 + t2 c4 + n0 c5 + n1 c6) >> 6) & 511 , at most 255 , no rounding ;
+                 p n t the lines above , below and this one , digits the samples ; alpha 255
+    clear      : on line pairs from y & ~1 . both lines of a pair get what the even line's old samples give : the
+                 colour , and each sample's z where the z test passes , z in the z format
+    multisample: BP 0x00 bit 9 . sample k of pixel (x , y) is byte k of BP 1 + (x & 1) + 2 (y & 1) , x in bits 0-3 ,
+                 y in bits 4-7 , 1/12 px ; an odd coordinate takes v , an even one 12 - v . a sample is covered when
+                 it is inside the triangle (top-left rule) and the triangle visits the pixel : some point of the 1/12
+                 grid from lo to 11 is inside , lo 0 for an odd coordinate , 1 for an even one . the colour is the
+                 pixel center's
+    peek       : a peek in format 2 hangs the Wii
+
+All formats:
+
+    z copy     : format 3 (Z24) reads the z words as r = z[23:16] , g = z[15:8] , b = z[7:0] , a = 255 , then the
+                 color path : filter , clamps , gamma , the box per byte , bits 4-6 the format ; bit 3 does nothing and
+                 there is no y u v (codes 1 3 9 10 12 store I8 , IA8 , I8 , IA4 , RGB565 of those bytes)
+    z clear    : only with the z test and update bits set and where the clear z passes the test ; z off writes no z
+
+How it was measured: Wii round 4 (z16 and aa), frames fitted on one set and checked on held-out frames and on a verifier's own frames. With this build, held-out z16 frames: 0 wrong bytes in the bytes the rule covers (before, 64,662 to 1,307,768 a frame). The only differences left are z peeks (the PE item above) and the line above line 0. The AA held-out frames: 0 wrong of 1,146,880, 92,800 and 337,920 bytes on the rule rows (before 21,402, 48,768 and 337,920). The verifier frames: 0 wrong of 2,017,280, 1,056,768 and 1,456,384 (z16), and 0 of 999,040, 798,336 and 337,920 (aa). Colour taps from samples that differ were in the verifier set.
+
+Not measured, a choice in nullGC: the z of each sample of a multisampled pixel (the pixel center's), lines 264 and up (not drawn, copies clamp to 263), the line above line 0 without the top clamp (the nearest). A format 2 peek returns sample 0, a poke writes all 3 samples.
+
 ## Open
 
 - An emboss whose source slot shows an emboss, and 8 texgens with a regular one in slot 7 moved by an emboss (every other vertex of the draw is wrong, by vertex order, not pixel x).
@@ -293,5 +329,7 @@ BP 0x41 bit 11, the subtract bit in public lists, does nothing.
 - The first draw after an indirect map moves can read the previous map's texel on the Wii (a cache or timing effect). The arithmetic of exponents up to 63 and the final wrap match.
 - Line and point offsets with range bias or cylindrical wrap; light denominators that are denormal or exactly 0.
 - The scissor limit's x side.
-- RGB565 and z copies, y scale above 256, copies from an odd y, odd heights with a vertical filter (a stale line buffer), texture copies from an odd x (partly), the ring's contents at power on, antialiasing, 16 bit z.
+- y scale above 256, copies from an odd y, odd heights with a vertical filter (a stale line buffer), texture copies from an odd x (partly), the ring's contents at power on.
+- In EFB format 2: the line above line 0 for a vertical filter without the top clamp, lines 264 and up, the z of the samples of a multisampled edge pixel, the colour of edge pixels on a gradient, sample positions outside 1/12 .. 11/12, and the sample pattern with multisampling off. A peek in format 2 hangs the Wii. See EFB formats.
+- The z peek format (PE 0x08 bit 2). That belongs to the PE section, not to the EFB formats.
 - A bump source in TEV stage 0 puts quads in other places on the Wii. nullGC does not.

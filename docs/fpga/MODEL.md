@@ -176,6 +176,11 @@ Each width was also made one bit smaller, one at a time (54 changes, 2000 rounds
 - Palette RAM is modelled as reads of the TMEM image. That is exact, because TMEM cannot change inside a
   segment, but it has no fill timing.
 - The aperture's AUTOINC, the FENCE write-back and the IRQ are not modelled (no visible bits).
+- EFB format 2 (RGB565_Z16) is not modelled the way the Wii stores it (docs/hw/GX_PIXEL.md, EFB formats): 3
+  samples a pixel in a layout across tiles, the compressed z formats, multisampling, the 7 tap copy filter and the
+  line pair clear. The model keeps one 565 color and the top 16 bits of z a pixel. The PE and copy fuzz leave format
+  2 out. Z copies (the z words through the color path) and the z test of a clear are modelled; a clear whose z
+  function is not "always" writes its tiles directly instead of lazily.
 
 ## 4. Timing model
 

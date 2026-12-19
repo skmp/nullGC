@@ -5,6 +5,7 @@
 #include "gc/gx/tev/tev.h"
 #include "gc/gx/setup/setup.h"
 #include "gc/gx/setup/fog.h"
+#include "gc/gx/gx_efb.h"
 
 //sw renderer internals (raster sw_raster.cpp , pe sw_pe.cpp , efb copies sw_copy.cpp , glue sw.cpp)
 
@@ -24,7 +25,10 @@ extern tex_ctx* sw_tex;
 struct sw_pe_t
 {
 	u32 fmt;//SW_PF_*
-	bool z16;//rgb565_z16 : 16 bit z
+	bool z16;//rgb565_z16 : 3 samples a pixel , 16 bit z (gx_efb.h)
+	bool aa;//z16 + BP_GENMODE bit 9 : multisampling , a coverage per sample (sw_raster.cpp)
+	u32 zf;//BP_PE_CTRL bits 3-5 , the z16 compression (gx_zcomp)
+	s8 aa_pos[4][3][2];//sample k of a pixel w/ odd x (bit 0) , odd y (bit 1) : x y in 1/12 px from its top left
 	bool zen, zupd, early;
 	u32 zfunc;
 	bool blend, logic, dither;
