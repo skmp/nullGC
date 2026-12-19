@@ -273,8 +273,18 @@ BP 0x41 bit 11, the subtract bit in public lists, does nothing.
                             0 .. n - 3 full , n - 2 and n - 1 only pairs with p + n + 1 even ; clamp off : quad rows
                             0 .. n - 2 full , n - 1 only pairs with p + n even . quad row n - 1's second line is
                             the line below the rect . z the same
+                   odd y , even h , n = h / 2 : never lines y and y + h - 1 ; h >= 18 : y + 1 .. y + h - 2 ;
+                            h <= 16 , clamp off : y + 1 .. y + h - 2 full , y + h - 1 and y + h pairs with p + n
+                            even ; clamp on : y + 1 .. y + h - 4 full , y + h - 3 and y + h - 2 pairs with p + n + 1
+                            even (h = 2 : y - 1 and y)
 
     odd x        : read from x & ~1
+    odd h filter : ts = (h - 1) & ~15 , n = (h - ts + 1) / 2 , j = px - x' ; ct cb top / bottom clamp
+                   row ts above : line y + ts - 2 when cb and not (ct and ts = 0)
+                   last row below : ct and ts = 0 : itself ; else n even , j & 15 in 0 1 4 5 8 9 , (j & ~1) + 5 < w :
+                            efb (x' + j + 4 , y + ts - 2 (cb) or y + ts - 1) ; texture copies with n = 8 : pair 0
+                            of a strip only when ts = 0 , or ts = 16 in strip 0
+    texture write: 16 px strips left to right , each strip's block rows top to bottom , the last write stays
     grid         : texture  nbx bw x nby bh (x 2 with the box filter) , xfb  (w + 15) & ~15 x h
     grid pixel   : texture  r g b a after filter and gamma , y u v a for I formats without bit 3
                    xfb      even (y , u' , v' , a) , odd (y , 0 , 0 , a)
@@ -293,5 +303,5 @@ BP 0x41 bit 11, the subtract bit in public lists, does nothing.
 - The first draw after an indirect map moves can read the previous map's texel on the Wii (a cache or timing effect). The arithmetic of exponents up to 63 and the final wrap match.
 - Line and point offsets with range bias or cylindrical wrap; light denominators that are denormal or exactly 0.
 - The scissor limit's x side.
-- RGB565 and z copies, y scale above 256, copies from an odd y, odd heights with a vertical filter (a stale line buffer), texture copies from an odd x (partly), the ring's contents at power on, antialiasing, 16 bit z.
+- RGB565 and z copies, y scale above 256, copies from an odd y, odd heights with a vertical filter past the rule (a few bytes), the filter's line -1 (a line buffer, pair order unknown) and line 528 (undefined), texture copies from an odd x (partly), the ring's contents at power on, antialiasing, 16 bit z.
 - A bump source in TEV stage 0 puts quads in other places on the Wii. nullGC does not.

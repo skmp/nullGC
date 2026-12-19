@@ -55,6 +55,7 @@ enum
 #define CP_ZW CP_PW
 #define CP_ZV CP_H
 #define CP_CH CP_R0
+#define CP_CY CP_N
 
 static WGPUComputePipeline p_grid, p_ring, p_xfb, p_tex, p_clear;
 static u8* buf;
@@ -92,8 +93,9 @@ bool wg_copy_out(u32 pa, u32 n, u32* ofs)
 	return true;
 }
 
-//lines [0 , n) of lb bytes : dispatches (chunks of the out buffer) , readback , guest ram (+ tc for textures)
-static void run(WGPUComputePipeline p, u32* prm, u32 dst, u32 stride, u32 lb, u32 n, u32 gx, bool tex)
+//lines [0 , n) of lb bytes : dispatches (chunks of the out buffer) , readback , guest ram (+ tc for textures , sb : a
+//texture strip's bytes)
+static void run(WGPUComputePipeline p, u32* prm, u32 dst, u32 stride, u32 lb, u32 n, u32 gx, bool tex, u32 sb = 0)
 {
 	u32 per = WG_OUT_BYTES / lb;
 	if (per > 65535)
@@ -110,10 +112,16 @@ static void run(WGPUComputePipeline p, u32* prm, u32 dst, u32 stride, u32 lb, u3
 		wg_read(WG_B_OUT, 0, buf, k * lb);
 		o_r0 = r0;
 		o_n = k;
+		//texture rows narrower than the stride apart : in 16 pixel wide strips (sb bytes) , each top to bottom , the
+		//last write stays (sw_copy.cpp ; strips run per chunk)
+		for (u32 s0 = 0; tex && stride < lb && s0 < lb; s0 += sb)
+			for (u32 i = 0; i < k; i++)
+				g_copy_in(dst + (r0 + i) * stride + s0, buf + i * lb + s0, lb - s0 < sb ? lb - s0 : sb);
 		for (u32 i = 0; i < k; i++)
 		{
 			u32 pa = dst + (r0 + i) * stride;
-			g_copy_in(pa, buf + i * lb, lb);
+			if (!tex || stride >= lb)
+				g_copy_in(pa, buf + i * lb, lb);
 			if (tex)
 				wg_tc_ram_written(pa, lb);
 		}
@@ -227,7 +235,7 @@ static void copy_tex(const gx_snap* st, u32 ctrl, u32* prm)
 	prm[CP_BH] = bh;
 	prm[CP_NBX] = nbx;
 	prm[CP_BSZ] = bsz;
-	run(p_tex, prm, dst, stride, nbx * bsz, n, (nbx + 63) / 64, true);
+	run(p_tex, prm, dst, stride, nbx * bsz, n, (nbx + 63) / 64, true, (bw < 16 ? 16 / bw : 1) * bsz);
 }
 
 static u32 clampu(s32 v, s32 hi)
@@ -245,12 +253,14 @@ static void copy_clear(const gx_snap* st, u32* prm)
 	                                                             : 0xFFFFFF;
 	u32 am = fmt == SW_PF_RGBA6 ? 0x3F : 0;
 	u32 bm = bp[BP_BLEND];
-	//from x & ~1 , a multiple of 4 wide , odd h : one more row , sw_clear_row's shape
-	u32 h = prm[CP_Y1] - prm[CP_Y0] + 1;
+	//from x & ~1 , a multiple of 4 wide , odd h : one more row , odd y : one above and below , sw_clear_row's shape
+	u32 h = prm[CP_Y1] - prm[CP_Y0] + 1, oy = prm[CP_Y0] & 1;
 	prm[CP_X1] = clampu((s32)((prm[CP_X0] & ~1u) + ((prm[CP_X1] - prm[CP_X0]) | 3)), GX_EFB_W - 1);
 	prm[CP_X0] &= ~1u;
-	prm[CP_Y1] = clampu((s32)(prm[CP_Y1] + (h & 1)), GX_EFB_H - 1);
+	prm[CP_Y1] = clampu((s32)(prm[CP_Y1] + ((h & 1) | oy)), GX_EFB_H - 1);
 	prm[CP_CH] = h;
+	prm[CP_CY] = prm[CP_Y0];
+	prm[CP_Y0] -= oy;
 	if (prm[CP_X0] >= GX_EFB_W || prm[CP_Y0] >= GX_EFB_H)
 		return;
 	prm[CP_CV] = sw_efb_enc(fmt, c);

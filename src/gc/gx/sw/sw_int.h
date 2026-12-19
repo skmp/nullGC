@@ -182,25 +182,38 @@ void sw_copy(const gx_snap* st);
 void sw_copy_ring(u8* get, const u8* set);
 #define SW_RING_BYTES 2048
 
-//copy clear , row r of the rect from its y (0 .. h) : 0 none , 1 all , 2 / 3 only the pixel pairs (x - (x0 & ~1)) >> 1
+//copy clear , row r of the rect from its y (-1 .. h) : 0 none , 1 all , 2 / 3 only the pixel pairs (x - (x0 & ~1)) >> 1
 //even / odd . odd h : 16 row tiles from y , the last one (t rows) as quad rows n = (t + 1) / 2 , the last 2 (bottom
-//clamp) or 1 of them (2 rows each , the last below the rect) every other pair (measured , docs/hw/GX_PIXEL.md)
-static INLINE u32 sw_clear_row(u32 r, u32 h, bool cb)
+//clamp) or 1 of them (2 rows each , the last below the rect) every other pair . odd y (oy) , even h : not row 0 and
+//row h - 1 , n = h / 2 , h <= 16 : rows h - 1 h (h - 3 h - 2 w/ the bottom clamp , -1 0 for h 2) the pairs p w/
+//p + n (+ 1) even (measured , docs/hw/GX_PIXEL.md) . odd y w/ an odd h blocks a wii's gp , as even y
+static INLINE u32 sw_clear_row(s32 r, u32 h, bool cb, bool oy)
 {
+	if (oy && !(h & 1))
+	{
+		s32 e = (s32)h - (h <= 16 ? cb ? 3 : 1 : 1), n = (s32)h >> 1;
+		if (r >= 1 && r < e)
+			return 1;
+		if (h > 16 || r < e || r > e + 1)
+			return 0;
+		return 2 + ((n + cb) & 1);
+	}
+	if (r < 0)
+		return 0;
 	if (!(h & 1))
-		return r < h;
+		return (u32)r < h;
 	u32 lt = (h - 1) & ~15u, n = (h - lt + 1) >> 1, k = cb ? 2 : 1, nf = n > k ? n - k : 0;
-	if (r < lt + 2 * nf)
+	if ((u32)r < lt + 2 * nf)
 		return 1;
-	if (r >= lt + 2 * n)
+	if ((u32)r >= lt + 2 * n)
 		return 0;
 	return 2 + ((n + k - 1) & 1);
 }
-//the rows from y a clear covers whole (all of them unless h is odd)
-static INLINE u32 sw_clear_full(u32 h, bool cb)
+//the rows from y a clear covers whole (all of them unless h is odd ; odd y , even h : none from y)
+static INLINE u32 sw_clear_full(u32 h, bool cb, bool oy)
 {
 	if (!(h & 1))
-		return h;
+		return oy ? 0 : h;
 	u32 lt = (h - 1) & ~15u, n = (h - lt + 1) >> 1, k = cb ? 2 : 1;
 	return lt + (n > k ? 2 * (n - k) : 0);
 }

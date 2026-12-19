@@ -6,8 +6,8 @@
 //  copy_xfb : one invocation per yuyv pixel pair from the grid , lines [line0 , + n) of the output -> outb ,
 //    packed (gw * 2 bytes a line)
 //  copy_tex : one invocation per texture block from the grid , block rows [row0 , + n) -> outb , packed
-//  copy_clear : the clear color/z on the (efb clamped) source rect from x & ~1 , a multiple of 4 wide , odd h as
-//    sw_clear_row
+//  copy_clear : the clear color/z on the (efb clamped) source rect from x & ~1 , a multiple of 4 wide , odd h / odd
+//    y as sw_clear_row
 //outb holds guest order bytes (byte i of a line at bits 8 (i & 3) of word i >> 2)
 
 const CP_FMT = 0u;
@@ -39,6 +39,7 @@ const CP_WM = 12u;
 const CP_ZW = 13u;
 const CP_ZV = 14u;
 const CP_CH = 15u;//the rect's h
+const CP_CY = 16u;//the rect's y (CP_Y0 : the first row , y - 1 for an odd y)
 const CP_GAM = 20u;//table (1 1.7 , 2 2.2) , 0 none
 //the source grid (cw x rh computed , gw x gh walked , rw x rh in the rect)
 const CP_XFB = 21u;
@@ -107,17 +108,39 @@ fn cp_filt(x: i32, y: i32) -> vec4<u32> {
 	if (prm_w(CP_Z) != 0u) {
 		return cp_zc(fb[EFB_PIX + cp_px(x, y)]);
 	}
+	let y0 = bitcast<i32>(prm_w(CP_Y0));
+	let y1 = bitcast<i32>(prm_w(CP_Y1));
+	let cb = prm_w(CP_CB) != 0u;
 	var yp = y - 1;
 	var yn = y + 1;
-	if (prm_w(CP_CT) != 0u && yp < bitcast<i32>(prm_w(CP_Y0))) {
-		yp = bitcast<i32>(prm_w(CP_Y0));
+	var xn = x;
+	if (prm_w(CP_CT) != 0u && yp < y0) {
+		yp = y0;
 	}
-	if (prm_w(CP_CB) != 0u && yn > bitcast<i32>(prm_w(CP_Y1))) {
-		yn = bitcast<i32>(prm_w(CP_Y1));
+	if (cb && yn > y1) {
+		yn = y1;
+	}
+	//odd h w/ a vertical filter , the stale line buffer (sw_copy.cpp filt_lines , stale_col)
+	let h = y1 - y0 + 1;
+	if ((h & 1) != 0 && (prm_w(CP_WP) != 0u || prm_w(CP_WN) != 0u)) {
+		let ts = (h - 1) & ~15;
+		let n = (h - ts + 1) >> 1u;
+		let t0 = prm_w(CP_CT) != 0u && ts == 0;
+		let j = x - bitcast<i32>(prm_w(CP_X0));
+		if (y == y0 + ts && cb && !t0) {
+			yp = y - 2;
+		}
+		if (y == y1 && t0) {
+			yn = y;
+		} else if (y == y1 && (n & 1) == 0 && (j & 15) < 10 && (j & 2) == 0 && (j & ~1) + 5 < i32(prm_w(CP_CW)) &&
+		           (n != 8 || (j & 15) >= 2 || prm_w(CP_XFB) != 0u || ts == 0 || (ts == 16 && j < 16))) {
+			yn = y0 + ts - select(1, 2, cb);
+			xn = x + 4;
+		}
 	}
 	let p = cp_src(x, yp);
 	let c = cp_src(x, y);
-	let n = cp_src(x, yn);
+	let n = cp_src(xn, yn);
 	let v = min(((p * prm_w(CP_WP) + c * prm_w(CP_WC) + n * prm_w(CP_WN)) >> vec4<u32>(6u)) & vec4<u32>(511u), vec4<u32>(255u));
 	return vec4<u32>(v.xyz, c.w);
 }
@@ -354,10 +377,19 @@ fn copy_clear(@builtin(global_invocation_id) g: vec3<u32>) {
 	if (x > prm_w(CP_X1) || y > prm_w(CP_Y1)) {
 		return;
 	}
-	//sw_clear_row : odd h , the last 16 row tile's last 1 or 2 (bottom clamp) quad rows every other pixel pair
+	//sw_clear_row : odd h , the last 16 row tile's last 1 or 2 (bottom clamp) quad rows every other pixel pair ; odd y ,
+	//even h : not rows 0 and h - 1 , h <= 16 2 rows from h - 1 (h - 3 w/ the bottom clamp) every other pair
 	let h = prm_w(CP_CH);
-	let r = y - prm_w(CP_Y0);
-	if ((h & 1u) == 0u) {
+	let r = y - prm_w(CP_CY);
+	if ((prm_w(CP_CY) & 1u) != 0u && (h & 1u) == 0u) {
+		let ri = i32(y) - i32(prm_w(CP_CY));
+		let e = i32(h) - select(1, 3, h <= 16u && prm_w(CP_CB) != 0u);
+		if (ri < 1 || ri >= e) {
+			if (h > 16u || ri < e || ri > e + 1 || (((g.x >> 1u) ^ ((h >> 1u) + prm_w(CP_CB))) & 1u) != 0u) {
+				return;
+			}
+		}
+	} else if ((h & 1u) == 0u) {
 		if (r >= h) {
 			return;
 		}

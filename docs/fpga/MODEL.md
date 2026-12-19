@@ -53,7 +53,7 @@ separately a clock for when it would have them. The timing never changes a bit.
 | TEV | `mdl_tev.cpp` | 6.9 | indirect offsets, 16 stages, z texture, alpha test. Every stage with a texture samples |
 | fog factor | `mdl_fog.cpp` | 6.9 | one factor a quad, the 256 x 16 reciprocal ROM, 10 bit signed exponents |
 | PE | `mdl_tsp.cpp` | 6.6 | late z for PEZ prims, fog blend, blend / logic, destination alpha, dither, format encode, WMASK merge into the tile buffer |
-| copy unit | `mdl_copy.cpp` | 7.3, 9.2 | EFB to XFB / texture from the SDRAM tiles with pending clears applied; vertical filter, gamma, y u v, the source grid through the 2 KB ring, box filter, y scale, field mode, odd x, every copy format; drops the texture cache lines it wrote; clears (whole tiles become pending state, partial tiles are written in SDRAM) |
+| copy unit | `mdl_copy.cpp` | 7.3, 9.2 | EFB to XFB / texture from the SDRAM tiles with pending clears applied; vertical filter (the stale lines of odd heights), gamma, y u v, the source grid through the 2 KB ring, box filter, y scale, field mode, odd x, every copy format, texture blocks in 16 pixel strips; drops the texture cache lines it wrote; clears, odd y too (whole tiles become pending state, partial tiles are written in SDRAM) |
 | harness | `gx_model.cpp` | - | reads the vectors (`fpga/common/gold_read`), drives the model, compares, prints |
 | fuzz | `mdl_fuzz.cpp` | - | section 3.3 |
 
