@@ -29,6 +29,11 @@ From the vertex to the copied image: the transform unit's arithmetic, lighting, 
 | mip levels past the 1x1 one, up to 10 | exact, held out | nearest 0 of 479,976 px (was 275,184), linear 0 of 483,168 (was 347,592); a third set 0 of 206,304 and 0 of 213,024 (were 162,792 and 197,568) |
 | lod of coordinates that wrap at +-2^17 texels | exact, held out | 0 of 958,464 px, as before; with small textures 0 of 860,672 (was 388,096) |
 | CMPR colors | exact, held out | 0 of 262,144 texels, as before |
+| TLUT loads and lookups (lines, or-ed base, counts), CI4/CI8/CI14X2 | exact, held out | 0 px in 6 frames of random loads and reads (were 587,854); CI decode 0 in 3 frames (were 146,790) |
+| TLUT format 3 | exact, held out (1:1 nearest) | 0 px in 3 frames (were 73,151) |
+| preload types 0-3 (nibble order) | exact, held out, I4 to RGBA8 | 0 px but RGBA8 G and B after type 0-2 preloads (odd lines not written, unknown): 86,007 of 12 frames are those (were 437,067 in all) |
+| RAM mip chains of any size, I4 to RGBA8 | exact, held out (nearest) | 0 px in 6 frames (were 553,008); a mixed set 0 nearest, 3,604 px with mip linear on sizes not a power of 2 (were 249,902) |
+| an EFB copy over a cached texture | exact for fully cached 64x64 textures, held out | 0 px in 3 frames (were 24,576); 0 of 49,152 x 3 texels (were 9,200, 9,196, 9,202); a partly cached one 1,808 (was 2,288), not modeled |
 | scissor limit (su pixel 1364), y side | exact, held out | 0 of 4,278 triangles (was 3,750 px wrong); a third set 0 of 1,245 (was 3,610 px) |
 | scissor limit, x side | **not known** | 10,984 of 675,840 px of the scenes it was studied with, and 477 of 675,838 of a scene of both sides (was 561), as before |
 | denormal and 0 positions and texture coordinates, w = 0 and q = 0 at a vertex, a q plane of 0 | exact, held out | 1 of 30,263 px, one texel of a perspective tile, as before |
@@ -167,13 +172,16 @@ Given the s17.7 texel coordinates of a 2x2 quad:
 - log2 is piecewise linear, in 1/32. The bias is added, then a negative lod selects the magnification filter. The min and max lod apply after that choice.
 - Bilinear: 6 bit weights, first in s, then in t, each result truncated to 8 bits.
 - Mip nearest rounds the lod. Mip linear blends with a 5 bit weight and truncates.
-- Levels past the 1x1 one (top) up to 10 are read: level L is a 1x1 level, texel 0 of one block, at the end of level top plus L - top - 1 blocks while L <= max(top + 1, 3), else at the texture's base address. Levels 11 and up read stale texture cache lines on the Wii; nullGC reads level 10 there. Preloaded textures stop at the 1x1 level (not measured).
+- RAM mip chains (I4 to RGBA8, any size) are laid out from the lowest set bit of the level 0 size in blocks; levels of sizes that are not a power of 2 overlap and their rows can be closer than the level is wide (GX_PIXEL.md). For powers of 2 that is the usual chain, and levels past the 1x1 one (top) up to 10 are 1x1 levels, texel 0 of one block, at the end of level top plus L - top - 1 blocks while L <= max(top + 1, 3), else at the texture's base address. Levels 11 and up read stale texture cache lines on the Wii; nullGC reads level 10 there. Preloaded textures stop at the 1x1 level (not measured).
 - A coordinate that wraps at +-2^17 texels makes the lod jump, the differences are not wrap aware. Most quads across the wrap reach the max lod, so the size of the jump was not measured.
 - With mirrored wrap, bilinear and mip linear, the position in the smaller level is halved after the mirroring.
 - Repeat and mirror use the size - 1 field as a mask, any size: repeat `i & (n - 1)`, mirror `(i & n ? ~i : i) & (n - 1)`. Bilinear's second texel b: mirror going back (`i & n`) gives max(a - 1, 0), otherwise a + 1; repeat at a = n - 1 gives 0 for sizes that are a power of 2. Repeat at n - 1 with other sizes, and a + 1 = n, read past the texture: what the Wii reads there depends on the memory after it (19,323 px of the held-out set, left out). nullGC takes 0 and n - 1 there. Of the rest the rule leaves 4,312 of 158,901 held-out px unexplained, nullGC 4,297, the scenes the rule was made with 2,802 of 141,548.
 - CMPR: 2/3 a + 1/3 b as `(5 a + 3 b) >> 3`, the 3 color mode `(a + b) >> 1`, on the 8 bit expanded endpoints. nullGC already did this.
 
-Only RGBA8 and CMPR textures in RAM were measured.
+Only RGBA8 and CMPR textures in RAM were measured for the filter. Every format was decoded 1:1 (RAM and preloaded), with the TLUTs, the preload types and the mip chains of GX_PIXEL.md "Texture memory".
+
+- TLUT memory is the odd half of TMEM as 16384 lines of one entry each; a TLUT load is seen by the next draw without BP 0x66. Preloads and TLUT loads write the same TMEM lines the texture cache uses (the cache tags stay valid, BP 0x66 restores them).
+- An EFB copy (texture or XFB) does not touch the texture cache: a texture cached before the copy shows its old texels until BP 0x66. nullGC keeps whole textures cached, so it does this for textures that fit their map's cache regions and drops bigger ones at a copy (a choice: opengx's FBO demo copies over 256x256 and 640x480 textures in 32 KB regions every frame and samples them without BP 0x66).
 
 ## TEV
 
@@ -306,6 +314,9 @@ Not measured, so nullGC's behavior is a choice:
 - the field mask's effect on early z: nullGC tests masked lines and does not update them. Field mask 0 writes no line.
 - what bilinear reads past the size of a texture that is not a power of 2 (it changes from one session to the next), and the second texel of repeat at n - 1 there. nullGC takes texel 0 and n - 1. The other 4,312 and 4,453 px of the held-out sets repeat exactly when the same stream is sent again; their whole 2x2 footprint comes from another texture of the scene, as if the texture cache aliased. Not modeled.
 - mip levels 11 and up (the Wii reads stale texture cache lines), and levels past the 1x1 one of preloaded textures.
+- CI and CMPR mip chains (they differ from the rule above on the Wii), preloaded chains, mip linear between levels of sizes that are not a power of 2 (3,604 px).
+- the preload count width, the destination wrap near 0x7FFE0 / 0xFFFE0, odd destinations of types 0-2, the class of CI4 and CMPR (nullGC: the 4 bit one, as I4).
+- the texture cache geometry: where lines of other sizes, formats, regions and mip levels go, associativity, replacement. Seen for one 64x64 RGBA8 texture in 32 KB regions: block (bx, by) at line bx & 7 | (by & 7) << 3 | (bx >> 3) << 6 | (by >> 3) << 8, AR in even, GB in odd; a type 0 preload or a TLUT load over those lines replaces the cached texels (2,037 + 4,075 + 4,096 px of a held-out frame, 40,850 px of 4 frames, not modeled); a cache fill of an RGBA8 texture on map 4 (odd region 0xA0000) wrote TLUT lines 0x1000 and up, and CI14X2 lookups there read the GB word (x & 1) 3 + (y & 1) 12 of the block (16 px, after the fact). A copy over a partly cached texture shows a mix of old and new texels (1,808 px), with a footprint no line model explains yet.
 - p and q of slivers that need more than 26 bits: coverage matches, the texture coordinate does not (3,043 of 4,116 px); not fitted. Frames of 1,500 such slivers did not finish on the Wii.
 - infinities and NaN, an all zero homogeneous position, huge finite positions, denormal colors and normals. Denormal and 0 positions and texture coordinates, w = 0 and q = 0 at a vertex and a q plane of 0 along a column match nullGC (1 of 30,263 px, one texel).
 - what the hardware does past its own internal widths.

@@ -3,13 +3,14 @@
 //  I4 8x8 , 4 bit intensity , left texel in the high nibble     I8 8x4 , 8 bit intensity
 //  IA4 8x4 , alpha high nibble , intensity low                  IA8 4x4 , alpha high byte , intensity low
 //  RGB565 4x4                                                   RGB5A3 4x4 , bit 15 : rgb555 , else a3 rgb444
-//  RGBA8 4x4 , 64 bytes : 16 ar pairs then 16 gb pairs          CI4 8x8 , CI8 8x4 , CI14X2 4x4 (low 14 bits)
+//  RGBA8 4x4 , 64 bytes : 16 ar pairs then 16 gb pairs          CI4 8x8 , CI8 8x4 , CI14X2 4x4 (low 14 bits) ,
+//  tlut formats IA8 RGB565 RGB5A3 , 3 (not documented , measured) : a part of the entry by texel parity
 //  CMPR 8x8 , 4 s3tc like 4x4 sub blocks (tl tr bl br) of 8 bytes : 2 rgb565 colors + 2 bit indices ,
 //       row 0 first , the leftmost texel in the top 2 bits of its row byte . the mixes are the ones
 //       reported from console tests (not documented) , not s3tc's : color0 > color1 : (5 c0 + 3 c1) >> 3 ,
 //       (3 c0 + 5 c1) >> 3 ; else (c0 + c1) / 2 and index 3 the same rgb w/ alpha 0 (8 bit channels)
 //intensity formats give i to r g b and a (I4/I8) , n bit fields widen by bit replication
-//blocks are row major , a level is padded to whole blocks , the next mip level follows it
+//blocks are row major , a level is padded to whole blocks , rows pitch blocks apart (mip chains , tex_lvl_get)
 #include "tex_int.h"
 #include "gc/gx/gx_cp.h"
 #include "gc/mem/gmem.h"
@@ -64,8 +65,9 @@ u32 tex_img_cost(u32 fmt, u32 w, u32 h, u32 nlev)
 	u32 c = 0;
 	for (u32 l = 0; l < nlev; l++)
 	{
-		u32 lw = w >> l ? w >> l : 1, lh = h >> l ? h >> l : 1;
-		u32 d = lw * lh * 4, r = tex_level_bytes(fmt, lw, lh);
+		tex_lvl v;
+		tex_lvl_get(fmt, w, h, l, false, &v);
+		u32 d = v.w * v.h * 4, r = tex_level_bytes(fmt, v.w, v.h);
 		c += d > r ? d : r;
 	}
 	return c;
@@ -116,18 +118,33 @@ static INLINE void cia8(u8* o, u32 v)
 	put(o, i, i, i, v >> 8);
 }
 
-//tlut entry idx (16 bit , be in tmem)
-static INLINE void ctlut(u8* o, u32 fmt, u32 tlut, u32 idx)
+//palette entry idx (16 bit , be in tmem , tex_tlut_addr) of texel x , y of a ci format
+static INLINE void ctlut(u8* o, u32 fmt, u32 cf, u32 tlut, u32 idx, u32 x, u32 y)
 {
-	u32 a = (tlut + idx * 2) & TEX_TMEM_MASK;
+	u32 a = tex_tlut_addr(tlut, idx, x, y);
 	u32 w = tex_tmem[a >> 2];
 	u32 v = (a & 2) ? w & 0xFFFF : w >> 16;
 	if (fmt == TL_RGB565)
 		c565(o, v);
 	else if (fmt == TL_RGB5A3)
 		c5a3(o, v);
-	else
+	else if (fmt == TL_IA8)
 		cia8(o, v);
+	else if (cf == TF_CI4)
+	{
+		//TL_PART : ci4 the nibble (x & 1) * 2 + (y & 1) from the top as I4 , ci8 the byte x & 1 (high first) as I8 ,
+		//ci14x2 that byte as IA4
+		u32 i = x4((v >> (12 - ((x & 1) * 2 + (y & 1)) * 4)) & 15);
+		put(o, i, i, i, i);
+	}
+	else
+	{
+		u32 b = (v >> (8 - (x & 1) * 8)) & 255;
+		if (cf == TF_CI8)
+			put(o, b, b, b, b);
+		else
+			put(o, x4(b & 15), x4(b & 15), x4(b & 15), x4(b >> 4));
+	}
 }
 
 //4 bit , 8 bit , 16 bit texel n of a block (row major in the block) out of the be words
@@ -222,13 +239,13 @@ static void dec_blk(u32 fmt, const u32* w, u32 tf, u32 tlut, u8* o, u32 stride, 
 				break;
 			}
 			case TF_CI4:
-				ctlut(t, tf, tlut, nib(w, n));
+				ctlut(t, tf, fmt, tlut, nib(w, n), x, y);
 				break;
 			case TF_CI8:
-				ctlut(t, tf, tlut, byt(w, n));
+				ctlut(t, tf, fmt, tlut, byt(w, n), x, y);
 				break;
 			case TF_CI14X2:
-				ctlut(t, tf, tlut, hw16(w, n) & 0x3FFF);
+				ctlut(t, tf, fmt, tlut, hw16(w, n) & 0x3FFF, x, y);
 				break;
 			default:
 				put(t, 0, 0, 0, 0);
@@ -238,7 +255,7 @@ static void dec_blk(u32 fmt, const u32* w, u32 tf, u32 tlut, u8* o, u32 stride, 
 	}
 }
 
-void tex_dec_level(u32 fmt, const tex_src* s, u32 w, u32 h, u32 tlut_fmt, u32 tlut, u8* out)
+void tex_dec_level(u32 fmt, const tex_src* s, u32 w, u32 h, u32 pitch, u32 tlut_fmt, u32 tlut, u8* out)
 {
 	if (!tex_fmt_ok(fmt))
 	{
@@ -250,17 +267,18 @@ void tex_dec_level(u32 fmt, const tex_src* s, u32 w, u32 h, u32 tlut_fmt, u32 tl
 	u32 nbx = (w + bw - 1) >> wl, nby = (h + bh - 1) >> hl;
 	u32 bsz = fmt == TF_RGBA8 ? 64 : 32;
 	u32 pa = s->a & GX_PA_MASK;
-	if (!s->tmem && !gx_ram_ok(pa, nbx * nby * bsz))
+	pitch = pitch ? pitch : nbx;
+	if (!s->tmem && !gx_ram_ok(pa, ((nby - 1) * pitch + nbx) * bsz))
 	{
 		memset(out, 0, w * h * 4);
 		return;
 	}
 	u32 wd[16];
-	u32 k = 0;
 	for (u32 by = 0; by < nby; by++)
 	{
-		for (u32 bx = 0; bx < nbx; bx++, k++)
+		for (u32 bx = 0; bx < nbx; bx++)
 		{
+			u32 k = by * pitch + bx;
 			if (!s->tmem)
 			{
 				for (u32 i = 0; i < bsz / 4; i++)
@@ -281,7 +299,11 @@ void tex_dec_level(u32 fmt, const tex_src* s, u32 w, u32 h, u32 tlut_fmt, u32 tl
 			{
 				u32 e = ((s->a + k * 32) & TEX_TMEM_MASK) >> 2;
 				for (u32 i = 0; i < 8; i++)
-					wd[i] = tex_tmem[e + i];
+					wd[8 + i] = tex_tmem[e + i];
+				if (tex_fmt_4b(fmt))
+					tex_line_4b(wd + 8, wd);
+				else
+					memcpy(wd, wd + 8, 32);
 			}
 			u32 x0 = bx << wl, y0 = by << hl;
 			u32 cw = w - x0 < bw ? w - x0 : bw;

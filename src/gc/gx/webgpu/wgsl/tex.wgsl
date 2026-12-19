@@ -54,9 +54,10 @@ fn cia8(v: u32) -> vec4<u32> {
 	let i = v & 255u;
 	return vec4<u32>(i, i, i, v >> 8u);
 }
-//tlut entry (be halfwords in tmem) , format tf
-fn ctlut(tf: u32, tl: u32, idx: u32) -> vec4<u32> {
-	let a = (tl + idx * 2u) & TMEM_MASK;
+//palette entry idx of texel x , y (be halfwords in tmem , the tlut at tmem byte tl : line (tl line | idx) & 0x3FFF , word
+//(x & 1) * 3 + (y & 1) * 12 , tex_int.h tex_tlut_addr) , format tf , ci format f (tf 3 : a part of the entry)
+fn ctlut(tf: u32, f: u32, tl: u32, idx: u32, x: u32, y: u32) -> vec4<u32> {
+	let a = 0x80000u + ((((tl - 0x80000u) >> 5u) | idx) & 0x3FFFu) * 32u + ((x & 1u) * 3u + (y & 1u) * 12u) * 2u;
 	let w = tc_be(TC_TMEM + (a & ~3u));
 	let v = select(w >> 16u, w & 0xFFFFu, (a & 2u) != 0u);
 	if (tf == 1u) {
@@ -65,15 +66,26 @@ fn ctlut(tf: u32, tl: u32, idx: u32) -> vec4<u32> {
 	if (tf == 2u) {
 		return c5a3(v);
 	}
-	return cia8(v);
+	if (tf == 0u) {
+		return cia8(v);
+	}
+	if (f == 8u) {
+		return vec4<u32>(((v >> (12u - ((x & 1u) * 2u + (y & 1u)) * 4u)) & 15u) * 17u);
+	}
+	let b = (v >> (8u - (x & 1u) * 8u)) & 255u;
+	if (f == 9u) {
+		return vec4<u32>(b);
+	}
+	return vec4<u32>((b & 15u) * 17u, (b & 15u) * 17u, (b & 15u) * 17u, (b >> 4u) * 17u);
 }
 
-//a level : a , b (tc byte offset or tmem even/odd) , w , h
+//a level : a , b (tc byte offset or tmem even/odd) , w , h , pitch (blocks a row)
 struct TxLv {
 	a: u32,
 	b: u32,
 	w: u32,
 	h: u32,
+	p: u32,
 }
 
 //word i of block k (rgba8 : 16 words , ar then gb)
@@ -87,6 +99,21 @@ fn tx_word(pre: bool, f: u32, lv: TxLv, k: u32, i: u32) -> u32 {
 	return tc_be(TC_TMEM + ((lv.a + k * 32u) & TMEM_MASK) + i * 4u);
 }
 
+//the same for the 4 bit formats (I4 , CI4 , CMPR) : preloaded , nibble q of the block from tmem nibble (q & 0x30) |
+//rotl4(q & 15) (tex_int.h tex_nib4)
+fn tx_word4(pre: bool, f: u32, lv: TxLv, k: u32, i: u32) -> u32 {
+	if (!pre) {
+		return tx_word(pre, f, lv, k, i);
+	}
+	var o = 0u;
+	for (var j = 0u; j < 8u; j++) {
+		let q = i * 8u + j;
+		let s = (q & 0x30u) | ((q << 1u) & 0xEu) | ((q >> 3u) & 1u);
+		o = o | (((tx_word(pre, f, lv, k, s >> 3u) >> (28u - (s & 7u) * 4u)) & 15u) << (28u - j * 4u));
+	}
+	return o;
+}
+
 //texel x , y (in the level) of map descriptor d
 fn tx_texel(d: u32, lv: TxLv, x: u32, y: u32) -> vec4<u32> {
 	let fl = aux_tex(d);
@@ -94,14 +121,13 @@ fn tx_texel(d: u32, lv: TxLv, x: u32, y: u32) -> vec4<u32> {
 	let pre = (fl & 2u) != 0u;
 	let wl = tx_wl(f);
 	let hl = tx_hl(f);
-	let nbx = (lv.w + (1u << wl) - 1u) >> wl;
-	let k = (y >> hl) * nbx + (x >> wl);
+	let k = (y >> hl) * lv.p + (x >> wl);
 	let lx = x & ((1u << wl) - 1u);
 	let ly = y & ((1u << hl) - 1u);
 	if (f == 14u) {
 		let sb = (ly >> 2u) * 2u + (lx >> 2u);
-		let w0 = tx_word(pre, f, lv, k, sb * 2u);
-		let w1 = tx_word(pre, f, lv, k, sb * 2u + 1u);
+		let w0 = tx_word4(pre, f, lv, k, sb * 2u);
+		let w1 = tx_word4(pre, f, lv, k, sb * 2u + 1u);
 		let c0 = w0 >> 16u;
 		let c1 = w0 & 0xFFFFu;
 		let ix = (w1 >> (30u - (ly & 3u) * 8u - (lx & 3u) * 2u)) & 3u;
@@ -125,7 +151,7 @@ fn tx_texel(d: u32, lv: TxLv, x: u32, y: u32) -> vec4<u32> {
 	//4 , 8 , 16 bit fields
 	var v: u32;
 	if (f == 0u || f == 8u) {
-		v = (tx_word(pre, f, lv, k, n >> 3u) >> (28u - (n & 7u) * 4u)) & 15u;
+		v = (tx_word4(pre, f, lv, k, n >> 3u) >> (28u - (n & 7u) * 4u)) & 15u;
 	} else if (f == 1u || f == 2u || f == 9u) {
 		v = (tx_word(pre, f, lv, k, n >> 2u) >> (24u - (n & 3u) * 8u)) & 255u;
 	} else {
@@ -158,10 +184,10 @@ fn tx_texel(d: u32, lv: TxLv, x: u32, y: u32) -> vec4<u32> {
 			return vec4<u32>(v & 255u, gb >> 8u, gb & 255u, v >> 8u);
 		}
 		case 8u, 9u: {
-			return ctlut(tf, tl, v);
+			return ctlut(tf, f, tl, v, x, y);
 		}
 		case 10u: {
-			return ctlut(tf, tl, v & 0x3FFFu);
+			return ctlut(tf, f, tl, v & 0x3FFFu, x, y);
 		}
 		default: {
 			return vec4<u32>(0u);
@@ -169,18 +195,47 @@ fn tx_texel(d: u32, lv: TxLv, x: u32, y: u32) -> vec4<u32> {
 	}
 }
 
-//level l of map descriptor d (tex/tex.cpp img_make : ram levels follow each other in the tc slot , the ones past
-//the 1x1 level copied from where a wii reads them (wg_tex.cpp) , preloaded rgba8 levels move both halves on , other
-//preloaded levels alternate even/odd)
+//level l of map descriptor d (tex/tex.cpp img_make , tex_int.h tex_lvl_get) : ram levels at their blocks from the base
+//in the tc slot (I4 .. RGBA8 : ((w - 1) >> l) + 1 texels , pitch max(bw >> l , 1) , the lsb chain , the base past top + 1
+//and 3 ; ci , cmpr : max(w >> l , 1) , whole blocks , one after another , the base past top + 1 and 3) , preloaded rgba8
+//levels move both halves on , other preloaded levels alternate even/odd
 fn tx_level(d: u32, l: u32) -> TxLv {
 	let fl = aux_tex(d);
 	let f = (fl >> 4u) & 15u;
 	let wh = aux_tex(d + 1u);
 	let w = wh & 0xFFFFu;
 	let h = wh >> 16u;
+	let wl = tx_wl(f);
+	let hl = tx_hl(f);
 	var lv: TxLv;
 	lv.a = aux_tex(d + 6u);
 	lv.b = aux_tex(d + 7u);
+	if ((fl & 2u) == 0u && f <= 6u) {
+		let bw = (w + (1u << wl) - 1u) >> wl;
+		let bh = (h + (1u << hl) - 1u) >> hl;
+		let lw = bw & (0u - bw);
+		let lh = bh & (0u - bh);
+		lv.w = ((w - 1u) >> l) + 1u;
+		lv.h = ((h - 1u) >> l) + 1u;
+		lv.p = max(bw >> l, 1u);
+		let top = firstLeadingBit(4u * max(lw, lh));
+		if (l > top + 1u && l > 3u) {
+			return lv;
+		}
+		var n = 0u;
+		for (var k = 0u; k < l; k++) {
+			n = n + max(lw >> k, 1u) * max(lh >> k, 1u);
+		}
+		lv.a = lv.a + n * select(32u, 64u, f == 6u);
+		return lv;
+	}
+	lv.w = max(w >> l, 1u);
+	lv.h = max(h >> l, 1u);
+	lv.p = (lv.w + (1u << wl) - 1u) >> wl;
+	let top = firstLeadingBit(max(w, h));
+	if ((fl & 2u) == 0u && l > top + 1u && l > 3u) {
+		return lv;
+	}
 	for (var j = 0u; j < l; j++) {
 		let sz = tx_lbytes(f, max(w >> j, 1u), max(h >> j, 1u));
 		if ((fl & 2u) == 0u) {
@@ -194,8 +249,6 @@ fn tx_level(d: u32, l: u32) -> TxLv {
 			lv.a = t;
 		}
 	}
-	lv.w = max(w >> l, 1u);
-	lv.h = max(h >> l, 1u);
 	return lv;
 }
 
@@ -260,9 +313,9 @@ fn tx_filter(d: u32, l0: u32, k: u32, c: vec2<i32>, lin: bool) -> vec4<u32> {
 		u = tx_lin(c.x, l);
 		v = tx_lin(c.y, l);
 	} else {
-		let wh = aux_tex(d + 1u);
-		u = tx_lin_next(c.x, l0, max((wh & 0xFFFFu) >> l0, 1u), ws);
-		v = tx_lin_next(c.y, l0, max(wh >> (16u + l0), 1u), wt);
+		let lp = tx_level(d, l0);
+		u = tx_lin_next(c.x, l0, lp.w, ws);
+		v = tx_lin_next(c.y, l0, lp.h, wt);
 	}
 	let fu = u32(u & 63);
 	let fv = u32(v & 63);

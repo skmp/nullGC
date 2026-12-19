@@ -907,7 +907,16 @@ void sw_gold_op(const gx_snap* st, u32 reg, bool post)
 			check_tmem((bp[BP_PRELOAD_ODD] & 0x7FFF) << 5, n);
 	}
 	else
-		check_tmem(TEX_TLUT_BASE + ((v & 0x3FF) << 9), ((v >> 10) & 0x7FF) * 32);
+	{
+		//the tlut lines written (tex_tlut_load) , wrapping in the odd half
+		u32 n = (v >> 10) & 0x7FF, l0 = (v & 0x3FF) << 4;
+		n = n ? (((n - 1) & 0x3FF) + 1) * 16 : 0;
+		u32 n0 = n < TEX_TLUT_LINES - l0 ? n : TEX_TLUT_LINES - l0;
+		if (n0)
+			check_tmem(TEX_TLUT_BASE + l0 * 32, n0 * 32);
+		if (n > n0)
+			check_tmem(TEX_TLUT_BASE, (n - n0) * 32);
+	}
 }
 
 void sw_gold_sync()

@@ -267,8 +267,9 @@ void sw_trc_op(const gx_snap* st, u32 reg)
 	case BP_TLUT_LOAD: {
 		if (!sw_trc)
 			break;
-		u32 v = bp[BP_TLUT_LOAD];
-		u32 w[3] = { (bp[BP_TLUT_ADDR] & 0xFFFFFF) << 5, 0x80000 + ((v & 0x3FF) << 9), ((v >> 10) & 0x7FF) * 32 };
+		//ram bytes read : ((n - 1) & 0x3FF) + 1 lines , none for n 0 (tex_tlut_load)
+		u32 v = bp[BP_TLUT_LOAD], n = (v >> 10) & 0x7FF;
+		u32 w[3] = { (bp[BP_TLUT_ADDR] & 0xFFFFFF) << 5, 0x80000 + ((v & 0x3FF) << 9), n ? (((n - 1) & 0x3FF) + 1) * 32 : 0 };
 		rec_w(GXT_TLUT, w, 3);
 		break;
 	}

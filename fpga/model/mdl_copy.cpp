@@ -369,6 +369,7 @@ static u32 copy_tex(cpy* c, const gx_snap* st, u32 ctrl)
 			memcpy(&m->ram[row + bx * bsz], blk, bsz);
 		}
 		wr += nbx * bsz;
+		//lines read by a map that fits its cache regions stay (a wii shows the old texels until TEX_INVAL)
 		mdl_tc_drop(m, 3, row, row + nbx * bsz);
 	}
 	return wr;

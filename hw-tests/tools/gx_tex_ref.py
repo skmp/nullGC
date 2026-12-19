@@ -90,8 +90,14 @@ def be16(b, o):
     return (b[o] << 8) | b[o + 1]
 
 
+# the palette is loaded at tlut line r (TLUT_OFS in the c++) : entry e in line (r * 16 + e) & 0x3FFF , a lookup reads
+# line (r << 4 | idx) & 0x3FFF (or-ed , measured on a wii , docs/hw/GX_PIXEL.md)
+TLUT_R = 0x40
+
+
 def palette(tlut, tf, idx):
-    v = be16(tlut, idx * 2)
+    e = ((((TLUT_R << 4) | idx) & 0x3FFF) - TLUT_R * 16) & 0x3FFF
+    v = be16(tlut, e * 2)
     return (ia8, rgb565, rgb5a3)[tf](v)
 
 

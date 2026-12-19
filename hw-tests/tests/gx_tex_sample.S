@@ -87,7 +87,7 @@
 	GX_BP 0x31, (\h) - 1
 	.endm
 
-	//n 32 byte lines of palette at lbl -> tmem 0x80000 + ofs * 512
+	//n 32 byte lines of palette at lbl -> tlut lines ofs * 16 .. (tmem 0x80000 + ofs * 512 , an entry a line)
 	.macro TLUT_LOAD lbl, ofs, n
 	GX_BP_ADDR 0x64, \lbl
 	GX_BP 0x65, (\ofs) | ((\n) << 10)
@@ -204,11 +204,11 @@
 	GX_CP 0x50, 1 << 9
 	GX_CP 0x60, 1
 
-	//palettes : ci4 ia8 at tmem 0x80000 , ci8 rgb565 at 0x80200 , ci14x2 rgb5a3 based at 0x82000 , its 64
-	//entries used (0x1000-0x103F) loaded 0x2000 bytes further , at 0x84000
+	//palettes (tlut lines , an entry a 32 byte line , a lookup reads line base << 4 | idx) : ci4 ia8 at line 0 , ci8
+	//rgb565 at line 0x10 , ci14x2 rgb5a3 based at line 0x100 , its 64 entries used (0x1000-0x103F) at lines 0x1100-0x113F
 	TLUT_LOAD pal_ia8, 0, 1
 	TLUT_LOAD pal_565, 1, 4
-	TLUT_LOAD pal_5a3, 0x20, 4
+	TLUT_LOAD pal_5a3, 0x110, 4
 
 	//formats
 	TEXMAP t_i4, I4, 8, 8, 0, 0
@@ -266,11 +266,12 @@
 	TEXMAP t_mip, RGBA8, 8, 8, 0, 0
 	TQUAD 144, 80, 2, 2
 
-	//tmem : rgb565 preloaded (4 lines) to 0x40000 , the map's ram address points at the i8 texture
+	//tmem : rgb565 preloaded (4 lines , type 2 : ram order for 16 bit texels) to 0x40000 , the map's ram address points
+	//at the i8 texture
 	GX_BP_ADDR 0x60, t_565
 	GX_BP 0x61, 0x40000 >> 5
 	GX_BP 0x62, 0
-	GX_BP 0x63, 4
+	GX_BP 0x63, 4 | (2 << 15)
 	TEXMAP t_i8, RGB565, 8, 8, 0, 0
 	GX_BP 0x8C, (0x40000 >> 5) | PRELOADED
 	TQUAD 16, 112, 8, 8

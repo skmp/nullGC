@@ -4,8 +4,8 @@
 //tc : [WG_TC_TMEM , + 1mb) the tmem image (a host copy is kept , loads go through it) , then the ram slots
 //  a ram slot holds the raw bytes of every level a map can reach (tex/tex.cpp's image) , keyed like the sw
 //  cache (address , format , size , levels) and dropped by the same rules : BP_TEX_INVAL drops every slot ,
-//  an efb copy over a slot's bytes drops it (wg_tc_ram_written) , any tmem write (preload , tlut load)
-//  drops the ci ones (sw decodes palettes into its images and drops them then , here they are read from
+//  an efb copy over a slot's bytes drops it only when they don't fit the map's cache regions (tex_cache_bytes ,
+//  a wii keeps the cached texels) , any tmem write (preload , tlut load) drops the ci ones (sw decodes palettes into its images and drops them then , here they are read from
 //  tmem at sample time , the drop keeps the ram reread)
 //  tmem maps (preloaded) are not cached , the shader reads the tmem image (sw drops its tmem images on
 //  every tmem write , same texels)
@@ -18,7 +18,8 @@
 //  slots are bump allocated and never rewritten while live ; when tc is full the pending draws are flushed
 //  and the live slots compacted from their host copies (stale bytes stay stale , like the sw cache) ; if
 //  that is not enough (not expected , see budget) every slot is dropped and reread from ram
-//  levels outside ram read as 0 texels (bad mask , the sw decoder's memset)
+//  a slot holds the ram bytes from the base to the end of the furthest level (levels start , overlap and are
+//  pitched as tex_lvl_get) ; levels outside ram read as 0 texels (bad mask , the sw decoder's memset)
 //maps : only the ones the state samples (tev stages w/ a texture , indirect stages) are resolved ,
 //  16 aux words each : flags , w | h << 16 , levels | bad << 16 , bias , min lod , max lod , a , b , tlut
 //  (a/b : tc byte offset of level 0 for ram , tmem even/odd byte addresses for preloads)
@@ -42,6 +43,7 @@ enum
 	K_FMT,
 	K_WH,
 	K_NLEV,
+	K_CACHE,
 	K_N
 };
 
@@ -60,8 +62,8 @@ static u32 top;
 static u8* tm;//tmem image (guest byte order)
 static bool full_warn;
 
-//sw cache shadow : tex/tex.cpp's key words (src , a , b , fmt , wh , nlev , tlut)
-#define G_N 7
+//sw cache shadow : tex/tex.cpp's key words (src , a , b , fmt , wh , nlev , tlut , cache)
+#define G_N 8
 #define G_HASH 1024
 struct tc_ghost
 {
@@ -73,8 +75,8 @@ struct tc_ghost
 static tc_ghost* ghash[G_HASH];
 static u32 gbytes;
 
-//drops shadow keys as tex/tex.cpp cache_drop : kind 0 ram ones , 1 tmem or ci ones , 3 all , 4 ram ones
-//over [lo , hi)
+//drops shadow keys as tex/tex.cpp cache_drop : kind 0 ram ones , 1 tmem or ci ones , 3 all , 4 ram ones over
+//[lo , hi) bigger than their cache regions
 static void gdrop(u32 kind, u32 lo = 0, u32 hi = 0)
 {
 	for (u32 h = 0; h < G_HASH; h++)
@@ -84,7 +86,7 @@ static void gdrop(u32 kind, u32 lo = 0, u32 hi = 0)
 		{
 			tc_ghost* g = *pp;
 			bool ram = g->key[0] == 0;
-			bool d = kind == 3 || (kind == 0 && ram) || (kind == 1 && (!ram || tex_fmt_ci(g->key[3]))) || (kind == 4 && ram && g->lo < hi && lo < g->hi);
+			bool d = kind == 3 || (kind == 0 && ram) || (kind == 1 && (!ram || tex_fmt_ci(g->key[3]))) || (kind == 4 && ram && g->lo < hi && lo < g->hi && g->hi - g->lo > g->key[7]);
 			if (d)
 			{
 				*pp = g->next;
@@ -103,7 +105,7 @@ static void slot_free(tc_slot* s)
 	free(s);
 }
 
-//drops slots : kind 0 all , 1 ci ones , 2 the ones over [lo , hi)
+//drops slots : kind 0 all , 1 ci ones , 2 the ones over [lo , hi) bigger than their cache regions
 static void drop(u32 kind, u32 lo = 0, u32 hi = 0)
 {
 	for (u32 h = 0; h < TS_HASH; h++)
@@ -112,7 +114,7 @@ static void drop(u32 kind, u32 lo = 0, u32 hi = 0)
 		while (*pp)
 		{
 			tc_slot* s = *pp;
-			bool d = kind == 0 || (kind == 1 && tex_fmt_ci(s->key[K_FMT])) || (kind == 2 && s->lo < hi && lo < s->hi);
+			bool d = kind == 0 || (kind == 1 && tex_fmt_ci(s->key[K_FMT])) || (kind == 2 && s->lo < hi && lo < s->hi && s->hi - s->lo > s->key[K_CACHE]);
 			if (d)
 			{
 				*pp = s->next;
@@ -162,18 +164,29 @@ void wg_tex_term()
 	tm = 0;
 }
 
-//ram -> tmem , n 32 byte lines , dst wraps at 1mb (tex/tex.cpp tmem_load) , up : then -> tc
-static void tmem_load(u32 dst, u32 pa, u32 n, bool up = true)
+//ram -> tmem , n 32 byte lines , dst wraps at 1mb , nibble order of preload type t (tex/tex.cpp tmem_load) , up : then
+//-> tc
+static void tmem_load(u32 dst, u32 pa, u32 n, u32 t, bool up = true)
 {
 	pa &= GX_PA_MASK;
 	bool ok = gx_ram_ok(pa, n * 32);
 	for (u32 i = 0; i < n; i++)
 	{
 		u8* d = tm + ((dst + i * 32) & TEX_TMEM_MASK);
+		u8 r[32];
 		if (ok)
-			g_copy_out(d, pa + i * 32, 32);
+			g_copy_out(r, pa + i * 32, 32);
 		else
-			memset(d, 0, 32);
+			memset(r, 0, 32);
+		if (t < 2)
+			for (u32 b = 0; b < 32; b++)
+			{
+				u32 q0 = tex_pre_nib(t, b * 2), q1 = tex_pre_nib(t, b * 2 + 1);
+				u32 h = (r[q0 >> 1] >> (q0 & 1 ? 0 : 4)) & 15, l = (r[q1 >> 1] >> (q1 & 1 ? 0 : 4)) & 15;
+				d[b] = (u8)(h << 4 | l);
+			}
+		else
+			memcpy(d, r, 32);
 	}
 	if (up)
 		tm_up(dst, n * 32 < TEX_TMEM_SIZE ? n * 32 : TEX_TMEM_SIZE);
@@ -188,28 +201,51 @@ void wg_tex_op(const gx_snap* st, u32 reg)
 		u32 even = (st->bp[BP_PRELOAD_EVEN] & 0x7FFF) << 5;
 		u32 odd = (st->bp[BP_PRELOAD_ODD] & 0x7FFF) << 5;
 		u32 v = st->bp[BP_PRELOAD];
-		u32 n = v & 0x7FFF;
-		if (((v >> 15) & 3) == 3)
+		u32 n = v & 0x7FFF, t = (v >> 15) & 3;
+		if (t == 3)
 		{
 			for (u32 i = 0; i < n; i++)
 			{
-				tmem_load(even + i * 32, pa + i * 64, 1, false);
-				tmem_load(odd + i * 32, pa + i * 64 + 32, 1, false);
+				tmem_load(even + i * 32, pa + i * 64, 1, 3, false);
+				tmem_load(odd + i * 32, pa + i * 64 + 32, 1, 3, false);
 			}
 			//both halves once (the lines in ram order above , an overlap ends the same)
 			tm_up(even, n * 32 < TEX_TMEM_SIZE ? n * 32 : TEX_TMEM_SIZE);
 			tm_up(odd, n * 32 < TEX_TMEM_SIZE ? n * 32 : TEX_TMEM_SIZE);
 		}
 		else
-			tmem_load(even, pa, n);
+			tmem_load(even, pa, n, t);
 		drop(1);
 		gdrop(1);
 	}
 	else if (reg == BP_TLUT_LOAD)
 	{
-		u32 pa = (st->bp[BP_TLUT_ADDR] & 0xFFFFFF) << 5;
+		//entry e of n lines -> tlut line (r * 16 + e) & 0x3FFF , 16 times (tex/tex.cpp tex_tlut_load)
+		u32 pa = ((st->bp[BP_TLUT_ADDR] & 0xFFFFFF) << 5) & GX_PA_MASK;
 		u32 v = st->bp[BP_TLUT_LOAD];
-		tmem_load(TEX_TLUT_BASE + ((v & 0x3FF) << 9), pa, (v >> 10) & 0x7FF);
+		u32 n = (v >> 10) & 0x7FF;
+		if (n)
+		{
+			n = ((n - 1) & 0x3FF) + 1;
+			bool ok = gx_ram_ok(pa, n * 32);
+			for (u32 e = 0; e < n * 16; e++)
+			{
+				u8 x[2] = { 0, 0 };
+				if (ok)
+					g_copy_out(x, pa + e * 2, 2);
+				u8* d = tm + TEX_TLUT_BASE + ((((v & 0x3FF) << 4) + e) & (TEX_TLUT_LINES - 1)) * 32;
+				for (u32 i = 0; i < 16; i++)
+				{
+					d[i * 2] = x[0];
+					d[i * 2 + 1] = x[1];
+				}
+			}
+			//the lines written , wrapping in the odd half
+			u32 l0 = (v & 0x3FF) << 4, c = n * 16, c0 = c < TEX_TLUT_LINES - l0 ? c : TEX_TLUT_LINES - l0;
+			tm_up(TEX_TLUT_BASE + l0 * 32, c0 * 32);
+			if (c > c0)
+				tm_up(TEX_TLUT_BASE, (c - c0) * 32);
+		}
 		drop(1);
 		gdrop(1);
 	}
@@ -220,11 +256,34 @@ void wg_tex_op(const gx_snap* st, u32 reg)
 	}
 }
 
+//an efb copy keeps the slots over it that fit their cache regions (stale until BP_TEX_INVAL , as a wii)
 void wg_tc_ram_written(u32 pa, u32 n)
 {
 	pa &= GX_PA_MASK;
 	drop(2, pa, pa + n);
 	gdrop(4, pa, pa + n);
+}
+
+//level l of a ram map : its bytes [*a , *b) from the base (tex_lvl_get)
+static void lvl_range(u32 fmt, u32 w, u32 h, u32 l, u32* a, u32* b)
+{
+	tex_lvl v;
+	tex_lvl_get(fmt, w, h, l, false, &v);
+	*a = v.blk * (fmt == 6 ? 64 : 32);
+	*b = *a + tex_lvl_span(fmt, &v);
+}
+
+//ram bytes of levels 0 .. nlev - 1 from the base , to the end of the furthest one
+static u32 span(u32 fmt, u32 w, u32 h, u32 nlev)
+{
+	u32 e = 0;
+	for (u32 l = 0; l < nlev; l++)
+	{
+		u32 a, b;
+		lvl_range(fmt, w, h, l, &a, &b);
+		e = b > e ? b : e;
+	}
+	return e;
 }
 
 static u32 key_hash(const u32* k)
@@ -296,17 +355,9 @@ static bool ghost_touch(const u32* k)
 	if (!g)
 		return dropped;
 	memcpy(g->key, k, sizeof(g->key));
-	u32 fmt = k[3], w = k[4] & 0xFFFF, hh = k[4] >> 16, a = k[1];
-	g->cost = tex_img_cost(fmt, w, hh, k[5]);
-	g->lo = a & GX_PA_MASK;
-	u32 end = a;
-	for (u32 l = 0, p = a; l < k[5]; l++)
-	{
-		u32 sz = tex_level_bytes(fmt, w >> l ? w >> l : 1, hh >> l ? hh >> l : 1), v = !k[0] && tex_lvl_base(l, w, hh) ? a : p;
-		end = v + sz > end ? v + sz : end;
-		p += sz;
-	}
-	g->hi = end & GX_PA_MASK;
+	g->cost = tex_img_cost(k[3], k[4] & 0xFFFF, k[4] >> 16, k[5]);
+	g->lo = k[1] & GX_PA_MASK;
+	g->hi = (k[1] + (k[0] ? 0 : span(k[3], k[4] & 0xFFFF, k[4] >> 16, k[5]))) & GX_PA_MASK;
 	gbytes += g->cost;
 	g->next = ghash[h];
 	ghash[h] = g;
@@ -322,12 +373,7 @@ static tc_slot* slot_get(const u32* k, bool* moved)
 		if (!memcmp(s->key, k, sizeof(s->key)))
 			return s;
 	u32 fmt = k[K_FMT], w = k[K_WH] & 0xFFFF, hh = k[K_WH] >> 16;
-	u32 lb[TEX_LEVELS], n = 0;
-	for (u32 l = 0; l < k[K_NLEV]; l++)
-	{
-		lb[l] = tex_level_bytes(fmt, w >> l ? w >> l : 1, hh >> l ? hh >> l : 1);
-		n += lb[l];
-	}
+	u32 n = span(fmt, w, hh, k[K_NLEV]);
 	if (top + n > TC_END)
 	{
 		*moved = compact();
@@ -354,22 +400,19 @@ static tc_slot* slot_get(const u32* k, bool* moved)
 	s->bytes = n;
 	s->ofs = top;
 	top += n;
-	//levels as tex/tex.cpp img_make + tex_dec_level read them , one after another here (past the 1x1 one from where a
-	//wii reads them , tex_nlev)
-	u32 a = k[K_A], end = a;
-	s->lo = a & GX_PA_MASK;
-	for (u32 l = 0, o = 0; l < k[K_NLEV]; l++)
+	//levels as tex/tex.cpp img_make + tex_dec_level read them , at their offsets from the base (tex_lvl_get)
+	for (u32 l = 0; l < k[K_NLEV]; l++)
 	{
-		u32 v = tex_lvl_base(l, w, hh) ? k[K_A] : a, pa = v & GX_PA_MASK;
-		if (gx_ram_ok(pa, lb[l]))
-			g_copy_out(raw + o, pa, lb[l]);
+		u32 o, e;
+		lvl_range(fmt, w, hh, l, &o, &e);
+		u32 pa = (k[K_A] + o) & GX_PA_MASK;
+		if (gx_ram_ok(pa, e - o))
+			g_copy_out(raw + o, pa, e - o);
 		else
 			s->bad |= 1 << l;
-		end = v + lb[l] > end ? v + lb[l] : end;
-		o += lb[l];
-		a += lb[l];
 	}
-	s->hi = end & GX_PA_MASK;
+	s->lo = k[K_A] & GX_PA_MASK;
+	s->hi = (k[K_A] + n) & GX_PA_MASK;
 	wg_write(WG_B_TC, s->ofs, raw, n);
 	s->next = hash[h];
 	hash[h] = s;
@@ -402,7 +445,7 @@ static bool map_desc(const gx_snap* st, u32 n, u32* d)
 	d[5] = maxlod;
 	d[8] = TEX_TLUT_BASE + ((tl & 0x3FF) << 9);
 	u32 g[G_N] = { pre ? 1u : 0u, pre ? (i1 & 0x7FFF) << 5 : ((i3 & 0xFFFFFF) << 5) & GX_PA_MASK, pre ? (i2 & 0x7FFF) << 5 : 0,
-	               fmt, w | h << 16, nlev, tex_fmt_ci(fmt) ? d[8] | ((tl >> 10) & 3) << 20 : 0 };
+	               fmt, w | h << 16, nlev, tex_fmt_ci(fmt) ? d[8] | ((tl >> 10) & 3) << 20 : 0, pre ? 0 : tex_cache_bytes(i1, i2) };
 	if (ghost_touch(g))
 		return false;
 	if (pre)
@@ -412,7 +455,7 @@ static bool map_desc(const gx_snap* st, u32 n, u32* d)
 		d[7] = (i2 & 0x7FFF) << 5;
 		return true;
 	}
-	u32 k[K_N] = { ((i3 & 0xFFFFFF) << 5) & GX_PA_MASK, fmt, w | h << 16, nlev };
+	u32 k[K_N] = { ((i3 & 0xFFFFFF) << 5) & GX_PA_MASK, fmt, w | h << 16, nlev, tex_cache_bytes(i1, i2) };
 	bool moved = false;
 	tc_slot* s = slot_get(k, &moved);
 	if (moved)
