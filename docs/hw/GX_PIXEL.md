@@ -393,7 +393,7 @@ All formats:
                  there is no y u v (codes 1 3 9 10 12 store I8 , IA8 , I8 , IA4 , RGB565 of those bytes)
     z clear    : only with the z test and update bits set and where the clear z passes the test ; z off writes no z
 
-How it was measured: Wii round 4 (z16 and aa), frames fitted on one set and checked on held-out frames and on a verifier's own frames. With this build, held-out z16 frames: 0 wrong bytes in the bytes the rule covers (before, 64,662 to 1,307,768 a frame). The only differences left are z peeks (the PE item above) and the line above line 0. The AA held-out frames: 0 wrong of 1,146,880, 92,800 and 337,920 bytes on the rule rows (before 21,402, 48,768 and 337,920). The verifier frames: 0 wrong of 2,017,280, 1,056,768 and 1,456,384 (z16), and 0 of 999,040, 798,336 and 337,920 (aa). Colour taps from samples that differ were in the verifier set.
+How it was measured: Wii round 4 (z16 and aa), frames fitted on one set and checked on held-out frames and on a verifier's own frames. With this build, held-out z16 frames: 0 wrong bytes in the bytes the rule covers (before, 64,662 to 1,307,768 a frame). With the z peek format (PE registers and readback) in, what is left is the line above line 0 (281 and 731 bytes in two frames) and, in the format 2 clear frame, bytes whose old z the rule leaves unknown (0 against the frozen rule). The AA held-out frames: 0 wrong of 1,146,880, 92,800 and 337,920 bytes on the rule rows (before 21,402, 48,768 and 337,920). The verifier frames: 0 wrong of 2,017,280, 1,056,768 and 1,456,384 (z16), and 0 of 999,040, 798,336 and 337,920 (aa). Colour taps from samples that differ were in the verifier set.
 
 Not measured, a choice in nullGC: the z of each sample of a multisampled pixel (the pixel center's), lines 264 and up (not drawn, copies clamp to 263), the line above line 0 without the top clamp (the nearest). A format 2 peek returns sample 0, a poke writes all 3 samples.
 
@@ -411,7 +411,8 @@ Not measured, a choice in nullGC: the z of each sample of a multisampled pixel (
 - y scale above 256, copies from an odd y, odd heights with a vertical filter past the rule (a few bytes), the filter's line -1 (a line buffer, pair order unknown) and line 528 (undefined), texture copies from an odd x (partly), the ring's contents at power on.
 - In EFB format 2: the line above line 0 for a vertical filter without the top clamp, lines 264 and up, the z of the samples of a multisampled edge pixel, the colour of edge pixels on a gradient, sample positions outside 1/12 .. 11/12, and the sample pattern with multisampling off; copies with an odd height and clears from an odd y. A peek in format 2 hangs the Wii. See EFB formats.
 - A bump source in TEV stage 0 puts quads in other places on the Wii. nullGC does not.
-- Z peeks of 8 and 16 bits (nullGC takes them from the 32 bit word). The z peek format and the token on a GameCube.
+- Z peeks of 8 and 16 bits (nullGC takes them from the 32 bit word), z peeks in format 2 (they hang the Wii). The z peek format and the token on a GameCube.
+- The bounding box in format 2 (nullGC: a pixel counts when one of its samples is covered, or passes with the late test).
 - Field mode with diagonal lod (nullGC halves the same difference), lines and points.
 - Bounding box: a region of the late test with draw order effects (3 of 126 fit readings), the field mask with a late z test, the value at power on (nullGC: the reset's), the PE 0x18 .. 0x2E counters (nullGC reads 0).
 - TEV PREV / C0 read before a stage writes them, past flat tiles (nullGC: the register's value).

@@ -59,14 +59,14 @@ nullGC (`--gx-inline`) re-run on the same scripts and compared word for word wit
 | r4 hO / hR1 (overflow, drain, seeds 73 and 97) | 950 fields | 256 | 0 |
 | r4 vO / vR1 (verifier, seed 311) | 558 fields | 167 | 0 |
 | r4 O0-O6, R1, R1b-d (fit) | 2439 fields | 486 | 0 |
-| r4 hP0 / vP0, hP3 / vP3 (reset, seeds 73, 97, 311) | 609 fields | 116 | 45 |
+| r4 hP0 / vP0, hP3 / vP3 (reset, seeds 73, 97, 311) | 609 fields | 116 | 39 |
 | r3 htc / vf_tc (normals) | 3240 reads | 424 | 0 |
 | r3 h20 / vf_h20 (quads, 0x88) | image | 2428 px | 0 |
 | r3 vf_skip / vf_skip2 (all ones index) | image | 5 px | 0 |
 | r3 hidx / vf_idx (stride, index widths) | image | 1337 px | 1003 px |
-| r4 race VAT bands (xhold 60613, vcorner 71129, hold 52017, ladder) | 469 cells | 60 | 8 |
+| r4 race VAT bands (xhold 60613, vcorner 71129, hold 52017, ladder) | 469 cells | 60 | 2 |
 
-What is left in those rows is outside these rules. Every hidx/vf_idx pixel left is on a colour 1 only case (a stale channel 1, not pinned). The reset frames differ only in PE 0x00/0x02/0x0C and the EFB z peeks (see Open). The VAT cells left are an XF matrix load next to the band, two stray pixels the verifier could not explain, and VAT B/C or VCD written directly before a draw (not isolated). Timing captures (r4 R2, P2) are not in the table.
+What is left in those rows is outside these rules. Every hidx/vf_idx pixel left is on a colour 1 only case (a stale channel 1, not pinned). The reset frames differ only in PE 0x00/0x02/0x0C (see Open); their z peeks match with the z peek format of GX_PIXEL.md. The 2 VAT cells left are the two stray pixels the verifier could not explain; with the XF matrix pair loads and the stale attributes of GX_RASTER.md in, the XF band and the VAT B/C and VCD cells of these captures match. Timing captures (r4 R2, P2) are not in the table.
 
 ## Open
 
@@ -75,6 +75,6 @@ What is left in those rows is outside these rules. Every hidx/vf_idx pixel left 
 - Breakpoints: where the CP stops, commands across it, clearing. nullGC stops after the command over it and fetches that command's line.
 - PI FIFO reset: which GP state it clears (genmode, XF 0x1009, BP 0x41 and 0x59 changed in one training bisection, not held out), PE 0x0C (6 before, 4 after, meaning unknown), whether the EFB z is kept, a primitive cut inside a burst, the pixels of an aborted fill.
 - The vertex array cache: array reads go through a cache that is not coherent with RAM and survives frames; INVAL_VTX and a GP reset empty it; rewriting a base does not. Its size, lines and replacement are not known, so nullGC still reads RAM at every vertex.
-- An attribute missing from the VCD but used by the XF keeps the last normal / texcoord loaded (measured, partial); colour 0 comes from a 16 entry ring (the XF cluster). Not done here.
+- An attribute missing from the VCD: done in the XF (GX_RASTER.md, Transform: the colour 0 ring, the last normal / texcoord). Whether a vertex skipped by an all ones position index takes part is not measured; nullGC drops it before the XF.
 - LOAD_XF with a length above 15: the CP takes all L+1 words and the XF writes only (L & 15) + 1 (one seed, not frozen).
 - All ones indices in lines, strips and fans; VAT B/C and the VCD directly before a draw; unknown opcodes and a desynced stream (the round 3 hang frames F, J and L still finish on nullGC); undefined component formats.
