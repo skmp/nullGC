@@ -5,6 +5,7 @@
 #include "gc/gx/tev/tev.h"
 #include "gc/gx/setup/setup.h"
 #include "gc/gx/setup/fog.h"
+#include "gc/gx/gx_bbox.h"
 
 //sw renderer internals (raster sw_raster.cpp , pe sw_pe.cpp , efb copies sw_copy.cpp , glue sw.cpp)
 
@@ -33,11 +34,26 @@ struct sw_pe_t
 	bool dsta;
 	u8 dsta_v;
 	u32 lines;//field mask , bit 0 even lines , bit 1 odd
+	//bounding box : bb_cov (BP_PE_CTRL bit 6) counts covered pixels , else the ones passing the alpha and z tests ;
+	//the lines whose covered pixels reach the tev : the field lines , all w/o bb_cov (the alpha test is needed)
+	bool bb_cov;
+	u32 tlines;
 	gx_fog fog;//setup/fog.h , fog.type 0 : off
 	bool plain;//no fog , blend , logic op , dither : a pixel is its tev color (+ dst alpha) encoded
 };
 //the pixels of a quad on written lines (quads start on even lines : pixels 0 1 even , 2 3 odd)
 #define SW_FIELD_PX(l) (((l) & 1 ? 3u : 0u) | ((l) & 2 ? 12u : 0u))
+
+//pe bounding box (gx_bbox.h) : the box , the pixels this thread counted go in at sw_bb_flush (the end of a serial
+//draw , of a tile in the deferred queue , sw_par.cpp)
+extern u32 sw_bb[4];
+extern thread_local gx_bb_acc sw_bb_acc;
+void sw_bb_flush();
+//the counted pixels of a quad
+static INLINE void sw_bb_quad(const gx_quad* q)
+{
+	sw_bb_acc.add(q->x, q->x, q->y, q->y);
+}
 
 //fast paths (sw_raster.cpp , the same bits as the generic quads) , on per draw (sw_ds fast) : not
 //--gx-sw-generic , no trace , no test shader
@@ -88,9 +104,9 @@ struct sw_cst
 void sw_cst_tev(const sw_ds* s, sw_cst* k);
 //sw_pe_quad w/ the tev's result from k
 void sw_pe_quad_c(const sw_ds* s, gx_quad* q, sw_cst* k);
-//pixels xl..xr of efb line y (covered , on a field line) in one prim of k , z the rasterized z , zf the
-//fog's , k->ok
-void sw_pe_span_c(const sw_ds* s, s32 y, s32 xl, s32 xr, u32 z, u32 zf, const sw_cst* k);
+//pixels xl..xr of efb line y (covered , on a tlines line) in one prim of k , z the rasterized z , zf the
+//fog's , k->ok . wr : a field line (else only the bounding box)
+void sw_pe_span_c(const sw_ds* s, s32 y, s32 xl, s32 xr, u32 z, u32 zf, const sw_cst* k, bool wr);
 
 //a prim's fast path (sw_fp_prim)
 #define FP_QUAD 0//quads w/ the attributes they need

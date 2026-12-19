@@ -136,6 +136,25 @@ static void cmp_poke(u32 x, u32 y, bool z, u32 v)
 	gx_be_webgpu.poke(x, y, z, v);
 }
 
+static void cmp_bbox_set(u32 i, u32 lo, u32 hi)
+{
+	gx_be_sw.bbox_set(i, lo, hi);
+	gx_be_webgpu.bbox_set(i, lo, hi);
+}
+
+static void cmp_bbox_get(u16 v[4])
+{
+	u16 w[4];
+	gx_be_sw.bbox_get(v);
+	gx_be_webgpu.bbox_get(w);
+	if (!bad && memcmp(v, w, sizeof(w)))
+	{
+		bad = true;
+		printf("gx-compare: bounding box differs (draw %u , op %u , sync %u) : sw %u %u %u %u webgpu %u %u %u %u\n", ndraw, nop, nsync, v[0], v[1],
+		       v[2], v[3], w[0], w[1], w[2], w[3]);
+	}
+}
+
 gx_backend gx_be_cmp = {
 	"sw+webgpu",
 	cmp_init,
@@ -146,4 +165,6 @@ gx_backend gx_be_cmp = {
 	cmp_sync,
 	cmp_peek,
 	cmp_poke,
+	cmp_bbox_set,
+	cmp_bbox_get,
 };

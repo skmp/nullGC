@@ -14,7 +14,7 @@
 //    unit's a and b
 //  stage output : the dest reg , rgb from the color unit , a from the alpha unit
 //  pixel output : the low 8 bits of the last stage's results (an unclamped one wraps)
-//  ras : color channel 0/1 (clamped to u8) , 5 bump alpha , 6 bump alpha | its top 3 bits , others 0
+//  ras : color channel 0/1 (clamped to u8) , 2-4 channel 0 , 5 bump alpha , 6 bump alpha | its top 3 bits , 7 0
 //  tex : 0 in a stage w/o texture ; konst selections 8-11 (and 12-15 for alpha) read 0
 //texcoords : texels w/ GX_TC_FRAC (7) fraction bits , the low 25 bits , signed (the raster's , setup/setup.h)
 //indirect :
@@ -196,6 +196,9 @@ void tev_setup(tev_ctx* t, const gx_snap* st)
 		s->coord = (o >> 3) & 7;
 		s->tex = (o >> 6) & 1;
 		s->chan = (o >> 7) & 7;
+		//codes 2-4 read channel 0 , color and alpha (measured)
+		if (s->chan >= 2 && s->chan <= 4)
+			s->chan = 0;
 		u32 ic = bp[BP_IND_CMD + i];
 		s->bt = ic & 3;
 		s->ifmt = (ic >> 2) & 3;
@@ -258,6 +261,9 @@ void tev_setup(tev_ctx* t, const gx_snap* st)
 	t->zbias = bp[BP_ZTEX0] & 0xFFFFFF;
 	t->zfmt = bp[BP_ZTEX1] & 3;
 	t->zop = (bp[BP_ZTEX1] >> 2) & 3;
+	//op 3 adds , as 1 (measured)
+	if (t->zop == 3)
+		t->zop = 1;
 	deps_setup(t);
 }
 

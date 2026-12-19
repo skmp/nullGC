@@ -41,6 +41,8 @@ const SA_PE = 288u;
 const SA_TEV = 320u;
 const SA_TEX = 384u;
 const TC_TMEM = 0u;//byte offset of the tmem image in tc
+const OUT_BB = 2097664u;//WG_OUT_BB / 4
+const BB_TILES = 340u;//GX_TILES
 
 @group(0) @binding(0) var<storage, read_write> fb: array<u32>;
 @group(0) @binding(1) var<storage, read_write> tc: array<u32>;

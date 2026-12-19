@@ -64,7 +64,10 @@
 #define WG_OUT_BYTES (4 << 20)
 #define WG_OUT_RING WG_OUT_BYTES
 #define WG_OUT_GRID (WG_OUT_RING + 2048)
-#define WG_OUT_ALL (WG_OUT_GRID + (4 << 20))
+//the bounding box (wgsl/pe.wgsl pe_bbox) : l r t b , then those of the pixels counted since the last fold , per tile
+#define WG_OUT_BB (WG_OUT_GRID + (4 << 20))
+#define WG_OUT_BB_WORDS (4 + GX_TILES * 4)
+#define WG_OUT_ALL (WG_OUT_BB + WG_OUT_BB_WORDS * 4)
 //params : 64 words
 #define WG_PRM_WORDS 64
 

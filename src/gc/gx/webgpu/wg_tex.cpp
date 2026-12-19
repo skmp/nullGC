@@ -438,7 +438,7 @@ static bool map_desc(const gx_snap* st, u32 n, u32* d)
 	memset(d, 0, 16 * 4);
 	if (!tex_fmt_ok(fmt))
 		return true;
-	d[0] = 1 | (pre ? 2 : 0) | fmt << 4 | (m0 & 15) << 8 | ((m0 >> 4) & 1) << 12 | min << 13 | ((m0 >> 8) & 1) << 16 | ((tl >> 10) & 3) << 17;
+	d[0] = 1 | (pre ? 2 : 0) | fmt << 4 | (m0 & 15) << 8 | ((m0 >> 4) & 1) << 12 | min << 13 | ((m0 >> 8) & 1) << 16 | ((tl >> 10) & 3) << 17 | (st->bp[BP_FIELD_MODE] & 1) << 19;
 	d[1] = w | h << 16;
 	d[3] = (u32)(s32)(s8)((m0 >> 9) & 0xFF);
 	d[4] = m1 & 0xFF;

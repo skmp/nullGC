@@ -67,10 +67,13 @@
 	GX_PE_LINES r9
 	CHECK 2, r9, 0
 
-	//bp 0x48 : token + interrupt , acked by 1
+	//bp 0x48 : the token interrupt , acked by 1 . the token reg keeps what 0x47 wrote (measured on a wii) , a draw
+	//done behind it shows when it got there
 	GX_TOKEN_INT 0x5678
-	GX_WAIT_TOKEN 0x5678
-	CHECK 3, r3, 0x5678
+	GX_DRAW_DONE
+	GX_WAIT_FINISH
+	lhz r9, GX_PE_TOKEN(r31)
+	CHECK 3, r9, 0x1234
 	GX_PE_LINES r9
 	CHECK 4, r9, GX_PI_INT_PE_TOKEN
 	li r9, GX_ISR_TOKEN | GX_ISR_TOKEN_EN | GX_ISR_FINISH_EN

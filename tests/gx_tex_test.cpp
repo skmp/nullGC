@@ -430,6 +430,16 @@ static void t_lod()
 	map0(TF_RGBA8, 8, 8);
 	CHECK_EQ(quad(0, 0, T(4), 0, T(-4), 0), lev_c[3]);
 	CHECK_EQ(quad(0, 0, T(2), 0, 0, T(2)), lev_c[1]);//square quad : same as edge (|-2| is a step under 2 , the other diagonal 2)
+	//field mode (bp 0x68 bit 0 , a wii) : the y difference halved , x not ; bit 1 nothing
+	mode0 = MIN(1);
+	snap.bp[BP_FIELD_MODE] = 1;
+	map0(TF_RGBA8, 8, 8);
+	CHECK_EQ(quad(0, 0, 0, 0, 0, T(4)), lev_c[1]);
+	CHECK_EQ(quad(0, 0, T(4)), lev_c[2]);
+	snap.bp[BP_FIELD_MODE] = 2;
+	map0(TF_RGBA8, 8, 8);
+	CHECK_EQ(quad(0, 0, 0, 0, 0, T(4)), lev_c[2]);
+	snap.bp[BP_FIELD_MODE] = 0;
 }
 
 static void t_tmem()

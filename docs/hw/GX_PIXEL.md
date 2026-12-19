@@ -158,6 +158,7 @@ Repeat at n - 1 for sizes not a power of 2, and a + 1 = n, read past the texture
 ## Mip levels
 
     nearest : L = (lod + 16) >> 5 ; linear : L = lod >> 5 and L + 1 , weight lod & 31
+    BP 0x68 bit 0 (field mode) : the y difference (pixel 2 - pixel 0) >> 1 before the larger one is taken ; bit 1 nothing
 
 RAM textures I4 .. RGBA8, any size (BW x BH the format's block, B its bytes):
 
@@ -232,7 +233,8 @@ a, b, c are the low 8 bits of their source, d is 11 bits signed.
 
 - The last stage gives its low 8 bits, also to the alpha test.
 - The constants k/8 are 255 223 191 159 128 96 64 32.
-- A z texture adds in 24 bits and wraps. An 8 bit z is the texel's alpha, 16 bits are alpha and red (red low), 24 bits are r, g, b (b low).
+- A z texture adds in 24 bits and wraps. An 8 bit z is the texel's alpha, 16 bits are alpha and red (red low), 24 bits are r, g, b (b low). Op 3 adds, as op 1.
+- Rasterized color codes 2, 3 and 4 read channel 0 (color and alpha), 7 reads 0.
 
 ## Indirect texturing
 
@@ -334,7 +336,21 @@ BP 0x41 bit 11, the subtract bit in public lists, does nothing.
         else : it = R[n & 1][y & 15][x & 15]
     then the box filter on the grid , the format's bits ; xfb bytes y0 u y1 v = E.y E.u' O.y E.v' , then the y scale
 
-## Open
+## PE registers and readback
+
+    z peek (0xC8400000)   : 0x3F800000 | z >> 1 , raw z when PE 0x08 bit 2 is set
+    PE 0x00 .. 0x08 read  : the written value & 0x1F , 0xFFFF , 0x1FF , 0x7FF , 0x7
+    PE 0x0E (token)       : BP 0x47 v -> v & 0xFFFF ; BP 0x48 raises the interrupt and leaves it
+    BP 0xFE (mask)        : for the next BP write only (0x48 included) , a second 0xFE replaces the first
+    bounding box          : BP 0x55 = l | r << 10 , BP 0x56 = t | b << 10 ; read at PE 0x10 l , 0x12 r , 0x14 t , 0x16 b
+      a counted pixel (x , y) : l = min(l , x & ~1) , r = max(r , x | 1) , t , b the same in y
+      counted : BP 0x43 bit 6 set : every covered pixel (z off , z failing and alpha killed too)
+                bit 6 clear : the pixels passing the alpha test and the z test
+      the field mask and the update masks don't matter ; CP 0x10 .. 0x16 read 0
+    GP reset (PI 0x18 bit 0) : token 0 , l t 0x3FE , r b 0 ; PE 0x00 .. 0x08 , the TEV registers and the EFB kept
+
+Measured on the Wii in two rounds (`r3/tev`, `r3/pe`, `r3/raster` bb*, `r3/su/verify` vbb*, `r3/cp`): each rule was frozen on a fit seed and scored on held out seeds and a verifier seed. The z words were 0 wrong of 22528 on the verifier seed with the ZK corners (0, 1, 0x7FFFFF, 0x800000, 0xFFFFFE, 0xFFFFFF), the bounding box 0 of 126 + 40 held out readings and 0 of 63 verifier ones, the tokens 4 of 4 corner sequences. nullGC's z words, tokens, box and field mode were wrong before.
+
 
 - An emboss whose source slot shows an emboss, and 8 texgens with a regular one in slot 7 moved by an emboss (every other vertex of the draw is wrong, by vertex order, not pixel x).
 - Infinities and NaN. Denormals, w = 0 at a vertex, q = 0 at a vertex and a q plane of 0 along a column match nullGC.
@@ -347,3 +363,8 @@ BP 0x41 bit 11, the subtract bit in public lists, does nothing.
 - The scissor limit's x side.
 - RGB565 and z copies, y scale above 256, copies from an odd y, odd heights with a vertical filter (a stale line buffer), texture copies from an odd x (partly), the ring's contents at power on, antialiasing, 16 bit z.
 - A bump source in TEV stage 0 puts quads in other places on the Wii. nullGC does not.
+- Z peeks of 8 and 16 bits (nullGC takes them from the 32 bit word). The z peek format and the token on a GameCube.
+- Field mode with diagonal lod (nullGC halves the same difference), lines and points.
+- Bounding box: a region of the late test with draw order effects (3 of 126 fit readings), the field mask with a late z test, the value at power on (nullGC: the reset's), the PE 0x18 .. 0x2E counters (nullGC reads 0).
+- TEV PREV / C0 read before a stage writes them, past flat tiles (nullGC: the register's value).
+- What the GP reset does to the PE interrupt enables and the rest of the BP state.

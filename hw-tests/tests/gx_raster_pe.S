@@ -5,7 +5,8 @@
 //subtract (does nothing) , logic xor , rgba6 + dst alpha + the pe alpha read modes , linear fog
 //no oracle (gc hardware) ; register layouts from public gx register descriptions (yagcd) , expected values
 //worked out by hand : the blend (s * a + d * (1 - a) , cut) , subtract (measured on a
-//wii : the bit does nothing) , fog (linear , ortho : the fraction is the window z) , early z updates z before the alpha test (sdk docs)
+//wii : the bit does nothing) , fog (linear , ortho : the fraction is the window z) , early z updates z before the alpha test (sdk docs) ,
+//the z peek word (measured on a wii : 0x3F800000 | z >> 1 , raw w/ pe 0x08 bit 2)
 //ngc-no-oracle
 //ngc-args: --gx-inline
 #include "test.h"
@@ -114,6 +115,9 @@
 	R_Z 43, 205, 105, 0xFFFFFF
 	R_PIX 44, 215, 105, 0
 	R_Z 45, 215, 105, 0x100001
+	//the z word as the cpu gets it w/ pe 0x08 bit 2 clear
+	R_ZF 56, 215, 105, 0x3F880000
+	R_ZF 57, 205, 105, 0x3FFFFFFF
 
 	//blend over (100 150 200) : (200 100 50 a 64) src alpha / inv src alpha -> 125 137 162 (200/4 + 300/4 ,
 	//25 + 112.5 , 12.5 + 150 cut) , subtract w/ factors one one -> the sum 255 250 250 , logic xor -> 172 242 250

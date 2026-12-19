@@ -340,6 +340,59 @@ static void t_z()
 	sw_shade_hook = 0;
 }
 
+//bounding box (a wii's pe 0x10-0x16) : x & ~1 .. x | 1 , y the same ; bp 0x43 bit 6 counts covered pixels , clear
+//only ones past the alpha + z tests ; field mask and update masks don't matter
+static void bbox(u16 v[4], u32 early, u32 kill, u32 zm, u32 field, f64 x0, f64 y0, f64 x1, f64 y1)
+{
+	st_default();
+	kill_below = kill;
+	sw_shade_hook = shade;
+	zfill(0x800000);
+	bp(BP_PE_CTRL, early << 6);
+	bp(BP_ZMODE, zm);
+	bp(BP_FIELD_MASK, field);
+	bp(BP_BLEND, 0);
+	gx_be_sw.bbox_set(0, 0x3FF, 0);
+	gx_be_sw.bbox_set(1, 0x3FF, 0);
+	rect(x0, y0, x1, y1, 0xFFFFFF80, 0x100);
+	gx_be_sw.bbox_get(v);
+}
+
+static void t_bbox()
+{
+	u16 v[4];
+	//5..9 x 3..6 -> 4..9 , 2..7
+	for (u32 early = 0; early < 2; early++)
+	{
+		bbox(v, early, 0, 0, 3, 5, 3, 10, 7);
+		CHECK(v[0] == 4 && v[1] == 9 && v[2] == 2 && v[3] == 7);
+		//nothing on the odd lines , no updates : the same
+		bbox(v, early, 0, 0, 2, 5, 3, 10, 7);
+		CHECK(v[0] == 4 && v[1] == 9 && v[2] == 2 && v[3] == 7);
+		bbox(v, early, 0, 0, 0, 5, 3, 10, 7);
+		CHECK(v[0] == 4 && v[1] == 9 && v[2] == 2 && v[3] == 7);
+		//alpha killed : early still counts , late not
+		bbox(v, early, 255, 0, 3, 5, 3, 10, 7);
+		CHECK(early ? v[0] == 4 && v[3] == 7 : v[0] == 0x3FF && v[1] == 0);
+		//z never : early counts , late not ; z less , 0x100 < 0x800000 : both
+		bbox(v, early, 0, 1, 3, 5, 3, 10, 7);
+		CHECK(early ? v[0] == 4 && v[3] == 7 : v[0] == 0x3FF && v[1] == 0);
+		bbox(v, early, 0, 1 | 1 << 1, 3, 5, 3, 10, 7);
+		CHECK(v[0] == 4 && v[1] == 9 && v[2] == 2 && v[3] == 7);
+		//a second rect widens it
+		rect(20, 30, 21, 31, 0xFFFFFF80, 0x100);
+		gx_be_sw.bbox_get(v);
+		CHECK(v[0] == 4 && v[1] == 21 && v[2] == 2 && v[3] == 31);
+	}
+	//a draw w/ nothing counted keeps the reset
+	bbox(v, 0, 255, 0, 3, 5, 3, 10, 7);
+	CHECK(v[0] == 0x3FF && v[1] == 0 && v[2] == 0x3FF && v[3] == 0);
+	gx_be_sw.bbox_set(0, 0x3FE, 0);
+	gx_be_sw.bbox_set(1, 0x3FE, 0);
+	kill_below = 0;
+	sw_shade_hook = 0;
+}
+
 static void fill(u32 v)
 {
 	for (u32 i = 0; i < 64 * SW_EFB_W; i++)
@@ -640,6 +693,7 @@ static int gx_raster_tests()
 	t_tiles();
 	t_persp();
 	t_z();
+	t_bbox();
 	t_blend();
 	t_dither();
 	t_fog();

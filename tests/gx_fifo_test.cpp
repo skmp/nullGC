@@ -280,16 +280,36 @@ static void t_commands(bool inl)
 	gxt_bp(BP_DRAW_DONE, 2);
 	gxt_flush();
 	CHECK_EQ(pe_lines(), PI_INT_PE_FINISH);
+	//0x48 : the interrupt , the token stays what 0x47 wrote (measured)
+	gxt_bp(BP_TOKEN, 0x5A5A);
 	gxt_bp(BP_TOKEN_INT, 0xBEEF);
 	gxt_flush();
 	CHECK_EQ(pe_lines(), PI_INT_PE_FINISH | PI_INT_PE_TOKEN);
 	CHECK_EQ(ReadMem16(0xCC00100A), EN);
-	CHECK_EQ(ReadMem16(0xCC00100E), 0xBEEF);
+	CHECK_EQ(ReadMem16(0xCC00100E), 0x5A5A);
 	WriteMem16(0xCC00100A, EN | PE_ISR_TOKEN | PE_ISR_FINISH);
 	gxt_bp(BP_TOKEN, 0x1234);
 	gxt_flush();
 	CHECK_EQ(pe_lines(), 0);
 	CHECK_EQ(ReadMem16(0xCC00100E), 0x1234);
+	//the bp mask is for the next write only , 0x48 uses it up , a second mask wins (a wii's tokens)
+	gxt_bp(BP_MASK, 0x00FF);
+	gxt_bp(BP_TOKEN, 0xABCD);
+	gxt_bp(BP_TOKEN, 0x5678);
+	gxt_flush();
+	CHECK_EQ(ReadMem16(0xCC00100E), 0x5678);
+	gxt_bp(BP_TOKEN, 0x1234);
+	gxt_bp(BP_MASK, 0xFF00);
+	gxt_bp(BP_MASK, 0x00FF);
+	gxt_bp(BP_TOKEN, 0xABCD);
+	gxt_flush();
+	CHECK_EQ(ReadMem16(0xCC00100E), 0x12CD);
+	gxt_bp(BP_MASK, 0x00FF);
+	gxt_bp(BP_TOKEN_INT, 0xABCD);
+	gxt_bp(BP_TOKEN, 0xE370);
+	gxt_flush();
+	CHECK_EQ(ReadMem16(0xCC00100E), 0xE370);
+	WriteMem16(0xCC00100A, EN | PE_ISR_TOKEN | PE_ISR_FINISH);
 	WriteMem16(0xCC00100A, 0);
 	gc_cfg.pe_finish_delay = PE_FINISH_DELAY;
 	//cp regs
@@ -793,10 +813,22 @@ static void t_efb()
 	CHECK_EQ(ReadMem8(0xC8000001 | 5 << 2 | 7 << 12), 0x22);
 	WriteMem8(0xC8000003 | 5 << 2 | 7 << 12, 0xAA);
 	CHECK_EQ(ReadMem32(0x08000000 | 5 << 2 | 7 << 12), 0x002233AA);
-	//z is its own buffer
-	WriteMem32(0xC8400000 | 5 << 2 | 7 << 12, 0x00FFFFFF);
-	CHECK_EQ(ReadMem32(0xC8400000 | 5 << 2 | 7 << 12), 0x00FFFFFF);
+	//z is its own buffer , it reads 0x3F800000 | z >> 1 , raw w/ pe 0x08 bit 2 (measured) , pe 0x08 keeps 3 bits
+	WriteMem32(0xC8400000 | 5 << 2 | 7 << 12, 0x00ABCDEF);
+	CHECK_EQ(ReadMem32(0xC8400000 | 5 << 2 | 7 << 12), 0x3FD5E6F7);
+	WriteMem16(0xCC001008, 0xFFFC);
+	CHECK_EQ(ReadMem16(0xCC001008), 4);
+	CHECK_EQ(ReadMem32(0xC8400000 | 5 << 2 | 7 << 12), 0x00ABCDEF);
+	WriteMem16(0xCC001008, 0);
 	CHECK_EQ(ReadMem32(0xC8000000 | 5 << 2 | 7 << 12), 0x002233AA);
+	//the other config regs keep 5 , 16 , 9 , 11 bits
+	const u16 msk[4] = { 0x1F, 0xFFFF, 0x1FF, 0x7FF };
+	for (u32 i = 0; i < 4; i++)
+	{
+		WriteMem16(0xCC001000 + i * 2, 0xFFFF);
+		CHECK_EQ(ReadMem16(0xCC001000 + i * 2), msk[i]);
+		WriteMem16(0xCC001000 + i * 2, 0);
+	}
 }
 
 //efb peek w/o a draw done : the triangles still batched reach the backend first , a poke lands after them
@@ -866,10 +898,13 @@ static void t_peek_flush(bool inl)
 }
 
 //pi fifo reset (the sdk's abort frame) w/ a draw waiting for vertices : dropped , the gp starts at a
-//command again after the fifo is set up anew
+//command again after the fifo is set up anew ; the gp reset's pe side as a wii showed it
 static void t_abort(bool inl)
 {
 	gxt_mode(inl);
+	gxt_bp(BP_BBOX0, 0x3FF);
+	gxt_bp(BP_TEV_REG_LO, 0x123);
+	gxt_flush();
 	gxt_cp(CPR_VCD_LO, GX_VA_DIRECT << 9);
 	gxt_cp(CPR_VAT_A, 1 | GX_F_F32 << 1);
 	gxt_u8(GXC_NOP);
@@ -879,13 +914,37 @@ static void t_abort(bool inl)
 	gxt_flush();
 	CHECK(gx_cp_draw_pending());
 	CHECK((gxt_cp_sr() & CP_SR_CMD_IDLE) == 0);
+	WriteMem16(0xCC001000, 0x15);
+	WriteMem32(0xC8000000 | 3 << 2 | 2 << 12, 0x00ABCDEF);
+	WriteMem32(0xC8400000 | 3 << 2 | 2 << 12, 0x00654321);
 	WriteMem32(0xCC003018, 1);
 	WriteMem32(0xCC003018, 0);
 	CHECK(!gx_cp_draw_pending());
+	//the gp reset (a wii) : token 0 , bounding box 0x3FE / 0 , cp 0x10-0x16 read 0
+	CHECK_EQ(ReadMem16(0xCC00100E), 0);
+	CHECK_EQ(ReadMem16(0xCC001010), 0x3FE);
+	CHECK_EQ(ReadMem16(0xCC001012), 0);
+	CHECK_EQ(ReadMem16(0xCC001014), 0x3FE);
+	CHECK_EQ(ReadMem16(0xCC001016), 0);
+	CHECK_EQ(ReadMem16(0xCC000010), 0);
+	//kept : pe cfg , tev regs , the efb
+	CHECK_EQ(ReadMem16(0xCC001000), 0x15);
+	CHECK_EQ(gx_bp.tevreg[0][0], 0x123);
+	CHECK_EQ(ReadMem32(0xC8000000 | 3 << 2 | 2 << 12) & 0xFFFFFF, 0xABCDEF);
+	WriteMem16(0xCC001008, 4);
+	CHECK_EQ(ReadMem32(0xC8400000 | 3 << 2 | 2 << 12), 0x654321);
+	WriteMem16(0xCC001008, 0);
+	WriteMem16(0xCC001000, 0);
 	gxt_fifo(BASE, 0x10000);
+	gxt_bp(BP_TOKEN_INT, 0x4343);
+	gxt_flush();
+	CHECK_EQ(ReadMem16(0xCC00100E), 0);
+	gxt_bp(BP_BBOX0, 0x3FF);
 	gxt_bp(BP_TOKEN, 0x4242);
 	gxt_flush();
 	CHECK_EQ(ReadMem16(0xCC00100E), 0x4242);
+	CHECK_EQ(ReadMem16(0xCC001010), 0x3FF);
+	CHECK_EQ(ReadMem16(0xCC001012), 0);
 	CHECK_EQ(gx_stats.vertices, 0);
 	CHECK((gxt_cp_sr() & CP_SR_CMD_IDLE) != 0);
 }

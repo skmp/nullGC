@@ -72,6 +72,7 @@ void mdl_tex_setup(mdl_map* mp, const gx_snap* st, u32 n, const mdl* m)
 	mp->mag = (m0 >> 4) & 1;
 	mp->min = (m0 >> 5) & 7;
 	mp->diag = (m0 >> 8) & 1;
+	mp->field = st->bp[BP_FIELD_MODE] & 1;
 	mp->bias = (s32)(s8)((m0 >> 9) & 0xFF);
 	mp->minlod = m1 & 0xFF;
 	mp->maxlod = (m1 >> 8) & 0xFF;
@@ -426,11 +427,12 @@ static void fetch(mdl* m, const mdl_map* mp, u32 l, u32 x, u32 y, u8 o[4])
 
 //lod (tex.cpp quad_lod) , 1/32 , biased : the largest |ds| / |dt| , its leading one and the 5 bits under it (a priority
 //encoder and a shift , no multiplier) . differences 26 bits signed , rho saturated at 2^21 (past every level w/ any bias) ,
-//the biased lod saturated to -1 .. 320 , 10 bits signed (a 0 rho is as a 1 : under 0 w/ any bias)
-static INLINE u32 rho1(s32 a, s32 b)
+//the biased lod saturated to -1 .. 320 , 10 bits signed (a 0 rho is as a 1 : under 0 w/ any bias) . BP_FIELD_MODE
+//bit 0 : the second difference >> 1
+static INLINE u32 rho1(s32 a, s32 b, u32 sh = 0)
 {
 	s32 d = cuts(a - b, 26);
-	u32 r = (u32)(d < 0 ? ~d : d);
+	u32 r = (u32)(d < 0 ? ~d : d) >> sh;
 	return r >> 21 ? 1 << 21 : r;
 }
 
@@ -439,7 +441,7 @@ static s32 quad_lod(const mdl_map* mp, const s32 st[4][2])
 	u32 a = mp->diag ? 3 : 1, b = mp->diag ? 1 : 0, r = 0;
 	for (u32 k = 0; k < 2; k++)
 	{
-		u32 d0 = rho1(st[a][k], st[0][k]), d1 = rho1(st[2][k], st[b][k]);
+		u32 d0 = rho1(st[a][k], st[0][k]), d1 = rho1(st[2][k], st[b][k], mp->field);
 		r = d0 > r ? d0 : r;
 		r = d1 > r ? d1 : r;
 	}

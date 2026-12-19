@@ -442,9 +442,20 @@ static void t_peek()
 	WriteMem32(0xC8000000 | 7 << 2 | 7 << 12, 0x00FF8008);
 	CHECK_EQ(sw_efb[7 * SW_EFB_W + 7], 31u << 11 | 32 << 5 | 1);
 	CHECK_EQ(ReadMem32(0xC8000000 | 7 << 2 | 7 << 12), 0xFFFF8208);
-	//z
+	//z : 0x3F800000 | z >> 1 , raw w/ pe 0x08 bit 2 (a wii's corners)
 	WriteMem32(0xC8400000 | 5 << 2 | 7 << 12, 0x01ABCDEF);
+	CHECK_EQ(ReadMem32(0xC8400000 | 5 << 2 | 7 << 12), 0x3FD5E6F7);
+	c->pe.cfg[4] = 6;
 	CHECK_EQ(ReadMem32(0xC8400000 | 5 << 2 | 7 << 12), 0x00ABCDEF);
+	static const u32 zk[6][2] = { { 0, 0x3F800000 }, { 1, 0x3F800000 }, { 0x7FFFFF, 0x3FBFFFFF }, { 0x800000, 0x3FC00000 }, { 0xFFFFFE, 0x3FFFFFFF }, { 0xFFFFFF, 0x3FFFFFFF } };
+	for (u32 i = 0; i < 6; i++)
+	{
+		c->pe.cfg[4] = 0;
+		WriteMem32(0xC8400000 | 5 << 2 | 7 << 12, zk[i][0]);
+		CHECK_EQ(ReadMem32(0xC8400000 | 5 << 2 | 7 << 12), zk[i][1]);
+		c->pe.cfg[4] = 4;
+		CHECK_EQ(ReadMem32(0xC8400000 | 5 << 2 | 7 << 12), zk[i][0]);
+	}
 	//outside the efb : reads 0 , writes dropped
 	WriteMem32(0xC8000000 | 700 << 2 | 7 << 12, 0x11223344);
 	CHECK_EQ(ReadMem32(0xC8000000 | 700 << 2 | 7 << 12), 0);

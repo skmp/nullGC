@@ -7,6 +7,7 @@
 #include "xf/xf.h"
 #include "gc/pe/pe.h"
 #include "prof/prf.h"
+#include "gx_bbox.h"
 
 gx_cp_regs gx_cpr;
 gx_xf_regs gx_xf;
@@ -244,8 +245,13 @@ static void bp_write(u32 v)
 		pe_set_token((u16)nv);
 		break;
 	case BP_TOKEN_INT:
+		//the interrupt , PE_TOKEN keeps what the last BP_TOKEN wrote (measured)
 		gx_be->sync();
-		pe_raise_token((u16)nv);
+		pe_raise_token();
+		break;
+	case BP_BBOX0:
+	case BP_BBOX1:
+		gx_bbox_bp(reg, nv);
 		break;
 	case BP_COPY:
 	case BP_PRELOAD:
