@@ -14,6 +14,7 @@
 #include "gc/pi/pi.h"
 #include "gc/pe/pe.h"
 #include "platform/plat.h"
+#include "prof/prf.h"
 
 #define sh (gc_ctx()->gx)
 
@@ -644,6 +645,8 @@ void gx_fifo_abort()
 u32 gx_efb_read(u32 addr, u32 sz)
 {
 	gx_sync();
+	if (gx_prf)
+		gx_prf_efb(false);
 	u32 v = gx_be->peek((addr >> 2) & 0x3FF, (addr >> 12) & 0x3FF, (addr >> 22) & 1);
 	if (sz == 4)
 		return v;
@@ -655,6 +658,8 @@ u32 gx_efb_read(u32 addr, u32 sz)
 void gx_efb_write(u32 addr, u32 v, u32 sz)
 {
 	gx_sync();
+	if (gx_prf)
+		gx_prf_efb(true);
 	u32 x = (addr >> 2) & 0x3FF, y = (addr >> 12) & 0x3FF;
 	bool z = (addr >> 22) & 1;
 	if (sz != 4)
@@ -701,6 +706,12 @@ bool gx_init()
 	if (!gx_be->init())
 		return false;
 	gx_cp_init();
+	//the profiler's hooks run in stream order on one thread , its texture sampler is the trace's / golden's slot , its
+	//pixel / texture / bin counts come from the sw renderer
+	if (gc_cfg.gx_profile && (!gc_cfg.gx_inline || gc_cfg.gx_trace || gc_cfg.gx_golden || gx_be != &gx_be_sw))
+		printf("gx: --gx-profile needs --gx-inline , the sw backend and no --gx-trace / --gx-golden , not profiling\n");
+	else if (gc_cfg.gx_profile)
+		gx_prf_open(gc_cfg.gx_profile, gc_cfg.gx_profile_from, gc_cfg.gx_profile_to);
 	return true;
 }
 
@@ -720,6 +731,7 @@ void gx_reset()
 void gx_term()
 {
 	gx_stop();
+	gx_prf_close();
 	gx_cp_term();
 	if (gx_be)
 		gx_be->term();

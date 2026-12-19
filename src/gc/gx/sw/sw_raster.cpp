@@ -28,6 +28,7 @@
 #include "sw_int.h"
 #include "gc/gx/setup/setup.h"
 #include "sw_trace.h"
+#include "gc/gx/prof/prf.h"
 #include <type_traits>
 
 bool sw_generic;
@@ -78,8 +79,8 @@ void sw_fp_setup()
 	sw_ds& s = sw_ds0;
 	s.tev = sw_tev;
 	s.tex = sw_tex;
-	s.fast = !sw_generic && !sw_trc && !sw_shade_hook;
-	tev_set_fast(sw_tev, !sw_generic);
+	s.fast = !sw_generic && !sw_trc && !sw_shade_hook && !gx_prf;
+	tev_set_fast(sw_tev, !sw_generic && !gx_prf);
 	if (!s.fast)
 		return;
 	const sw_pe_t& pe = s.pe;
@@ -504,6 +505,8 @@ static void tri_tile(const sw_ds* s, const gx_prim* p, s32 tx0, s32 ty0, s32 tx1
 			quad_attr(p, s->pe.fog.type != 0, &q);
 			if (sw_trc)
 				sw_trc_quad(&q);
+			else if (gx_prf)
+				gx_prf_quad(&q);
 			else
 				sw_pe_quad_s(s, &q);
 		}
@@ -545,8 +548,11 @@ void sw_tile_prim(const sw_ds* s, const gx_prim* p, const sw_fp* f, sw_cst* k, s
 static void raster_batch(const gx_tri* t, u32 n)
 {
 	u32 m = 0;
+	u64 c0 = gx_prf ? gx_prf_clk() : 0;
 	for (u32 i = 0; i < n; i++)
 		m += gx_prim_setup(&r_rs, &t[i], &r_prim[m]);
+	if (gx_prf)
+		gx_prf_prim(r_prim, m, gx_prf_clk() - c0);
 	if (!m || !gx_bin(&r_bins, r_prim, m))
 		return;
 	const sw_ds* s = &sw_ds0;
@@ -581,7 +587,8 @@ void sw_raster(const gx_tri* t, u32 n)
 	r_nprim = r_batch = 0;
 	while (n)
 	{
-		u32 k = n < SW_BATCH ? n : SW_BATCH;
+		//the profiler : a triangle at a time , the order the fpga draws in
+		u32 b = gx_prf ? 1 : SW_BATCH, k = n < b ? n : b;
 		raster_batch(t, k);
 		t += k;
 		n -= k;

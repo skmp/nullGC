@@ -6,6 +6,7 @@
 #include "gc/pi/pi.h"
 #include "gc/gx/gx.h"
 #include "gc/host/video_out.h"
+#include "gc/gx/prof/prf.h"
 
 //timing model : the vi counts samples of a 27 mhz domain clock (13.5 mhz samples , or 27 mhz w/ the 54 mhz
 //clock select) , a line is two half lines of hlw samples , a field is 3*equ (pre eq , vsync , post eq)
@@ -206,6 +207,8 @@ static void vi_field_event(u32 param, u32 late)
 	vi_field_sched(vi.field_at + 1);
 	if (vi_field_hook)
 		vi_field_hook(field);
+	if (gx_prf_en)
+		gx_prf_field(&f, vo_field_count());
 	vo_post(&f);
 }
 

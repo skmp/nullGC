@@ -6,6 +6,7 @@
 #include "vtx/vtx.h"
 #include "xf/xf.h"
 #include "gc/pe/pe.h"
+#include "prof/prf.h"
 
 gx_cp_regs gx_cpr;
 gx_xf_regs gx_xf;
@@ -113,7 +114,10 @@ void gx_tri_flush()
 {
 	if (!tcount)
 		return;
+	u64 c0 = gx_prf ? gx_prf_clk() : 0;
 	gx_be->draw(&gx_bp, tbuf, tcount);
+	if (gx_prf)
+		gx_prf_be_clk += gx_prf_clk() - c0;
 	gx_stats.tris += tcount;
 	tcount = 0;
 }
@@ -215,6 +219,8 @@ static void bp_write(u32 v)
 	//color/konst regs share these addresses , the snapshot keeps both
 	if ((reg & 0xF8) == BP_TEV_REG_LO)
 		gx_bp.tevreg[(nv >> 23) & 1][reg & 7] = nv;
+	if (op && gx_prf)
+		gx_prf_bp(&gx_bp, reg);
 	switch (reg)
 	{
 	case BP_DRAW_DONE:
@@ -243,7 +249,12 @@ static void draw_end()
 	gx_stats.draws++;
 	gx_stats.vertices += dr.count;
 	dr.on = false;
+	u32 t0 = gx_stats.tris + tcount;
+	//the xf's own time : w/o the backend draws of the batches it filled
+	u64 c0 = gx_prf ? gx_prf_clk() - gx_prf_be_clk : 0;
 	xf_draw(dr.prim, vbuf, dr.count);
+	if (gx_prf)
+		gx_prf_draw(dr.prim, dr.vat, dr.count, dr.vsz, gx_stats.tris + tcount - t0, gx_prf_clk() - gx_prf_be_clk - c0);
 }
 
 //the next run of vertices : whole vertices only , in place up to the ring end , one through the bounce buffer
