@@ -84,7 +84,13 @@ Every step is in the 12 bit unit and in the order of the brackets. N is the tran
     den = (k0 + k1 c) + (k2 (p p)) rc(v)     specular
     f = (dif num) rc(den)                    attenuation bit (9) set , else f = dif
 
-A den of 0 gives a huge reciprocal, and 0 times it is 0.
+An exponent field of 0 has no special case (r4, a den of 0 or a denormal one, a light at the eye; held out):
+
+    rc(+-0) = +-0x1.ffep126                  field 253 , the table at mantissa 0 , not inf
+    rs(0) = 0x1.6ap63                        field 190 , the odd exponent half , not 0
+    add : a sum under 2^-126 (field 0) is +0 , its sign dropped
+    a0 = 2^-126 over k = 0 : f = 2 (2 - 2^-11 , cut) ; a light within 2^-63 of the eye : L rs(L.L) finite , not 0
+    products under 2^-126 : +-0 , the sign not distinguished by the data (nullGC keeps it)
 
 Past the f32 range (pin/xf r2; the reciprocal of sums held out, products fitted on 6 frames, not held out):
 

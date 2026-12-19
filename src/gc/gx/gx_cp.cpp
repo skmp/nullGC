@@ -340,7 +340,11 @@ u32 gx_cp_exec(gx_src* s)
 		if (!gx_src_get(s, 5, cnt * 4, &st))
 			return 0;
 		for (u32 i = 0; i < cnt; i++)
-			xf_store((h & 0xFFFF) + i, st.r32());
+		{
+			u32 w = st.r32(), a = xf_load_addr(h & 0xFFFF, cnt, i);
+			if (a != ~0u)
+				xf_store(a, w);
+		}
 		gx_stats.xf_words += cnt;
 		xf_changed(h & 0xFFFF, cnt);
 		break;
@@ -410,6 +414,7 @@ void gx_cp_abort()
 {
 	gx_tri_flush();
 	dr.on = false;
+	xf_fifo_reset();
 }
 
 //a display list : commands in ram , addr/size 32 byte units like the fifo
