@@ -34,6 +34,10 @@ From the vertex to the copied image: the transform unit's arithmetic, lighting, 
 | denormal and 0 positions and texture coordinates, w = 0 and q = 0 at a vertex, a q plane of 0 | exact, held out | 1 of 30,263 px, one texel of a perspective tile, as before |
 | p and q of slivers wider than 26 bits | coverage exact; the coordinate **not known** | 0 of 4,116 px covered differently; 3,043 of them with another texel |
 | sample positions other than the center (BP 1-4) | **not modeled** | see below |
+| XF 0x1005 bits 0 and 1 (no clipping, no trivial reject), w > 0 | exact, held out (r4) | 1 colour px (2 z) of the held-out set (stock 124,818); a second held-out set 23 colour / 36 z px (stock 56,005), all on lines clipped at the guard band, near or far plane (a line class that differs with 0x1005 = 0 too); 0 coverage px |
+| light denominators of 0 or denormal, a light at the eye | exact, held out (r4) | 0 of 1,200 cases (stock 164); the fit sets 0 of 918 (stock 152) |
+| a vertex without color 0, normal or texcoord | exact, held out (r3) | color 0: 0 of 18,768 points with an in-frame history (stock 13,283); normal and texcoord 0 of 144 reads (stock 144) |
+| LOAD_XF into the matrix memory (0x000-0x0FF) | pairs exact, held out (r4); 5 word loads at 6 and 7 not | 151,264 of 151,552 px of the held-out set (stock 151,203), the same as the frozen rule; the misses are 5 word loads at 6 and 7 and a far off-screen point burst |
 | everything under "Unknown" | our choice | - |
 
 ## What the counts cover
@@ -71,6 +75,14 @@ A second unit works on **12 bit** mantissas: normals, light directions, all of l
 
 A matrix row is `add(add(x m0, y m1), add(z m2, m3))`. The window position is `add(mul(mul(X, rcp(W)), scale), offset)`. A whole window coordinate right of the offset therefore comes out 1/12 pixel low.
 
+Matrix memory (0x000-0x0FF, position and texture matrices) takes a LOAD_XF in word pairs: pair k of an n word load at a goes to (a & ~3) + 2k and the next word, an odd last word is dropped. A single word is lost, an unaligned start lands at the start of its row, and aligned even loads (every SDK load) are exact. Waiting, padding or later draws never make a lost word appear. Normal matrices (0x400) and lights (0x600) take single words. Measured on loads that stay below 0x100; 5 word loads at 6 and 7 don't fit (the hardware acts as if written to row 2), loads running past 0x100 and LOAD_INDX are written word by word in nullGC.
+
+A vertex without an attribute (by the CP VCD, XF 0x1008 agreeing) gets a stale value:
+
+- color 0: the transform unit keeps a ring of 16 color 0 values. Every vertex that carries color 0 writes ring[wp] and advances wp (mod 16), drawn or not (zero area pads count). A vertex without color 0 reads ring[wp], the 16th colored vertex back, and does not advance wp. The FIFO reset (PI 0x3018) sets wp to 0 and keeps the entries. r g b measured, alpha from the ring is our choice.
+- normal, texcoord: the last value loaded for it (measured as texgen sources). For lighting it's our choice: a lit vertex without a normal gave full diffuse on the Wii, which the last normal doesn't explain.
+- color 1 alone reads a stale constant that changes between sessions; nullGC gives 0. Binormal and tangent were not measured (0).
+
 Positions snap to **1/12 pixel**: `su = floor(12 window)`, clamped to 0..16383, before the scissor offset is subtracted. z is floored and clamped to 24 bits.
 
 ## Lighting
@@ -81,7 +93,7 @@ All in 12 bits. N is the normal after the normal matrix. It is **not** normalize
 - Attenuation (bit 9): p = L.dir (spot) or N.dir (specular), 0 when it is negative. Specular is also 0 when N.L < 0, but not when N.L is exactly 0. c = p rs(L.L) or p rs(N.N).
   - numerator `(a0 + a1 c) + (a2 (p p)) rcp(L.L or N.N)`, 0 when negative
   - denominator, spot: `(k0 + k2 L.L) + k1 (L.L rs(L.L))`; specular: `(k0 + k1 c) + (k2 (p p)) rcp(N.N)`
-  - a denominator of 0 acts as a huge reciprocal, and 0 times it is 0
+  - 1/x and 1/sqrt(x) have no special case for 0: 1/+-0 is +-0x1.ffep126 (the table's first entry at the top exponent), 1/sqrt(0) is 0x1.6ap63. A denominator of 0 therefore scales the numerator by about 2^127 instead of saturating (a0 = 2^-126 over k = 0 is a factor of 2), and a light at the eye gets a finite direction. A sum under 2^-126 is +0, its sign dropped (a specular denominator cancelling to a negative denormal lights as +0). Products under 2^-126 keep their sign in nullGC; the data can't tell.
   - past the float range: a product of 2^127 or more is infinity, a sum there stays a number. 1/x of x in [2^126, 2^127) is 0, of x in [2^127, 2^128) about 2^128 / x (a number past the float range, kept until the factor), of infinity 2^128. 1/sqrt of infinity is 2^-64 (fitted on one scene). The 1/x of sums was held out, the product rule comes from 6 frames that refuted the first, frozen rule. The frozen rule had 1/x of infinity as the table's first entry, (4095/4096) 2^128; with the product rule that still leaves 1,280 of those 6,400 px 1 low, so 2^128 was fitted on the same frames and is not held out either.
 - A light color byte counts as 256 c / 255. Each light adds trunc(factor color), held to +-255, to an integer sum that starts as the 8 bit ambient color. After every light, 0 to 7, the sum is held to -256..255. A negative sum is 0 at the end.
 - The result is `((sum + (sum >> 7)) material) >> 8`. With lighting off it is the material.
@@ -105,6 +117,13 @@ All in 12 bits. N is the normal after the normal matrix. It is **not** normalize
 5. Colors of new vertices are perspective correct: `((ca wa) (1 - t) + (cb wb) t) rcp(w)`. They are cut to 8 bits after every plane.
 
 Culling uses the sign of the snapped area. Zero area triangles are dropped.
+
+XF 0x1005 (r4, every w > 0, finite attributes). The trivial reject is the one above for triangles; a line is rejected when both ends are outside the same plane (guard band, near, far), a point when its vertex is outside any of them.
+
+- bit 1 (no trivial reject): what the reject would drop is drawn completely unclipped, every vertex divided and windowed with the su clamp and setup's z clamp. What it keeps is clipped as with bit 1 clear.
+- bit 0 (no clipping): everything the reject keeps is drawn unclipped. The reject still runs, so with bit 1 clear rejected lines and points beyond the guard band are dropped.
+- both bits: everything unclipped. Whether the "beyond" tests after the near plane and at the end still run under bit 1 isn't distinguished by the data; nullGC keeps them.
+- bit 2 changes the colour (up to 14) and z of some guard band clipped triangles, never coverage. Not modeled.
 
 ## Lines and points
 
@@ -272,9 +291,13 @@ Not measured, so nullGC's behavior is a choice:
 - texture coordinate offsets of lines and points with range bias or cylindrical wrap, and with a q that is not constant.
 - an emboss whose source slot shows an emboss result, an emboss in slot 0, a source after the emboss, and 8 texgens with a regular one in slot 7 moved by an emboss. There every other vertex of the draw is wrong in the moved emboss slots (k = 1: slot 7 on the even vertices; k = 2: slot 6 on the odd and slot 7 on the even ones), by the order of the vertices, not their x (2,400 of 51,198 points of the held-out set). What those vertices hold is not found: no neighbour vertex, other source, light, row or matrix gives it. nullGC applies the placement rule to them as well.
 - color texgens from color 1, in other slots than 0, from lit channels, with a dual transform.
-- light denominators that are denormal or exactly 0; light factors past the float range with more than one light or other state per vertex (the scenes had one light and constant state).
+- products under 2^-126 in the lighting unit (their sign); light factors past the float range with more than one light or other state per vertex (the scenes had one light and constant state).
 - when the transform unit reads its memory. On the Wii a state write right after a draw can still change the last vertices in flight; nullGC draws them with the old state.
 - the second color channel, 16 bit z and antialiasing.
+- XF 0x1005 with w <= 0 (never measured, a suspect for the wedges below; nullGC windows those vertices too) and bit 2.
+- the colour of lines clipped at the guard band, near or far plane: up to +-2 per channel along part of their length, with any 0x1005 (also 0).
+- LOAD_XF of 5 words at 6 or 7, matrix loads that run past 0x100, LOAD_INDX into the matrix memory.
+- a vertex without color 0 when the VCD and XF 0x1008 disagree, the alpha it reads, normals in lighting, binormals and tangents, color 1 alone; whether the vertices of a draw cut off by a FIFO reset write the ring.
 - copies and blending of RGB565, copies of z (they go through the ring as bytes here, and the box filter takes the 24 bit z), y scale above 256, texture copies with field mode bits, whether field mode 1 walks the ring.
 - copies from an odd y. The fitted rule (one line lower in the first tile row, the last row of it not stored) failed its held-out set: texture copies with the identity filter follow it (0 of 32,959 picture bytes), with a vertical filter tile row L - 2 differs (855 of 134,351), and XFB copies don't follow it at all (19,021 of 51,636). nullGC has no odd y rule. Odd y with an odd height blocked the Wii's graphics processor six times.
 - odd heights with a vertical filter. The Wii reads a stale line: the previous filter with the bottom clamp takes line row - 2 in the first row of the last 16 line tile, the next filter some pixel pairs of the last row from x + 4 of a line above the last tile. It looks like a line buffer that is not refilled. nullGC reads the lines the rule names.

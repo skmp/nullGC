@@ -68,12 +68,16 @@ static void persp()
 	xf_u(XF_PROJ_TYPE, 0);
 }
 
+//the vcd of the vertices the tests feed : pos , normal , both colors , every texcoord (the xf fills what isn't there)
+#define VCD_LO_ALL (1 << 9 | 1 << 11 | 1 << 13 | 1 << 15)
+#define VCD_HI_ALL 0x5555
+
 //base state : ortho , pos/nrm matrix 0 identity , 1 color channel from the vertex , no texgens , no cull
 static void base()
 {
 	gxt_mode(true);
-	gxt_cp(CPR_VCD_LO, 0);
-	gxt_cp(CPR_VCD_HI, 0);
+	gxt_cp(CPR_VCD_LO, VCD_LO_ALL);
+	gxt_cp(CPR_VCD_HI, VCD_HI_ALL);
 	viewport();
 	ortho();
 	mtx_ident(0);
@@ -183,7 +187,7 @@ static void t_matidx()
 		x.pnmtx = 3;
 	draw(GX_PRIM_TRIS, v);
 	CHECK(cap.size() == 1 && cap[0].v[0].x == SUX(-0.5f));
-	gxt_cp(CPR_VCD_LO, 1);
+	gxt_cp(CPR_VCD_LO, VCD_LO_ALL | 1);
 	gxt_flush();
 	draw(GX_PRIM_TRIS, v);
 	CHECK(cap.size() == 1 && cap[0].v[0].x == SUX(0.5f));
@@ -569,6 +573,150 @@ static void t_light_hw()
 #define TG_ROW(r) ((r) << 7)
 #define TG_EMB(src, l) ((src) << 12 | (l) << 15)
 
+//a light's denominator of 0 (pin r4 lZ / lE : spot , k 0) : no special case , 1/0 is 0x1.ffep126 ; 1/sqrt(0) 0x1.6ap63 , a
+//sum that cancels under 2^-126 is +0 ; a0 2^-126 over k 0 is a factor of 2 (2 - 2^-11 , cut)
+static void t_light_zero()
+{
+	base();
+	xf_u(XF_MATERIAL0, 0xFFFFFFFF);
+	xf_u(XF_AMBIENT0, 0x000000FF);
+	CHECK(xl_rcp(0.0f) == 0x1.ffep126);
+	CHECK(xl_rcp(-0.0f) == -0x1.ffep126);
+	CHECK(xl_rsq(0.0f) == 0x1.6ap63f);
+	f32 z = xl_add(0x1.8p-126f, -0x1p-125f);
+	CHECK(z == 0 && !signbit(z));
+	CHECK(xl_add(0x1p-126f, 0x1p-126f) == 0x1p-125f);
+	//64 c 2 : 128 , (128 + 1) 255 >> 8
+	light(0, 0x40404040, { 0x1p-126f, 0, 0 }, { 0, 0, 0 }, { 0, 0, 10 }, { 0, 0, 1 });
+	CHECK_NEAR(lit(CC_LIGHT | CC_L(0) | CC_ATTN | CC_SPOT), 128, 0);
+}
+
+//XF_CLIP_DISABLE : bit 1 draws what the view volume test drops unclipped , bit 0 doesn't clip what it keeps (pin r4)
+static void t_clip_dis()
+{
+	base();
+	gxt_bp(BP_LINE_PT, 6 | 6 << 8);
+	gxt_flush();
+	//beyond x > w : dropped , w/ bit 1 the whole triangle , its su clamped
+	std::vector<gx_vtx> far = { vx(1.5f, 0), vx(3, 0), vx(3, 0.5f) };
+	draw(GX_PRIM_TRIS, far);
+	CHECK_EQ(cap.size(), 0);
+	xf_u(XF_CLIP_DISABLE, 2);
+	gxt_flush();
+	draw(GX_PRIM_TRIS, far);
+	CHECK(cap.size() == 1 && cap[0].v[0].x == SUX(1.5f) && cap[0].v[1].x == GX_SU_MAX);
+	//bit 0 alone : still dropped
+	xf_u(XF_CLIP_DISABLE, 1);
+	gxt_flush();
+	draw(GX_PRIM_TRIS, far);
+	CHECK_EQ(cap.size(), 0);
+	//across the guard band (x 2w) : clipped , w/ bit 0 one triangle to x 4 ndc (clamped)
+	std::vector<gx_vtx> gb = { vx(0, 0), vx(4, 0), vx(0, 0.5f) };
+	draw(GX_PRIM_TRIS, gb);
+	CHECK(cap.size() == 1 && cap[0].v[1].x == GX_SU_MAX);
+	xf_u(XF_CLIP_DISABLE, 0);
+	gxt_flush();
+	draw(GX_PRIM_TRIS, gb);
+	CHECK(cap.size() >= 1);
+	for (auto& t : cap)
+		for (u32 i = 0; i < 3; i++)
+			CHECK(t.v[i].x <= 1302 * 12 + 1);
+	//a line w/ both ends past the guard band , a point outside : dropped , drawn w/ bit 1
+	std::vector<gx_vtx> ln = { vx(2.5f, 0), vx(3, 0.5f) };
+	draw(GX_PRIM_LINES, ln);
+	CHECK_EQ(cap.size(), 0);
+	draw(GX_PRIM_POINTS, { vx(2.5f, 0) });
+	CHECK_EQ(cap.size(), 0);
+	xf_u(XF_CLIP_DISABLE, 2);
+	gxt_flush();
+	draw(GX_PRIM_LINES, ln);
+	CHECK_EQ(cap.size(), 2);
+	draw(GX_PRIM_POINTS, { vx(2.5f, 0) });
+	CHECK_EQ(cap.size(), 2);
+	xf_u(XF_CLIP_DISABLE, 0);
+	gxt_bp(BP_LINE_PT, 0);
+	gxt_flush();
+}
+
+//a vertex w/o color 0 reads the 16th colored vertex back (a ring , pin r3 item 34) , the fifo reset starts it over ; a
+//normal / texcoord that isn't there is the last one loaded (pin r3 h15)
+static void t_stale()
+{
+	base();
+	std::vector<gx_vtx> v;
+	for (u32 i = 0; i < 21; i++)
+	{
+		v.push_back(vx(0.1f * (i % 3), 0.1f * (i % 3 == 2)));
+		v.back().clr[0][0] = (u8)(10 + i);
+	}
+	//21 colored vertices : wp 5 , ring[5] is vertex 5 (the 16th back)
+	draw(GX_PRIM_TRIS, v);
+	xf_u(XF_INVTXSPEC, 0);
+	gxt_cp(CPR_VCD_LO, 1 << 9);
+	gxt_cp(CPR_VCD_HI, 0);
+	gxt_flush();
+	std::vector<gx_vtx> u = { vx(0, 0), vx(0.1f, 0), vx(0.1f, 0.1f) };
+	for (auto& x : u)
+	{
+		x.clr[0][0] = 0;
+		memset(x.nrm, 0, sizeof(x.nrm));
+	}
+	draw(GX_PRIM_TRIS, u);
+	CHECK(cap.size() == 1 && cap[0].v[0].clr[0][0] == 10 + 5 && cap[0].v[2].clr[0][0] == 10 + 5);
+	xf_fifo_reset();//what the fifo reset (PI 0x3018) does to the xf
+	draw(GX_PRIM_TRIS, u);
+	CHECK(cap.size() == 1 && cap[0].v[0].clr[0][0] == 10 + 16);
+	//texgen 0 from the normal , 1 from tex0 : w/o them the vertices get what the last draw loaded
+	base();
+	mtx_ident(3);
+	xf_u(XF_MATIDX_A, 3 << 6 | 3 << 12);
+	xf_u(XF_TEXGEN, TG_ROW(1));
+	xf_u(XF_TEXGEN + 1, TG_ROW(5));
+	for (auto& x : u)
+	{
+		x.nrm[0] = 0.5f;
+		x.tex[0][0] = 0.25f;
+		x.tex[0][1] = 0.5f;
+	}
+	std::vector<gx_vtx> w = u;
+	for (auto& x : w)
+	{
+		memset(x.nrm, 0, sizeof(x.nrm));
+		memset(x.tex, 0, sizeof(x.tex));
+	}
+	xf_u(XF_NUM_TEXGENS, 2);
+	gxt_flush();
+	draw(GX_PRIM_TRIS, u);
+	std::vector<gx_tri> ref = cap;
+	gxt_cp(CPR_VCD_LO, 1 << 9 | 1 << 13);
+	gxt_cp(CPR_VCD_HI, 0);
+	gxt_flush();
+	draw(GX_PRIM_TRIS, w);
+	CHECK(ref.size() == 1 && cap.size() == 1 && ref[0].v[1].tex[0][0] > 0.4f && ref[0].v[1].tex[1][1] > 0.4f);
+	if (ref.size() == 1 && cap.size() == 1)
+		CHECK(!memcmp(ref[0].v[1].tex, cap[0].v[1].tex, sizeof(ref[0].v[1].tex)));
+}
+
+//LOAD_XF into the matrix memory (0x000 - 0x0FF) : word pairs at (a & ~3) + 2k , an odd last word dropped (pin r4 race)
+static void t_xf_pairs()
+{
+	base();
+	u32 z[16] = {};
+	gxt_xf(0x40, 16, z);
+	gxt_xf(0x400, 3, z);
+	u32 w[5] = { 1, 2, 3, 4, 5 };
+	gxt_xf(0x41, 1, w);//lost
+	gxt_xf(0x46, 2, w);//0x44 0x45
+	gxt_xf(0x48, 5, w);//0x48 - 0x4B , 5 dropped
+	gxt_xf(0x400, 1, w + 2);//normals : single words
+	gxt_xf(0x401, 1, w + 3);
+	gxt_flush();
+	static const u32 want[16] = { 0, 0, 0, 0, 1, 2, 0, 0, 1, 2, 3, 4, 0, 0, 0, 0 };
+	for (u32 i = 0; i < 16; i++)
+		CHECK_EQ(gx_xf.mem[0x40 + i], want[i]);
+	CHECK(gx_xf.mem[0x400] == 3 && gx_xf.mem[0x401] == 4);
+}
+
 static const gx_tri* tg_draw(u32 ntex, std::vector<gx_vtx> v)
 {
 	xf_u(XF_NUM_TEXGENS, ntex);
@@ -633,7 +781,7 @@ static void t_texgen()
 	}
 	//texmtx index from the vertex (vcd bit 1 + coord) : texgen 1 w/ matrix 33 (scale 0.5)
 	xf_f(33 * 4, { 0.5f, 0, 0, 0, 0, 0.5f, 0, 0, 0, 0, 1, 0 });
-	gxt_cp(CPR_VCD_LO, 1 << 2);
+	gxt_cp(CPR_VCD_LO, VCD_LO_ALL | 1 << 2);
 	for (auto& x : v)
 		x.texmtx[1] = 33;
 	t = tg_draw(2, v);
@@ -643,7 +791,7 @@ static void t_texgen()
 		CHECK_NEAR(t->v[0].tex[1][1], 1, 1e-6f);
 		CHECK_NEAR(t->v[0].tex[1][2], 1, 1e-6f);
 	}
-	gxt_cp(CPR_VCD_LO, 0);
+	gxt_cp(CPR_VCD_LO, VCD_LO_ALL);
 	//color texgens : (r g 1) of the lit channel 0 / 1
 	v[0].clr[0][0] = 51;
 	v[0].clr[0][1] = 102;
@@ -917,8 +1065,12 @@ static int gx_xf_tests()
 	t_clip();
 	t_light();
 	t_light_hw();
+	t_light_zero();
 	t_texgen();
 	t_line_point();
+	t_clip_dis();
+	t_stale();
+	t_xf_pairs();
 	gxt_mode(true);
 	return fails;
 }
