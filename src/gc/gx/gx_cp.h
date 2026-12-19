@@ -68,5 +68,6 @@ struct gx_stats_t
 	u32 vertices;
 	u32 dl_calls;
 	u32 tris;//sent to the backend
+	u32 tris_rej, tris_clip, tris_cull;//xf : beyond the view volume (or cull all) , through the clipper , culled / no area
 };
 extern gx_stats_t gx_stats;

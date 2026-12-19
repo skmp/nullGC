@@ -148,16 +148,18 @@ static INLINE void svtx(const xf_vert* v, gx_svtx* o)
 	}
 }
 
-static void tri_out(const xf_vert* a, const xf_vert* b, const xf_vert* c)
+//false : culled
+static bool tri_out(const xf_vert* a, const xf_vert* b, const xf_vert* c)
 {
 	s32 area = (b->x - a->x) * (c->y - a->y) - (c->x - a->x) * (b->y - a->y);
 	if (!area || xf_st.cull == (area < 0 ? 1u : 2u))
-		return;
+		return false;
 	gx_tri* t = gx_tri_new();
 	svtx(a, &t->v[0]);
 	svtx(b, &t->v[1]);
 	svtx(c, &t->v[2]);
 	t->flags = area < 0 ? GX_TRI_BACK : 0;
+	return true;
 }
 
 //all of them beyond one side of the view volume
@@ -220,17 +222,24 @@ static u32 clip(const xf_vert** l, u32 n, xf_vert* pool)
 static void tri(const xf_vert* a, const xf_vert* b, const xf_vert* c)
 {
 	if (xf_st.cull == 3 || (a->rj & b->rj & c->rj))
-		return;
-	if (!(a->oc | b->oc | c->oc))
 	{
-		tri_out(a, b, c);
+		gx_stats.tris_rej++;
 		return;
 	}
+	if (!(a->oc | b->oc | c->oc))
+	{
+		gx_stats.tris_cull += !tri_out(a, b, c);
+		return;
+	}
+	gx_stats.tris_clip++;
 	xf_vert pool[XF_CLIP_MAX];
 	const xf_vert* l[XF_CLIP_MAX] = { a, b, c };
 	u32 n = clip(l, 3, pool);
+	//culled : every piece of it (once a triangle in)
+	bool out = n < 3;
 	for (u32 i = 1; i + 1 < n; i++)
-		tri_out(l[0], l[i], l[i + 1]);
+		out = tri_out(l[0], l[i], l[i + 1]) || out;
+	gx_stats.tris_cull += !out;
 }
 
 //texcoord offset in 1/16 units : none , 1/16 , 1/8 , 1/4 , 1/2 , 1 , 1 , 1 (measured)

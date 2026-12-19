@@ -34,8 +34,8 @@ static bool sw_init()
 		sw_trc_open(gc_cfg.gx_trace, gc_cfg.gx_trace_skip, gc_cfg.gx_trace_count);
 	if (gc_cfg.gx_golden)
 		sw_gold_open(gc_cfg.gx_golden, gc_cfg.gx_golden_skip, gc_cfg.gx_golden_count);
-	//the trace / golden vectors record the serial path's order (tiles , quads , texture reads)
-	if (gc_cfg.gx_sw_threads > 1 && !gc_cfg.gx_trace && !gc_cfg.gx_golden && !sw_par_init(gc_cfg.gx_sw_threads))
+	//the trace / golden vectors / profile record the serial path's order (tiles , quads , texture reads)
+	if (gc_cfg.gx_sw_threads > 1 && !gc_cfg.gx_trace && !gc_cfg.gx_golden && !gc_cfg.gx_profile && !sw_par_init(gc_cfg.gx_sw_threads))
 		printf("gx: no sw raster threads , drawing serially\n");
 	return true;
 }

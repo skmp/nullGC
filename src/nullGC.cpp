@@ -52,6 +52,8 @@ static void usage()
 	printf("  --gx-trace-frames s:n  trace only after s xfb copies , n of them (0 : to the end)\n");
 	printf("  --gx-golden file    sw backend : write fpga golden vectors there (docs/fpga/GOLDEN.md)\n");
 	printf("  --gx-golden-frames s:n  golden vectors after s xfb copies , n of them (0 : to the end)\n");
+	printf("  --gx-profile file   gx workload profile + fpga cache models , report there (gx/prof/prf.h , implies --gx-inline)\n");
+	printf("  --gx-profile-from F --gx-profile-to G  profile vi fields F..G (G 0 : to the end)\n");
 	printf("  --gx-sw-generic     sw backend : no fast paths (the same bits , slower , to check them)\n");
 	printf("  --gx-sw-threads n   sw backend : raster threads (deferred , tile parallel , the same bits) , 1 serial ,\n");
 	printf("                      default the host cpus left after the cpu (and gx) thread , at most 8\n");
@@ -224,6 +226,21 @@ int main(int argc, char* argv[])
 			cfg->gx_golden = argv[++i];
 		else if (strcmp(a, "--gx-golden-frames") == 0 && more && sscanf(argv[i + 1], "%u:%u", &cfg->gx_golden_skip, &cfg->gx_golden_count) == 2)
 			i++;
+		else if (strcmp(a, "--gx-profile") == 0 && more)
+		{
+			cfg->gx_profile = argv[++i];
+			cfg->gx_inline = true;
+		}
+		else if (strcmp(a, "--gx-profile-from") == 0 && more && num_arg(argv[i + 1], &n) && n <= 0xFFFFFFFF)
+		{
+			cfg->gx_profile_from = (u32)n;
+			i++;
+		}
+		else if (strcmp(a, "--gx-profile-to") == 0 && more && num_arg(argv[i + 1], &n) && n <= 0xFFFFFFFF)
+		{
+			cfg->gx_profile_to = (u32)n;
+			i++;
+		}
 		else if (strcmp(a, "--gx-sw-generic") == 0)
 			cfg->gx_sw_generic = true;
 		else if (strcmp(a, "--gx-sw-threads") == 0 && more && num_arg(argv[i + 1], &n) && n >= 1 && n <= 64)
