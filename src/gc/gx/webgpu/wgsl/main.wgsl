@@ -1,8 +1,16 @@
 //raster_main : workgroup i takes tile list entry i (tiles[4 + 4i] : tile , start , count) , invocation
 //(lx , ly) the quad at tile + (2lx , 2ly) , walks the tile's prims in order w/ its 4 efb pixels in fbc/fbz
 
+//the bounding box of the tile's counted quads : ~left , right , ~top , bottom (0 : none)
+var<workgroup> wbb: array<atomic<u32>, 4>;
+
 @compute @workgroup_size(16, 16)
-fn raster_main(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocation_id) lid: vec3<u32>) {
+fn raster_main(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocation_id) lid: vec3<u32>, @builtin(local_invocation_index) li: u32) {
+	//zeroed here , the device doesn't always clear workgroup memory
+	if (li < 4u) {
+		atomicStore(&wbb[li], 0u);
+	}
+	workgroupBarrier();
 	let te = 4u + wid.x * 4u;
 	let b = tiles[te];
 	let start = tiles[te + 1u];
@@ -20,6 +28,7 @@ fn raster_main(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocation_
 		}
 	}
 	var last = 0xFFFFFFFFu;
+	pe_bbc = false;
 	for (var j = 0u; j < cnt; j++) {
 		let p = tiles[TL_IDX + start + j] * PRIM_W;
 		let x0 = max(pwi(p, 0u), tx0);
@@ -57,6 +66,20 @@ fn raster_main(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocation_
 			fb[a] = fbc[i];
 			fb[EFB_PIX + a] = fbz[i];
 		}
+	}
+	if (pe_bbc) {
+		atomicMax(&wbb[0], ~u32(qx));
+		atomicMax(&wbb[1], u32(qx + 1));
+		atomicMax(&wbb[2], ~u32(qy));
+		atomicMax(&wbb[3], u32(qy + 1));
+	}
+	workgroupBarrier();
+	if (li == 0u) {
+		let o = OUT_BB + 4u + b * 4u;
+		outb[o] = min(outb[o], ~atomicLoad(&wbb[0]));
+		outb[o + 1u] = max(outb[o + 1u], atomicLoad(&wbb[1]));
+		outb[o + 2u] = min(outb[o + 2u], ~atomicLoad(&wbb[2]));
+		outb[o + 3u] = max(outb[o + 3u], atomicLoad(&wbb[3]));
 	}
 }
 

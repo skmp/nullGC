@@ -5,6 +5,7 @@
 #include "gc/mmio.h"
 #include "gc/pi/pi.h"
 #include "gc/gx/gx.h"
+#include "gc/gx/gx_bbox.h"
 
 #define pe (gc_ctx()->pe)
 
@@ -26,14 +27,12 @@ static void pe_irq_update()
 	}
 }
 
-void pe_raise_token(u16 token)
+void pe_raise_token()
 {
-	//status first : a cpu that sees the new token sees the bit too
 	__atomic_fetch_or(&pe.isr, (u16)PE_ISR_TOKEN, __ATOMIC_ACQ_REL);
-	__atomic_store_n(&pe.token, token, __ATOMIC_RELEASE);
 	pe_irq_update();
 	if (pe_obs)
-		pe_obs(PE_OBS_TOKEN_INT, token | (u32)(__atomic_load_n(&pe.isr, __ATOMIC_ACQUIRE) & 3) << 16);
+		pe_obs(PE_OBS_TOKEN_INT, __atomic_load_n(&pe.token, __ATOMIC_ACQUIRE) | (u32)(__atomic_load_n(&pe.isr, __ATOMIC_ACQUIRE) & 3) << 16);
 }
 
 void pe_set_token(u16 token)
@@ -82,12 +81,17 @@ void pe_sync()
 		pe.fin_ev = sched_add(pe.fin_due, pe_finish_ev, 0);
 }
 
+//the bits the config regs keep (measured)
+static const u16 cfg_mask[5] = { 0x1F, 0xFFFF, 0x1FF, 0x7FF, 0x7 };
+
 static u16 pe_r16(u32 off)
 {
 	//a read is a sync point (threaded : waits for the consumer)
 	gx_poll();
 	if (off < PE_ISR)
 		return pe.cfg[off >> 1];
+	if (off >= PE_BBOX && off < PE_PERF)
+		return gx_bbox_read((off - PE_BBOX) >> 1);
 	if (off >= PE_PERF && off < PE_PERF_END)
 		return 0;
 	if (pe_obs && (off == PE_ISR || off == PE_TOKEN))
@@ -110,10 +114,10 @@ static void pe_w16(u32 off, u16 v)
 	gx_poll();
 	if (off < PE_ISR)
 	{
-		pe.cfg[off >> 1] = v;
+		pe.cfg[off >> 1] = v & cfg_mask[off >> 1];
 		return;
 	}
-	if (off >= PE_PERF && off < PE_PERF_END)
+	if (off >= PE_BBOX && off < PE_PERF_END)
 		return;
 	switch (off)
 	{
@@ -157,6 +161,13 @@ void pe_reset()
 {
 	sched_cancel(pe.fin_ev);
 	memset(&pe, 0, sizeof(pe));
+}
+
+//gp reset (pi fifo reset) : the token reads 0 , the config regs and the efb stay (measured)
+void pe_gp_reset()
+{
+	__atomic_store_n(&pe.token, 0, __ATOMIC_RELEASE);
+	gx_bbox_gp_reset();
 }
 
 void pe_term()

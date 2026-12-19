@@ -182,7 +182,7 @@ struct mdl_lvl
 struct mdl_map
 {
 	bool ok, tmem;
-	u32 fmt, wrap_s, wrap_t, mag, min, diag;
+	u32 fmt, wrap_s, wrap_t, mag, min, diag, field;
 	s32 bias, minlod, maxlod;
 	u32 nlev;
 	mdl_lvl l[MDL_LEVELS];

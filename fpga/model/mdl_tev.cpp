@@ -24,6 +24,9 @@ void mdl_tev_setup(mdl_tev* t, const gx_snap* st)
 		s->coord = o >> 3 & 7;
 		s->tex = o >> 6 & 1;
 		s->chan = o >> 7 & 7;
+		//codes 2-4 : channel 0
+		if (s->chan >= 2 && s->chan <= 4)
+			s->chan = 0;
 	}
 	for (u32 r = 0; r < 4; r++)
 	{
@@ -58,6 +61,9 @@ void mdl_tev_setup(mdl_tev* t, const gx_snap* st)
 	t->zbias = bp[BP_ZTEX0] & 0xFFFFFF;
 	t->zfmt = bp[BP_ZTEX1] & 3;
 	t->zop = bp[BP_ZTEX1] >> 2 & 3;
+	//op 3 : add
+	if (t->zop == 3)
+		t->zop = 1;
 }
 
 //v 2^(e - 20) , floor , the low 25 bits are used

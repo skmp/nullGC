@@ -324,7 +324,7 @@ static mdl_state* state_get(mdl* m, u32 hdr)
 	mdl_pe_setup(v, &gs.snap);
 	v->nstages = ((gs.snap.bp[BP_GENMODE] >> 10) & 15) + 1;
 	v->nind = (gs.snap.bp[BP_GENMODE] >> 16) & 7;
-	v->zop = (gs.snap.bp[BP_ZTEX1] >> 2) & 3;
+	v->zop = v->tv.zop;
 	v->use = ++m->st_use;
 	return v;
 }

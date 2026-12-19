@@ -21,7 +21,7 @@
 //  constant shading (sw_cst , tev_flat + constant ras colors) : the tev runs once a prim ; then the quads only
 //    need z (z test , fog) , or no quads : spans
 //  spans (constant shading , z the same everywhere or unused , and no samples or no early z , so every quad
-//    w/ a pixel on a field line reaches the tev , counted for sw_cst_tev) : each line of the tile rect is
+//    w/ a pixel on a tlines line reaches the tev , counted for sw_cst_tev) : each line of the tile rect is
 //    the x range where every edge value is >= its bias (solved in 64 bits , no wrap on the rect) , the
 //    whole line when the rect is in , written by sw_pe_span_c . a pixel reads / writes only its own efb
 //    words , so the order of pixels in a prim doesn't matter , prims still go in order per tile
@@ -396,8 +396,8 @@ static bool span(const gx_prim* p, s32 y, s32 x0, s32 x1, s32* l, s32* r)
 	return a <= b;
 }
 
-//the deferred queue (sw_par.cpp) : p has a pixel on a field line (lines : sw_pe_t lines) : 1 yes , 0 no , -1 not
-//known (edge values wrap on the bbox) . covered pixels on field lines are what reaches the tev w/o early z
+//the deferred queue (sw_par.cpp) : p has a pixel on a line of lines (sw_pe_t tlines) : 1 yes , 0 no , -1 not
+//known (edge values wrap on the bbox) . covered pixels on tlines lines are what reaches the tev w/o early z
 s32 sw_prim_covered(const gx_prim* p, u32 lines)
 {
 	if (!rect_in(p, p->x0, p->y0, p->x1, p->y1))
@@ -422,6 +422,7 @@ static void tile_spans(const sw_ds* s, const gx_prim* p, const sw_fp* f, sw_cst*
 	}
 	//a constant plane , every quad's the same
 	u32 zf = gx_z_clamp(addw(gx_s64(p->z.k), (s64)0x4000));
+	const sw_pe_t& pe = s->pe;
 	for (s32 qy = y0 & ~1; qy <= y1; qy += 2)
 	{
 		s32 l[2], r[2];
@@ -429,13 +430,21 @@ static void tile_spans(const sw_ds* s, const gx_prim* p, const sw_fp* f, sw_cst*
 		for (u32 i = 0; i < 2; i++)
 		{
 			s32 y = qy + (s32)i;
-			bool on = y >= y0 && y <= y1 && line_on(s, y);
-			if (on && in == 2)
+			bool cv = y >= y0 && y <= y1;
+			if (cv && in == 2)
 			{
 				l[i] = x0;
 				r[i] = x1;
 			}
-			else if (!on || !span(p, y, x0, x1, &l[i], &r[i]))
+			else if (!cv || !span(p, y, x0, x1, &l[i], &r[i]))
+			{
+				l[i] = 1;
+				r[i] = 0;
+			}
+			//the bounding box counts the coverage on any line , the lines w/o tev runs go no further
+			if (pe.bb_cov && l[i] <= r[i])
+				sw_bb_acc.add(l[i], r[i], y, y);
+			if (!((pe.tlines >> (y & 1)) & 1))
 			{
 				l[i] = 1;
 				r[i] = 0;
@@ -458,7 +467,7 @@ static void tile_spans(const sw_ds* s, const gx_prim* p, const sw_fp* f, sw_cst*
 			sw_cst_tev(s, k);
 		for (u32 i = 0; i < 2; i++)
 			if (l[i] <= r[i])
-				sw_pe_span_c(s, qy + (s32)i, l[i], r[i], f->zv, zf, k);
+				sw_pe_span_c(s, qy + (s32)i, l[i], r[i], f->zv, zf, k, line_on(s, qy + (s32)i));
 	}
 }
 

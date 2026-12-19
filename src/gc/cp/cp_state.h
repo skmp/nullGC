@@ -11,6 +11,5 @@ struct cp_state
 	u16 cr;//0x02
 	u16 perf_sel;//0x06
 	u16 token;//0x0E
-	u16 bbox[4];//0x10-0x16
 	u32 fifo[8];//0x20-0x3E : base end hiwm lowm rwdist wptr rptr bp
 };

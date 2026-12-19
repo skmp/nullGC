@@ -87,6 +87,7 @@ struct tex_map
 	u32 wrap_s, wrap_t;
 	u32 mag, min;
 	u32 diag;
+	u32 field;//BP_FIELD_MODE bit 0 : the y difference of the lod halved
 	s32 bias;//1/32
 	s32 minlod, maxlod;//1/16
 	mutable tex_img* img;
@@ -394,6 +395,7 @@ static void map_setup(tex_map* m, const gx_snap* st, u32 n)
 	m->mag = (m0 >> 4) & 1;
 	m->min = (m0 >> 5) & 7;
 	m->diag = (m0 >> 8) & 1;
+	m->field = st->bp[BP_FIELD_MODE] & 1;
 	m->bias = (s32)(s8)((m0 >> 9) & 0xFF);
 	m->minlod = m1 & 0xFF;
 	m->maxlod = (m1 >> 8) & 0xFF;
@@ -438,12 +440,14 @@ static INLINE u32 rho1(s32 a, s32 b)
 }
 
 //quad lod , 1/32 , biased (coordinates : +-2^24)
+//BP_FIELD_MODE bit 0 halves the second difference (edge lod : pixel 2 - pixel 0 , the y one ; measured on a wii in
+//edge mode , the diagonal one the same w/o a measurement) , bit 1 does nothing
 static INLINE s32 quad_lod(const tex_map* m, const s32 st[4][2])
 {
 	u32 a = m->diag ? 3 : 1, b = m->diag ? 1 : 0, r = 0;
 	for (u32 k = 0; k < 2; k++)
 	{
-		u32 d0 = rho1(st[a][k], st[0][k]), d1 = rho1(st[2][k], st[b][k]);
+		u32 d0 = rho1(st[a][k], st[0][k]), d1 = rho1(st[2][k], st[b][k]) >> m->field;
 		r = d0 > r ? d0 : r;
 		r = d1 > r ? d1 : r;
 	}

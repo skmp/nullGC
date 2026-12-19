@@ -44,6 +44,9 @@ static void sw_reset()
 {
 	sw_wait();
 	memset(sw_efb, 0, SW_EFB_WORDS * 4);
+	sw_bb[0] = sw_bb[2] = 0x3FE;
+	sw_bb[1] = sw_bb[3] = 0;
+	sw_bb_acc.clear();
 	tex_reset();
 	tex_release();
 	sw_seq_ok = false;
@@ -97,6 +100,7 @@ static void sw_draw(const gx_snap* st, const gx_tri* t, u32 n)
 		sw_wait();
 	}
 	sw_raster(t + k, n - k);
+	sw_bb_flush();
 }
 
 static void sw_op(const gx_snap* st, u32 reg)
@@ -186,6 +190,20 @@ static void sw_poke(u32 x, u32 y, bool z, u32 v)
 	sw_efb[i] = e;
 }
 
+//the queued draws widen the box first
+static void sw_bbox_set(u32 i, u32 lo, u32 hi)
+{
+	sw_wait();
+	sw_bb[i * 2] = lo;
+	sw_bb[i * 2 + 1] = hi;
+}
+
+static void sw_bbox_get(u16 v[4])
+{
+	sw_wait();
+	gx_bbox_out(sw_bb, v);
+}
+
 gx_backend gx_be_sw = {
 	"sw",
 	sw_init,
@@ -196,4 +214,6 @@ gx_backend gx_be_sw = {
 	sw_sync,
 	sw_peek,
 	sw_poke,
+	sw_bbox_set,
+	sw_bbox_get,
 };

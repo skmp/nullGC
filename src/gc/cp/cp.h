@@ -12,7 +12,7 @@
 #define CP_CLEAR 0x04
 #define CP_PERF_SEL 0x06
 #define CP_TOKEN 0x0E
-#define CP_BBOX 0x10
+#define CP_BBOX 0x10//0x10-0x16 : read 0 , the bounding box is pe 0x10-0x16
 #define CP_FIFO 0x20
 #define CP_FIFO_END 0x40
 

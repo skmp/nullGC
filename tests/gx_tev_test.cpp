@@ -222,10 +222,16 @@ static void t_inputs()
 	CHECK_EQ(o.mask, 9);
 	PX(0, 200, 201, 202, 203);
 	PX(3, 255, 0, 232, 233);
-	//channel 7 : zero
+	//channel 7 : zero ; 2-4 read channel 0 (a wii)
 	order(0, 0, 0, 0, 7);
 	run();
 	PX(0, 0, 0, 0, 0);
+	for (u32 c = 2; c < 5; c++)
+	{
+		order(0, 0, 0, 0, c);
+		run();
+		PX(0, 0, 1, 2, 3);
+	}
 
 	//each color input as d (regs , their alphas , constants , konst)
 	base();
@@ -683,6 +689,10 @@ static void t_ztex()
 	CHECK_EQ(o.z[1], 0x51);
 	//z16 (a:r) add
 	bp(BP_ZTEX1, 1 | 1 << 2);
+	run();
+	CHECK_EQ(o.z[1], 0x123456 + 0x4103 + 0x10);
+	//op 3 : add (a wii)
+	bp(BP_ZTEX1, 1 | 3 << 2);
 	run();
 	CHECK_EQ(o.z[1], 0x123456 + 0x4103 + 0x10);
 	//z24 (r:g:b) replace , 24 bit wrap w/ the bias

@@ -3,14 +3,19 @@
 #include "pe_state.h"
 
 //pe : pixel engine regs , 0xCC001000 , 16 bit regs
-//config regs read back (the gx backend reads them for efb peek/poke) , token/finish interrupts come from the
-//gx command stream through the hooks below , perf counters read 0
+//config regs read back masked (the gx backend reads them for efb peek/poke) , token/finish interrupts come from the
+//gx command stream through the hooks below , the bounding box from the gx (gx_bbox.h) , perf counters read 0
 
 #define PE_CFG 0x00
 #define PE_ISR 0x0A
 #define PE_TOKEN 0x0E
-#define PE_PERF 0x10
+#define PE_BBOX 0x10//0x10-0x16 : left right top bottom
+#define PE_PERF 0x18
 #define PE_PERF_END 0x30
+
+//PE_CFG + 8 (alpha read) : bits 0-1 the alpha a color peek returns (0 : 0x00 , 1 : 0xFF , 2/3 : the pixel's) , bit 2 :
+//a z peek returns the raw 24 bit z , else 0x3F800000 | z >> 1 (measured on a wii , gx_efb_read)
+#define PE_AR_ZRAW 4
 
 //isr bits
 #define PE_ISR_TOKEN_EN 1
@@ -21,9 +26,9 @@
 #define PE_ISR_TOKEN 4
 #define PE_ISR_FINISH 8
 
-//bp token (0x48 : token + irq , 0x47 : token only) / draw done (0x45) reached , the gx consumer calls these
-//(its thread : pi_irq_thread_async there) , atomic on the pe state
-void pe_raise_token(u16 token);
+//bp token (0x47 : PE_TOKEN = its value , 0x48 : the token interrupt , PE_TOKEN not changed , measured) / draw
+//done (0x45) reached , the gx consumer calls these (its thread : pi_irq_thread_async there) , atomic on the pe state
+void pe_raise_token();
 void pe_set_token(u16 token);
 void pe_draw_done();
 //finish latency : the hw signals a draw done only after it went down the whole pipe (cp , xf , su , ras ,
@@ -59,4 +64,6 @@ void pe_write(u32 off, u32 v, u32 sz);
 
 bool pe_init();
 void pe_reset();
+//gp reset (pi fifo reset)
+void pe_gp_reset();
 void pe_term();

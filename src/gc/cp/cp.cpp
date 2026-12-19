@@ -21,8 +21,9 @@ static u16 cp_r16(u32 off)
 			v = gx_cp_dist();
 		return (u16)((off & 2) ? (v >> 16) : v);
 	}
+	//not the bounding box (that's pe 0x10-0x16) , reads 0 (measured)
 	if (off >= CP_BBOX && off < CP_BBOX + 8)
-		return cp.bbox[(off - CP_BBOX) >> 1];
+		return 0;
 	switch (off)
 	{
 	case CP_SR:
@@ -66,10 +67,7 @@ static void cp_w16(u32 off, u16 v)
 		return;
 	}
 	if (off >= CP_BBOX && off < CP_BBOX + 8)
-	{
-		cp.bbox[(off - CP_BBOX) >> 1] = v;
 		return;
-	}
 	switch (off)
 	{
 	case CP_SR:

@@ -642,12 +642,16 @@ void gx_fifo_abort()
 }
 
 //aperture : x << 2 | y << 12 , bit 22 the z buffer , be lanes for 8/16 bit accesses
+//a z word reads 0x3F800000 | z >> 1 unless PE_AR_ZRAW (measured on a wii , 32 bit reads)
 u32 gx_efb_read(u32 addr, u32 sz)
 {
 	gx_sync();
 	if (gx_prf)
 		gx_prf_efb(false);
-	u32 v = gx_be->peek((addr >> 2) & 0x3FF, (addr >> 12) & 0x3FF, (addr >> 22) & 1);
+	bool z = (addr >> 22) & 1;
+	u32 v = gx_be->peek((addr >> 2) & 0x3FF, (addr >> 12) & 0x3FF, z);
+	if (z && !(gc_ctx()->pe.cfg[4] & PE_AR_ZRAW))
+		v = 0x3F800000 | (v & 0xFFFFFF) >> 1;
 	if (sz == 4)
 		return v;
 	if (sz == 2)

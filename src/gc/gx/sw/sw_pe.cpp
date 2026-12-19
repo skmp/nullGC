@@ -21,11 +21,22 @@
 //measured
 //fog (BP 0xEE-0xF2 , 0xE8-0xED) : one factor a quad , from the z of its pixels that got to the tev (setup/fog.h) ,
 //rgb : (c (256 - f) + fog f + 128) >> 8
+//bounding box (gx_bbox.h) : BP_PE_CTRL bit 6 set counts the covered pixels , clear the ones passing the alpha test and
+//the z test on any line : the tev runs for every covered quad then (not only the ones w/ a pixel on a field line)
+//and late z tests the pixels on masked lines w/o updating them
 #include "sw_int.h"
 #include "gc/gx/gx_cp.h"
 
 sw_ds sw_ds0;
 sw_shade_fn* sw_shade_hook;
+u32 sw_bb[4];
+thread_local gx_bb_acc sw_bb_acc = { GX_BB_EMPTY, -1, GX_BB_EMPTY, -1 };
+
+void sw_bb_flush()
+{
+	gx_bbox_merge(sw_bb, &sw_bb_acc);
+	sw_bb_acc.clear();
+}
 
 void sw_efb_dec(u32 fmt, u32 v, u8 c[4])
 {
@@ -70,6 +81,8 @@ void sw_pe_setup(const gx_snap* st)
 	p.dsta = (bp[BP_CONST_ALPHA] >> 8) & 1;
 	p.dsta_v = (u8)bp[BP_CONST_ALPHA];
 	p.lines = bp[BP_FIELD_MASK] & 3;
+	p.bb_cov = (bp[BP_PE_CTRL] >> 6) & 1;
+	p.tlines = p.bb_cov ? p.lines : 3;
 	gx_fog_setup(&p.fog, st);
 	p.plain = !p.fog.type && !p.blend && !p.logic && !p.dither;
 }
@@ -269,7 +282,9 @@ static INLINE void pe_quad(const sw_ds* s, gx_quad* q, u32* tm)
 	u32 fl = SW_FIELD_PX(p.lines), m = q->mask;
 	if (tm)
 		tm[0] = m & fl;
-	if (!(m & fl))
+	if (p.bb_cov)
+		sw_bb_quad(q);
+	if (!(m & SW_FIELD_PX(p.tlines)))
 		return;
 	if (p.early && p.zen)
 	{
@@ -286,11 +301,14 @@ static INLINE void pe_quad(const sw_ds* s, gx_quad* q, u32* tm)
 		sw_shade_hook(q, &o);
 	else
 		tev_shade(s->tev, s->tex, q, &o);
-	m &= o.mask & fl;
+	m &= o.mask;
 	if (tm)
-		tm[2] = m;
+		tm[2] = m & fl;
 	if (!p.early && p.zen)
-		m = zquad(p, q, o.z, m);
+		m = zquad(p, q, o.z, m, fl);
+	if (m && !p.bb_cov)
+		sw_bb_quad(q);
+	m &= fl;
 	if (tm)
 		tm[3] = m;
 	if (!m)
@@ -359,7 +377,9 @@ void sw_pe_quad_c(const sw_ds* s, gx_quad* q, sw_cst* k)
 {
 	const sw_pe_t& p = s->pe;
 	u32 fl = SW_FIELD_PX(p.lines), m = q->mask;
-	if (!(m & fl))
+	if (p.bb_cov)
+		sw_bb_quad(q);
+	if (!(m & SW_FIELD_PX(p.tlines)))
 		return;
 	if (p.early && p.zen)
 	{
@@ -371,14 +391,16 @@ void sw_pe_quad_c(const sw_ds* s, gx_quad* q, sw_cst* k)
 	if (!k->pass)
 		return;
 	u32 zf = k->zrep ? k->zf : gx_fog_z(q->zf, m);
-	m &= fl;
 	if (!p.early && p.zen)
 	{
 		u32 z[4];
 		for (u32 i = 0; i < 4; i++)
 			z[i] = k->zrep ? k->z : q->z[i];
-		m = zquad(p, q, z, m);
+		m = zquad(p, q, z, m, fl);
 	}
+	if (m && !p.bb_cov)
+		sw_bb_quad(q);
+	m &= fl;
 	if (!m)
 		return;
 	u32 f = p.fog.type ? gx_fog_factor(&p.fog, q->x, s->ofs_x, zf) : 0;
@@ -398,11 +420,13 @@ void sw_pe_quad_c(const sw_ds* s, gx_quad* q, sw_cst* k)
 }
 
 //the pixels of a line one by one , in any order (a pixel only reads / writes its own efb words) , the steps of
-//sw_pe_quad_c
-void sw_pe_span_c(const sw_ds* s, s32 y, s32 xl, s32 xr, u32 z, u32 zf, const sw_cst* k)
+//sw_pe_quad_c . !wr (a masked line , tlines) : late z tests only , for the bounding box
+void sw_pe_span_c(const sw_ds* s, s32 y, s32 xl, s32 xr, u32 z, u32 zf, const sw_cst* k, bool wr)
 {
 	const sw_pe_t& p = s->pe;
 	bool ez = p.early && p.zen, lz = !p.early && p.zen;
+	if (p.bb_cov)
+		sw_bb_acc.add(xl, xr, y, y);
 	if (!ez && !k->pass)
 		return;
 	u32 oz = k->zrep ? k->z : z;
@@ -410,6 +434,17 @@ void sw_pe_span_c(const sw_ds* s, s32 y, s32 xl, s32 xr, u32 z, u32 zf, const sw
 	u32* e = sw_efb + y * SW_EFB_W;
 	u32* zb = SW_EFB_Z + y * SW_EFB_W;
 	u32 wm = p.wmask, v = k->v & wm;
+	if (!lz && !p.bb_cov)
+		sw_bb_acc.add(xl, xr, y, y);
+	if (!wr)
+	{
+		//late z w/ pass (bb_cov : the field lines only)
+		if (lz)
+			for (s32 x = xl; x <= xr; x++)
+				if (ztest(p.zfunc, zzl, zb[x]))
+					sw_bb_acc.add(x, x, y, y);
+		return;
+	}
 	if (!p.zen && p.plain)
 	{
 		for (s32 x = xl; x <= xr; x++)
@@ -422,6 +457,8 @@ void sw_pe_span_c(const sw_ds* s, s32 y, s32 xl, s32 xr, u32 z, u32 zf, const sw
 	if (p.fog.type)
 		f = gx_fog_factor(&p.fog, xl, s->ofs_x, zf);
 	bool fr = p.fog.type && p.fog.range;
+	//the late z passes (x goes up)
+	s32 bl = -1, br = -1;
 	for (s32 x = xl; x <= xr; x++)
 	{
 		if (fr && !(x & 1) && x != xl)
@@ -441,10 +478,14 @@ void sw_pe_span_c(const sw_ds* s, s32 y, s32 xl, s32 xr, u32 z, u32 zf, const sw
 				continue;
 			if (p.zupd)
 				zb[x] = zzl;
+			bl = bl < 0 ? x : bl;
+			br = x;
 		}
 		if (p.plain)
 			e[x] = (e[x] & ~wm) | v;
 		else
 			pixel(s, (u32)x, (u32)y, k->c, f);
 	}
+	if (br >= 0 && !p.bb_cov)
+		sw_bb_acc.add(bl, br, y, y);
 }

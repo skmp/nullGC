@@ -6,6 +6,7 @@
 #include "wg.h"
 #include "gc/gx/gx_cp.h"
 #include "gc/gx/gx_regs.h"
+#include "gc/gx/gx_bbox.h"
 #include "gc/gx/sw/sw_int.h"
 #include "gc/gc_context.h"
 #include "gc/mem/gmem.h"
@@ -25,7 +26,10 @@ static u32 tl_est;
 static u32* fbs;
 static bool fb_stale;
 static u8* tmp;
-static WGPUComputePipeline p_raster;
+static WGPUComputePipeline p_raster, p_bbox;
+
+//wgsl/common.wgsl OUT_BB , BB_TILES
+static_assert(WG_OUT_BB / 4 == 2097664 && GX_TILES == 340, "wgsl bbox layout");
 
 static void wg_term();
 
@@ -41,7 +45,8 @@ static bool wg_init()
 	if (!mtx || !prims || !sts || !tl || !fbs || !tmp || !wg_dev_init())
 		return false;
 	p_raster = wg_pipeline("raster_main");
-	if (!p_raster || !wg_tex_init() || !wg_copy_init())
+	p_bbox = wg_pipeline("pe_bbox");
+	if (!p_raster || !p_bbox || !wg_tex_init() || !wg_copy_init())
 		return false;
 	return true;
 }
@@ -59,6 +64,11 @@ static void wg_reset()
 	wgpuCommandBufferRelease(cb);
 	wgpuCommandEncoderRelease(ce);
 	fb_stale = false;
+	u32 bb[WG_OUT_BB_WORDS];
+	for (u32 i = 0; i < WG_OUT_BB_WORDS; i++)
+		bb[i] = i & 1 ? 0 : 0xFFFFFFFF;
+	bb[0] = bb[2] = 0x3FE;
+	wg_write(WG_B_OUT, WG_OUT_BB, bb, sizeof(bb));
 	wg_tex_reset();
 	wg_wait_idle();
 	plat_mutex_unlock(mtx);
@@ -271,6 +281,27 @@ static void wg_poke(u32 x, u32 y, bool z, u32 v)
 	plat_mutex_unlock(mtx);
 }
 
+//the box after the draws before : the tiles' slots folded in (wgsl/pe.wgsl pe_bbox)
+static void wg_bbox_set(u32 i, u32 lo, u32 hi)
+{
+	plat_mutex_lock(mtx);
+	wg_flush();
+	u32 prm[3] = { 1 + i, lo, hi };
+	wg_run(p_bbox, prm, 3, 1, 1, 1);
+	plat_mutex_unlock(mtx);
+}
+
+static void wg_bbox_get(u16 v[4])
+{
+	plat_mutex_lock(mtx);
+	wg_flush();
+	u32 prm[1] = { 0 }, bb[4];
+	wg_run(p_bbox, prm, 1, 1, 1, 1);
+	wg_read(WG_B_OUT, WG_OUT_BB, bb, sizeof(bb));
+	plat_mutex_unlock(mtx);
+	gx_bbox_out(bb, v);
+}
+
 gx_backend gx_be_webgpu = {
 	"webgpu",
 	wg_init,
@@ -281,4 +312,6 @@ gx_backend gx_be_webgpu = {
 	wg_sync,
 	wg_peek,
 	wg_poke,
+	wg_bbox_set,
+	wg_bbox_get,
 };

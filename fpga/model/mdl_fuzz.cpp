@@ -69,6 +69,7 @@ static void fuzz_tex(mdl* m, tex_ctx* tx, u32 iters)
 			st.bp[BP_TX(BP_TX_IMAGE3, n)] = pa >> 5;
 			st.bp[BP_TX(BP_TX_TLUT, n)] = rn(0x400) | rn(4) << 10;
 		}
+		st.bp[BP_FIELD_MODE] = rn(4);
 		st.seq = it + 1;
 		tex_setup(tx, &st);
 		mdl_map mp[8];

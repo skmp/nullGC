@@ -3,7 +3,7 @@
 //  decode : every format (ci w/ the 3 palette formats) , random sizes and bytes , each texel nearest ,
 //    against tex_decode_rgba
 //  sample : random maps (ram and preloaded , every format , wrap , filter , lod bias/clamp , edge/diagonal
-//    lod , mips) and random quads (minification to magnification , coordinates far out) against tex_sample
+//    lod , field mode , mips) and random quads (minification to magnification , coordinates far out) against tex_sample
 //  cache : stale until BP_TEX_INVAL , efb copy writes drop the overlapping slots only , tlut loads change ci
 //    textures , a full tc compacts w/o losing stale bytes , tmem writes are seen live (a tlut load over a
 //    preloaded texture , a preload over a palette) , more live textures than the old 32mb tc , the sw
@@ -274,6 +274,7 @@ static void t_sample()
 		op(BP_TEX_INVAL);
 		for (u32 n = 0; n < 8; n++)
 			rnd_map(n);
+		S.bp[BP_FIELD_MODE] = rnd() & 3;
 		state();
 		for (u32 i = 0; i < MAXP; i++)
 		{

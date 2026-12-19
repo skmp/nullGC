@@ -1,6 +1,6 @@
 //pixel engine (raster+pe module) , sw/sw_pe.cpp on fbc/fbz : field mask , early/late z , fog (setup/fog.h's
 //integer gx_fog_factor , state from wg_pe_state's aux words) , blend/logic , dst alpha , dither ,
-//efb formats , update masks
+//efb formats , update masks , bounding box (gx_bbox.h : pe_bbc , the quad counted , main.wgsl puts it in)
 
 var<private> pe_fmt: u32;
 var<private> pe_zm: u32;
@@ -9,6 +9,7 @@ var<private> pe_wmask: u32;
 var<private> pe_early_z: bool;
 var<private> pe_dither: bool;
 var<private> pe_ca: u32;
+var<private> pe_bbc: bool;
 
 fn pe_setup() {
 	pe_fmt = bp(0x43u) & 7u;
@@ -304,21 +305,31 @@ fn pe_field() -> u32 {
 }
 
 //q.mask : the fog's pixels (covered , early z) , the field only masks the writes (sw_pe.cpp)
+//bounding box : BP_PE_CTRL bit 6 counts the covered quad , else the tev runs for it on any line (alpha test) and late
+//z tests the pixels on masked lines w/o updating them
 fn pe_early() -> bool {
 	let fl = pe_field();
 	var m = q.mask;
+	if (pe_early_z) {
+		pe_bbc = pe_bbc || m != 0u;
+	}
 	if ((m & fl) != 0u && pe_early_z && (pe_zm & 1u) != 0u) {
 		m = pe_zquad(q.z, m, fl);
 	}
 	q.mask = m;
-	return (m & fl) != 0u;
+	return (m & select(15u, fl, pe_early_z)) != 0u;
 }
 
 fn pe_late() {
-	var m = q.mask & qo.mask & pe_field();
+	let fl = pe_field();
+	var m = q.mask & qo.mask;
 	if (!pe_early_z && (pe_zm & 1u) != 0u) {
-		m = pe_zquad(qo.z, m, 15u);
+		m = pe_zquad(qo.z, m, fl);
 	}
+	if (!pe_early_z && m != 0u) {
+		pe_bbc = true;
+	}
+	m = m & fl;
 	var f = 0u;
 	if (m != 0u && aux_pe(0u) != 0u) {
 		f = pe_fog(q.x, qo.zf);
@@ -327,6 +338,30 @@ fn pe_late() {
 		if (((m >> i) & 1u) != 0u) {
 			pe_pixel(i, f);
 		}
+	}
+}
+
+//the bounding box (wg.cpp) : outb[OUT_BB ..] l r t b , then a slot per tile (raster_main , l t from 0xFFFFFFFF , r b
+//from 0) . pe_bbox folds the slots into the box and clears them , then prm 0 = 1 + i (0 none) sets pair i
+//(BP_BBOX0/1) to prm 1 , 2
+@compute @workgroup_size(1)
+fn pe_bbox() {
+	for (var t = 0u; t < BB_TILES; t++) {
+		let o = OUT_BB + 4u + t * 4u;
+		outb[OUT_BB] = min(outb[OUT_BB], outb[o]);
+		outb[OUT_BB + 1u] = max(outb[OUT_BB + 1u], outb[o + 1u]);
+		outb[OUT_BB + 2u] = min(outb[OUT_BB + 2u], outb[o + 2u]);
+		outb[OUT_BB + 3u] = max(outb[OUT_BB + 3u], outb[o + 3u]);
+		outb[o] = 0xFFFFFFFFu;
+		outb[o + 1u] = 0u;
+		outb[o + 2u] = 0xFFFFFFFFu;
+		outb[o + 3u] = 0u;
+	}
+	let op = prm_w(0u);
+	if (op != 0u) {
+		let i = OUT_BB + (op - 1u) * 2u;
+		outb[i] = prm_w(1u);
+		outb[i + 1u] = prm_w(2u);
 	}
 }
 

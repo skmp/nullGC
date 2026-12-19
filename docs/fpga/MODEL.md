@@ -176,6 +176,7 @@ Each width was also made one bit smaller, one at a time (54 changes, 2000 rounds
 - Palette RAM is modelled as reads of the TMEM image. That is exact, because TMEM cannot change inside a
   segment, but it has no fill timing.
 - The aperture's AUTOINC, the FENCE write-back and the IRQ are not modelled (no visible bits).
+- The PE bounding box (BP 0x55/0x56, read at PE 0x10-0x16, `src/gc/gx/gx_bbox.h`) is not in the model and has no golden record. The field mode lod (BP 0x68 bit 0) is in the texture fuzz.
 
 ## 4. Timing model
 

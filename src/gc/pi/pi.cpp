@@ -4,6 +4,7 @@
 #include "gc/mmio.h"
 #include "gc/gekko/exceptions.h"
 #include "gc/gx/gx.h"
+#include "gc/pe/pe.h"
 
 #define pi (gc_ctx()->pi)
 
@@ -109,7 +110,10 @@ static void pi_w32(u32 off, u32 v)
 		//the gp drops a draw that still waits for vertices and starts at a command again
 		pi.fifo_reset = v;
 		if (v & 1)
+		{
 			gx_fifo_abort();
+			pe_gp_reset();
+		}
 		return;
 	case PI_RESET:
 		printf("pi: reset reg <- 0x%X\n", v);

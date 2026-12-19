@@ -36,6 +36,12 @@ struct gx_backend
 	//color values are argb8 (pe alpha read mode , PE_CFG) , z 24 bit
 	u32 (*peek)(u32 x, u32 y, bool z);
 	void (*poke)(u32 x, u32 y, bool z, u32 v);
+
+	//pe bounding box (gx_bbox.cpp has the rule) : the backend widens it w/ the pixels it counts
+	//set : BP_BBOX0 (i 0 : left , right) / BP_BBOX1 (1 : top , bottom) , in stream order (after the draws before)
+	//get : left right top bottom , cpu thread after gx_sync , as peek
+	void (*bbox_set)(u32 i, u32 lo, u32 hi);
+	void (*bbox_get)(u16 v[4]);
 };
 
 //the backends , gc_cfg.gx_backend picks one (--gx-backend name) , default sw

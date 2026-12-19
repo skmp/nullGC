@@ -3,7 +3,7 @@
 //tc words are the guest bytes as stored , a u32 read is the little endian view , tc_be swaps it to the be
 //word the sw decoders see . a texel is decoded on its own : block , word , field , widen (tex/tex_dec.cpp)
 //map descriptor (16 aux words , wg_tex.cpp) : 0 flags (bit 0 ok , 1 preloaded , 4-7 format , 8-9 wrap s ,
-//10-11 wrap t , 12 mag , 13-15 min , 16 diagonal lod , 17-18 tlut format) , 1 w | h << 16 ,
+//10-11 wrap t , 12 mag , 13-15 min , 16 diagonal lod , 17-18 tlut format , 19 field mode) , 1 w | h << 16 ,
 //2 levels | bad levels << 16 , 3 bias (1/32) , 4 min lod , 5 max lod (1/16) , 6 a , 7 b , 8 tlut
 
 const TMEM_MASK = 0xFFFFFu;
@@ -297,10 +297,11 @@ fn tex_sample(map: u32, st: array<vec2<i32>, 4>, mask: u32) -> array<vec4<u32>, 
 	}
 	//lod (1/32 , biased) , quad_lod
 	var r: u32;
+	let fm = (fl >> 19u) & 1u;
 	if (((fl >> 16u) & 1u) != 0u) {
-		r = max(tx_rho(c[3], c[0]), tx_rho(c[2], c[1]));
+		r = max(tx_rho(c[3], c[0]), tx_rho(c[2], c[1]) >> fm);
 	} else {
-		r = max(tx_rho(c[1], c[0]), tx_rho(c[2], c[0]));
+		r = max(tx_rho(c[1], c[0]), tx_rho(c[2], c[0]) >> fm);
 	}
 	var lod = -0x10000;
 	if (r != 0u) {

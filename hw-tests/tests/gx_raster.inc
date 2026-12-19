@@ -124,10 +124,27 @@
 	CHECK \id, r9, \val
 	.endm
 
-	//check id : z (x , y) == val
+	//check id : z (x , y) == val , read raw (pe 0x08 bit 2 for the read , measured on a wii)
 	.macro R_Z id, x, y, val
+	LI32 r8, GX_PE_REGS
+	lhz r7, 0x08(r8)
+	ori r6, r7, 4
+	sth r6, 0x08(r8)
 	LI32 r9, GX_EFB_Z + ((\x) << 2) + ((\y) << 12)
 	lwz r9, 0(r9)
+	sth r7, 0x08(r8)
+	CHECK \id, r9, \val
+	.endm
+
+	//check id : the z word w/ pe 0x08 = 0 (0x3F800000 | z >> 1 , measured on a wii) == val , pe 0x08 put back
+	.macro R_ZF id, x, y, val
+	LI32 r8, GX_PE_REGS
+	lhz r7, 0x08(r8)
+	li r6, 0
+	sth r6, 0x08(r8)
+	LI32 r9, GX_EFB_Z + ((\x) << 2) + ((\y) << 12)
+	lwz r9, 0(r9)
+	sth r7, 0x08(r8)
 	CHECK \id, r9, \val
 	.endm
 
