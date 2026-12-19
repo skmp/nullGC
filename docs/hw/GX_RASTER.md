@@ -301,12 +301,12 @@ Not measured, so nullGC's behavior is a choice:
 - color texgens from color 1, in other slots than 0, from lit channels, with a dual transform.
 - products under 2^-126 in the lighting unit (their sign); light factors past the float range with more than one light or other state per vertex (the scenes had one light and constant state).
 - when the transform unit reads its memory. On the Wii a state write right after a draw can still change the last vertices in flight; nullGC draws them with the old state.
-- the second color channel, 16 bit z and antialiasing.
+- the second color channel. 16 bit z and antialiasing: see GX_PIXEL.md, EFB formats.
+- blending of RGB565, y scale above 256, texture copies with field mode bits, whether field mode 1 walks the ring. RGB565 and z copies: see GX_PIXEL.md, EFB formats.
 - XF 0x1005 with w <= 0 (never measured, a suspect for the wedges below; nullGC windows those vertices too) and bit 2.
 - the colour of lines clipped at the guard band, near or far plane: up to +-2 per channel along part of their length, with any 0x1005 (also 0).
 - LOAD_XF of 5 words at 6 or 7, matrix loads that run past 0x100, LOAD_INDX into the matrix memory.
 - a vertex without color 0 when the VCD and XF 0x1008 disagree, the alpha it reads, normals in lighting, binormals and tangents, color 1 alone; whether the vertices of a draw cut off by a FIFO reset write the ring.
-- copies and blending of RGB565, copies of z (they go through the ring as bytes here, and the box filter takes the 24 bit z), y scale above 256, texture copies with field mode bits, whether field mode 1 walks the ring.
 - copies from an odd y. The fitted rule (one line lower in the first tile row, the last row of it not stored) failed its held-out set: texture copies with the identity filter follow it (0 of 32,959 picture bytes), with a vertical filter tile row L - 2 differs (855 of 134,351), and XFB copies don't follow it at all (19,021 of 51,636). nullGC has no odd y rule. Odd y with an odd height blocked the Wii's graphics processor six times.
 - odd heights with a vertical filter. The Wii reads a stale line: the previous filter with the bottom clamp takes line row - 2 in the first row of the last 16 line tile, the next filter some pixel pairs of the last row from x + 4 of a line above the last tile. It looks like a line buffer that is not refilled. nullGC reads the lines the rule names.
 - texture copies from an odd x: some copies of 13 or 24 px width shift tile rows 1 and later by 4 px (seen with x at 3 and 13-15 mod 16). XFB copies from an odd x follow the rule.

@@ -16,9 +16,8 @@
 //z words , row major . a color word holds the pixel's 24 efb bits as the format in BP_PE_CTRL has them
 //(the hw efb is 24 bits/pixel , a format change reinterprets the bits , no conversion) :
 //  rgb8_z24 : r << 16 | g << 8 | b        rgba6_z24 : r << 18 | g << 12 | b << 6 | a (6 bits each)
-//  rgb565_z16 : r << 11 | g << 5 | b (one sample , the multisample layout is not modelled)
-//z words : 24 bit z , rgb565_z16 keeps the top 16 bits (the low 8 are 0 , linear , the compressed z
-//formats of BP_PE_CTRL bits 3-5 are treated as linear)
+//  rgb565_z16 : 3 samples of r << 11 | g << 5 | b in 2 words , in the hw's layout (gx/gx_efb.h)
+//z words : 24 bit z , rgb565_z16 : 3 samples of 16 bit z (gx_zcomp , the z formats of BP_PE_CTRL bits 3-5) in 2 words
 #define SW_EFB_W 640
 #define SW_EFB_H 528
 

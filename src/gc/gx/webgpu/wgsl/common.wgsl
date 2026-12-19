@@ -10,7 +10,8 @@
 //  tev.wgsl : tev_shade() : q -> qo (color , z , mask & alpha test) , samples through tex_sample
 //  tex.wgsl : tex_sample(map , st (s17.7 texels , 4 pixels) , mask) -> 4 texels r g b a (0-255)
 //  pe.wgsl : pe_late() : qo.mask , late z , fog , blend/logic , dither , format , masks -> fbc/fbz
-//the quad's efb pixels live in fbc/fbz (color/z words , sw/sw.h encoding) from load to store (main.wgsl)
+//the quad's efb pixels live in fbc/fbz (color/z words , sw/sw.h encoding) from load to store (main.wgsl) ; rgb565_z16
+//(the dispatch's tiles[1] bit 0 , f2) : pixel i's 2 sample words at 2i , 2i + 1 (gx/gx_efb.h)
 //copy.wgsl : its own entry points , run by wg_copy (wg_run , params in prm)
 //modules decode what they need from the state slot (bp , tevreg , their aux words from wg_*_state)
 
@@ -84,6 +85,7 @@ struct Quad {
 	zf: array<u32, 6>,//z for the fog (setup/fog.h gx_fz_set) , set w/ fog only
 	clr: array<array<vec4<i32>, 4>, 2>,//[chan][pixel]
 	tc: array<array<vec2<i32>, 4>, 8>,//[coord][pixel] s17.7
+	sm: u32,//multisampling : covered samples , bit 3 i + k
 }
 struct QuadOut {
 	c: array<vec4<u32>, 4>,
@@ -93,8 +95,40 @@ struct QuadOut {
 }
 var<private> q: Quad;
 var<private> qo: QuadOut;
-var<private> fbc: array<u32, 4>;
-var<private> fbz: array<u32, 4>;
+var<private> fbc: array<u32, 8>;
+var<private> fbz: array<u32, 8>;
+var<private> f2: bool;
+
+//rgb565_z16 (gx/gx_efb.h) : the even word of pixel (x , y) , the samples of 2 words , the 16 bit z
+const F2_H = 264u;
+fn f2_idx(x: u32, y: u32) -> u32 {
+	let r = 2u * (y & ~1u) + 2u * ((x >> 5u) & 1u) + (x & 1u);
+	return r * EFB_W + 64u * (x >> 6u) + 4u * ((x & 31u) >> 1u) + 2u * ((y ^ (x >> 5u)) & 1u);
+}
+fn f2_get(w0: u32, w1: u32) -> vec3<u32> {
+	return vec3<u32>(w0 & 0xFFFFu, ((w0 >> 16u) & 0xFFu) | ((w1 & 0xFFu) << 8u), (w1 >> 8u) & 0xFFFFu);
+}
+fn f2_set(s: vec3<u32>) -> vec2<u32> {
+	return vec2<u32>(((s.y & 0xFFu) << 16u) | (s.x & 0xFFFFu), ((s.z & 0xFFFFu) << 8u) | ((s.y >> 8u) & 0xFFu));
+}
+fn zcomp(zf: u32, z: u32) -> u32 {
+	let zz = z & 0xFFFFFFu;
+	let f = zf & 3u;
+	var u: u32;
+	if (f == 0u) {
+		u = zz >> 8u;
+	} else {
+		let eb = f + 1u;
+		let emax = select(select(12u, 7u, f == 2u), 3u, f == 1u);
+		let base = 8u + f;
+		let n = countLeadingZeros(~(zz << 8u) | 0xFFu);
+		let e = min(n, emax);
+		let m = 16u - eb;
+		let sh = i32(base) - i32(min(e, emax - 1u));
+		u = (e << m) | ((zz >> u32(max(sh, 0))) & ((1u << m) - 1u));
+	}
+	return select(u, ~u & 0xFFFFu, (zf & 4u) != 0u);
+}
 
 //64 bit integers : vec2<u32>(lo , hi) , two's complement
 fn l_add(a: vec2<u32>, b: vec2<u32>) -> vec2<u32> {

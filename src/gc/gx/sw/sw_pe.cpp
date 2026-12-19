@@ -13,12 +13,17 @@
 //
 //z : early (BP_PE_CTRL bit 6) tests + updates w/ the rasterized z before the tev , so a pixel the alpha
 //test kills later still wrote z (the documented hw behaviour) ; late tests + updates after the tev / alpha
-//test w/ the tev's z (z texturing) . z off : no test , no write . rgb565_z16 compares/stores the top 16 bits
+//test w/ the tev's z (z texturing) . z off : no test , no write . the z format (BP_PE_CTRL bits 3-5) does nothing
+//in formats 0 1 (all 24 bits , measured)
+//rgb565_z16 (format 2 , gx_efb.h , measured) : 640 x 264 pixels of 3 samples , lines 264 and up are not drawn (*) ;
+//every sample z tests (gx_zcomp of the z , against its own 16 bits) , blends and is written on its own , w/o
+//multisampling all 3 get the same input . 565 by truncation , read back by bit replication . multisampling
+//(BP_GENMODE bit 9) : the samples sw_raster.cpp found covered , the pixel's color and z (*) for each
 //blend : factors 0-255 taken as 0-256 (f + (f >> 7)) , (s * sf + d * df) >> 8 , one sum , cut , clamped ;
 //logic ops on all 4 channels . formats w/o alpha read dst alpha as 255
-//dither (BP_BLEND bit 2 , rgba6/rgb565 only) : 2x2 ordered (bayer 0 2 / 3 1) , v + (d << (k-2)) - (v >> (8-k))
-//before dropping k bits , so 0 and 255 stay put . alpha is not dithered . rgb565 : not
-//measured
+//dither (BP_BLEND bit 2 , rgba6/rgb565 only) : v + d - (v >> (8-k)) before dropping k bits , so 0 and 255 stay
+//put . 6 bit channels : d = 0 2 / 3 1 by (x & 1 , y & 1) ; rgb565 red , blue (5 bits) : 2 that + ((x >> 1 ^ y >> 1) & 1) ,
+//a 4x4 matrix 0 4 1 5 / 6 2 7 3 / 1 5 0 4 / 7 3 6 2 . alpha is not dithered
 //fog (BP 0xEE-0xF2 , 0xE8-0xED) : one factor a quad , from the z of its pixels that got to the tev (setup/fog.h) ,
 //rgb : (c (256 - f) + fog f + 128) >> 8
 //bounding box (gx_bbox.h) : BP_PE_CTRL bit 6 set counts the covered pixels , clear the ones passing the alpha test and
@@ -62,6 +67,16 @@ void sw_pe_setup(const gx_snap* st)
 	sw_pe_t& p = sw_ds0.pe;
 	p.fmt = bp[BP_PE_CTRL] & 7;
 	p.z16 = p.fmt == SW_PF_RGB565;
+	p.zf = (bp[BP_PE_CTRL] >> 3) & 7;
+	p.aa = p.z16 && ((bp[BP_GENMODE] >> 9) & 1);
+	//byte k of BP 1 + (x & 1) + 2 (y & 1) : bits 0-3 x , 4-7 y , v for an odd coordinate , 12 - v for an even one
+	for (u32 r = 0; r < 4; r++)
+		for (u32 k = 0; k < 3; k++)
+		{
+			u32 b = (bp[BP_AA_PATTERN + r] >> (8 * k)) & 0xFF;
+			p.aa_pos[r][k][0] = (s8)(r & 1 ? b & 15 : 12 - (b & 15));
+			p.aa_pos[r][k][1] = (s8)(r & 2 ? b >> 4 : 12 - (b >> 4));
+		}
 	p.early = (bp[BP_PE_CTRL] >> 6) & 1;
 	u32 zm = bp[BP_ZMODE];
 	p.zen = zm & 1;
@@ -119,14 +134,53 @@ static u32 zquad(const sw_pe_t& p, const gx_quad* q, const u32* z, u32 mask, u32
 		if (!(mask >> i & 1))
 			continue;
 		u32 idx = (u32)(q->y + GX_QUAD_PY(i)) * SW_EFB_W + (u32)(q->x + GX_QUAD_PX(i));
-		u32 zz = p.z16 ? z[i] & 0xFFFF00 : z[i];
-		if (!ztest(p.zfunc, zz, SW_EFB_Z[idx]))
+		if (!ztest(p.zfunc, z[i], SW_EFB_Z[idx]))
 			continue;
 		if (p.zupd && wr >> i & 1)
-			SW_EFB_Z[idx] = zz;
+			SW_EFB_Z[idx] = z[i];
 		out |= 1u << i;
 	}
 	return out;
+}
+
+//rgb565_z16 : the same per sample , sm / the result bit 3 i + k
+static u32 zquad_f2(const sw_pe_t& p, const gx_quad* q, const u32* z, u32 sm, u32 wr)
+{
+	u32 out = 0;
+	for (u32 i = 0; i < 4; i++)
+	{
+		u32 m = (sm >> (3 * i)) & 7;
+		if (!m)
+			continue;
+		u32* w = SW_EFB_Z + gx_f2_idx((u32)(q->x + GX_QUAD_PX(i)), (u32)(q->y + GX_QUAD_PY(i)));
+		u32 s[3], u = gx_zcomp(p.zf, z[i]), n = 0;
+		gx_f2_get(w, s);
+		for (u32 k = 0; k < 3; k++)
+		{
+			if (!(m >> k & 1) || !ztest(p.zfunc, u, s[k]))
+				continue;
+			if (p.zupd && wr >> i & 1)
+				s[k] = u;
+			n |= 1u << k;
+		}
+		if (p.zupd && wr >> i & 1)
+			gx_f2_set(w, s);
+		out |= n << (3 * i);
+	}
+	return out;
+}
+
+//the pixels of a sample mask
+static INLINE u32 sm_px(u32 sm)
+{
+	u32 m = 0;
+	for (u32 i = 0; i < 4; i++)
+		m |= (u32)(((sm >> (3 * i)) & 7) != 0) << i;
+	return m;
+}
+static INLINE u32 px_sm(u32 m)
+{
+	return (m & 1) * 7 | (m & 2) * 28 | (m & 4) * 112 | (m & 8) * 448;
 }
 
 static INLINE u32 bfac(u32 f, const u8* s, const u8* d, u32 ch, bool src)
@@ -224,24 +278,11 @@ static INLINE u32 plain_enc(const sw_pe_t& p, const u8* in)
 	return sw_efb_enc(p.fmt, s);
 }
 
-//f : the fog factor
-static void pixel(const sw_ds* ds, u32 x, u32 y, const u8* in, u32 f)
+//the color word of pixel (x , y) over its old value e : s the tev color after the fog
+static u32 pixel_c(const sw_pe_t& p, u32 x, u32 y, const u8* s, u32 e)
 {
-	const sw_pe_t& p = ds->pe;
-	if (p.plain && ds->fast)
-	{
-		//the steps below w/ every one but dst alpha off
-		u32* e = sw_efb + y * SW_EFB_W + x;
-		*e = (*e & ~p.wmask) | (plain_enc(p, in) & p.wmask);
-		return;
-	}
-	u8 s[4] = { in[0], in[1], in[2], in[3] };
-	if (p.fog.type)
-		for (u32 c = 0; c < 3; c++)
-			s[c] = (u8)((s[c] * (256 - f) + p.fog.clr[c] * f + 128) >> 8);
-	u32* e = sw_efb + y * SW_EFB_W + x;
 	u8 d[4], o[4];
-	sw_efb_dec_i(p.fmt, *e, d);
+	sw_efb_dec_i(p.fmt, e, d);
 	if (p.blend)
 	{
 		for (u32 c = 0; c < 4; c++)
@@ -266,17 +307,105 @@ static void pixel(const sw_ds* ds, u32 x, u32 y, const u8* in, u32 f)
 		for (u32 c = 0; c < 3; c++)
 		{
 			u32 k = p.fmt == SW_PF_RGBA6 || c == 1 ? 2 : 3;
-			o[c] = (u8)(o[c] + (dv << (k - 2)) - (o[c] >> (8 - k)));
+			u32 t = k == 2 ? dv : 2 * dv + (((x >> 1) ^ (y >> 1)) & 1);
+			o[c] = (u8)(o[c] + t - (o[c] >> (8 - k)));
 		}
 	}
 	u32 nv = sw_efb_enc(p.fmt, o);
-	*e = (*e & ~p.wmask) | (nv & p.wmask);
+	return (e & ~p.wmask) | (nv & p.wmask);
+}
+
+//f : the fog factor , sm : rgb565_z16 , the samples written
+static void pixel(const sw_ds* ds, u32 x, u32 y, const u8* in, u32 f, u32 sm = 7)
+{
+	const sw_pe_t& p = ds->pe;
+	if (p.plain && ds->fast)
+	{
+		//the steps below w/ every one but dst alpha off
+		u32* e = sw_efb + y * SW_EFB_W + x;
+		*e = (*e & ~p.wmask) | (plain_enc(p, in) & p.wmask);
+		return;
+	}
+	u8 s[4] = { in[0], in[1], in[2], in[3] };
+	if (p.fog.type)
+		for (u32 c = 0; c < 3; c++)
+			s[c] = (u8)((s[c] * (256 - f) + p.fog.clr[c] * f + 128) >> 8);
+	if (p.z16)
+	{
+		u32* w = sw_efb + gx_f2_idx(x, y);
+		u32 v[3];
+		gx_f2_get(w, v);
+		for (u32 k = 0; k < 3; k++)
+			if (sm >> k & 1)
+				v[k] = pixel_c(p, x, y, s, v[k]);
+		gx_f2_set(w, v);
+		return;
+	}
+	u32* e = sw_efb + y * SW_EFB_W + x;
+	*e = pixel_c(p, x, y, s, *e);
+}
+
+//rgb565_z16 : pe_quad per sample (sm : q->sm w/ multisampling , else all 3 of a covered pixel)
+static void pe_quad_f2(const sw_ds* s, gx_quad* q, u32* tm)
+{
+	const sw_pe_t& p = s->pe;
+	if (tm)
+		tm[0] = tm[1] = tm[2] = tm[3] = 0;
+	u32 fl = SW_FIELD_PX(p.lines), sm = p.aa ? q->sm & px_sm(q->mask) : px_sm(q->mask);
+	if (q->y >= GX_F2_H)
+		sm = 0;
+	u32 m = sm_px(sm);
+	if (tm)
+		tm[0] = m & fl;
+	if (p.bb_cov && m)
+		sw_bb_quad(q);
+	if (!(m & SW_FIELD_PX(p.tlines)))
+		return;
+	if (p.early && p.zen)
+	{
+		sm = zquad_f2(p, q, q->z, sm, fl);
+		m = sm_px(sm);
+		if (!(m & fl))
+			return;
+	}
+	if (tm)
+		tm[1] = m & fl;
+	q->mask = m;
+	gx_quad_out o;
+	if (sw_shade_hook)
+		sw_shade_hook(q, &o);
+	else
+		tev_shade(s->tev, s->tex, q, &o);
+	m &= o.mask;
+	sm &= px_sm(m);
+	if (tm)
+		tm[2] = m & fl;
+	if (!p.early && p.zen)
+		sm = zquad_f2(p, q, o.z, sm, fl);
+	m = sm_px(sm);
+	if (m && !p.bb_cov)
+		sw_bb_quad(q);
+	m &= fl;
+	sm &= px_sm(m);
+	if (tm)
+		tm[3] = m;
+	if (!m)
+		return;
+	u32 f = p.fog.type ? gx_fog_factor(&p.fog, q->x, s->ofs_x, o.zf) : 0;
+	for (u32 i = 0; i < 4; i++)
+		if (m >> i & 1)
+			pixel(s, (u32)(q->x + GX_QUAD_PX(i)), (u32)(q->y + GX_QUAD_PY(i)), o.c[i], f, (sm >> (3 * i)) & 7);
 }
 
 //tm : the trace's masks (sw_pe_quad_t) , 0 (folded away) in sw_pe_quad
 static INLINE void pe_quad(const sw_ds* s, gx_quad* q, u32* tm)
 {
 	const sw_pe_t& p = s->pe;
+	if (p.z16)
+	{
+		pe_quad_f2(s, q, tm);
+		return;
+	}
 	if (tm)
 		tm[0] = tm[1] = tm[2] = tm[3] = 0;
 	u32 fl = SW_FIELD_PX(p.lines), m = q->mask;
@@ -429,8 +558,7 @@ void sw_pe_span_c(const sw_ds* s, s32 y, s32 xl, s32 xr, u32 z, u32 zf, const sw
 		sw_bb_acc.add(xl, xr, y, y);
 	if (!ez && !k->pass)
 		return;
-	u32 oz = k->zrep ? k->z : z;
-	u32 zze = p.z16 ? z & 0xFFFF00 : z, zzl = p.z16 ? oz & 0xFFFF00 : oz;
+	u32 zze = z, zzl = k->zrep ? k->z : z;
 	u32* e = sw_efb + y * SW_EFB_W;
 	u32* zb = SW_EFB_Z + y * SW_EFB_W;
 	u32 wm = p.wmask, v = k->v & wm;

@@ -1,5 +1,7 @@
 //raster_main : workgroup i takes tile list entry i (tiles[4 + 4i] : tile , start , count) , invocation
-//(lx , ly) the quad at tile + (2lx , 2ly) , walks the tile's prims in order w/ its 4 efb pixels in fbc/fbz
+//(lx , ly) the quad at tile + (2lx , 2ly) , walks the tile's prims in order w/ its 4 efb pixels in fbc/fbz . tiles[1]
+//bit 0 : every prim draws rgb565_z16 (wg.cpp flushes when that changes) , the quad's 8 words (gx_efb.h , a bijection :
+//no other invocation touches them) , lines 264 and up are not drawn
 
 //the bounding box of the tile's counted quads : ~left , right , ~top , bottom (0 : none)
 var<workgroup> wbb: array<atomic<u32>, 4>;
@@ -19,10 +21,21 @@ fn raster_main(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocation_
 	let ty0 = i32(b / TILES_X) * 32;
 	let qx = tx0 + i32(lid.x) * 2;
 	let qy = ty0 + i32(lid.y) * 2;
-	let live = u32(qy) < EFB_H;
+	f2 = (tiles[1] & 1u) != 0u;
+	let live = u32(qy) < select(EFB_H, F2_H, f2);
 	if (live) {
 		for (var i = 0u; i < 4u; i++) {
-			let a = u32(qy + i32(i >> 1u)) * EFB_W + u32(qx + i32(i & 1u));
+			let x = u32(qx + i32(i & 1u));
+			let y = u32(qy + i32(i >> 1u));
+			if (f2) {
+				let a = f2_idx(x, y);
+				fbc[2u * i] = fb[a];
+				fbc[2u * i + 1u] = fb[a + 1u];
+				fbz[2u * i] = fb[EFB_PIX + a];
+				fbz[2u * i + 1u] = fb[EFB_PIX + a + 1u];
+				continue;
+			}
+			let a = y * EFB_W + x;
 			fbc[i] = fb[a];
 			fbz[i] = fb[EFB_PIX + a];
 		}
@@ -40,13 +53,13 @@ fn raster_main(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocation_
 		}
 		q.x = qx;
 		q.y = qy;
+		let s = pw(p, PW_ST);
+		st_base = s * ST_W;
 		let m = rs_cover(p, x0, y0, x1, y1);
 		if (m == 0u) {
 			continue;
 		}
-		let s = pw(p, PW_ST);
 		if (s != last) {
-			st_base = s * ST_W;
 			pe_setup();
 			tev_setup();
 			tex_setup();
@@ -62,7 +75,17 @@ fn raster_main(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocation_
 	}
 	if (live) {
 		for (var i = 0u; i < 4u; i++) {
-			let a = u32(qy + i32(i >> 1u)) * EFB_W + u32(qx + i32(i & 1u));
+			let x = u32(qx + i32(i & 1u));
+			let y = u32(qy + i32(i >> 1u));
+			if (f2) {
+				let a = f2_idx(x, y);
+				fb[a] = fbc[2u * i];
+				fb[a + 1u] = fbc[2u * i + 1u];
+				fb[EFB_PIX + a] = fbz[2u * i];
+				fb[EFB_PIX + a + 1u] = fbz[2u * i + 1u];
+				continue;
+			}
+			let a = y * EFB_W + x;
 			fb[a] = fbc[i];
 			fb[EFB_PIX + a] = fbz[i];
 		}

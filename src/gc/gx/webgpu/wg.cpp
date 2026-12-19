@@ -25,6 +25,8 @@ static u32* tl;
 static u32 tl_est;
 static u32* fbs;
 static bool fb_stale;
+//the batch draws rgb565_z16 (gx_efb.h , raster_main's tiles[1] bit 0) , a batch is all of one kind
+static bool b_f2;
 static u8* tmp;
 static WGPUComputePipeline p_raster, p_bbox;
 
@@ -116,7 +118,8 @@ void wg_flush()
 				n++;
 			}
 		tl[0] = n;
-		tl[1] = tl[2] = tl[3] = 0;
+		tl[1] = b_f2;
+		tl[2] = tl[3] = 0;
 		wg_write(WG_B_PRIM, 0, prims, nprim * (u32)sizeof(gx_prim));
 		wg_write(WG_B_ST, 0, sts, nst * WG_ST_WORDS * 4);
 		wg_write(WG_B_TILE, 0, tl, (4 + n * 4) * 4);
@@ -162,6 +165,12 @@ static void wg_draw(const gx_snap* st, const gx_tri* t, u32 n)
 		gx_rs_setup(&rs, st);
 		rs_seq = st->seq;
 		rs_ok = true;
+	}
+	bool f2 = (st->bp[BP_PE_CTRL] & 7) == SW_PF_RGB565;
+	if (f2 != b_f2)
+	{
+		wg_flush();
+		b_f2 = f2;
 	}
 	if (!gx_rs_empty(&rs))
 		for (u32 i = 0; i < n; i++)
@@ -247,7 +256,12 @@ static u32 wg_peek(u32 x, u32 y, bool z)
 		return 0;
 	plat_mutex_lock(mtx);
 	u32 i = y * GX_EFB_W + x;
-	u32 v = wg_fb_get()[z ? i + GX_EFB_W * GX_EFB_H : i];
+	//rgb565_z16 : sample 0 (sw.cpp , a wii hangs)
+	bool f2 = sw_fmt(&gx_bp) == SW_PF_RGB565;
+	if (f2)
+		i = y < GX_F2_H ? gx_f2_idx(x, y) : 0;
+	const u32* fb = wg_fb_get() + (z ? GX_EFB_W * GX_EFB_H : 0);
+	u32 v = f2 ? (y < GX_F2_H ? fb[i] & 0xFFFF : 0) : fb[i];
 	plat_mutex_unlock(mtx);
 	if (z)
 		return v;
@@ -276,6 +290,19 @@ static void wg_poke(u32 x, u32 y, bool z, u32 v)
 	}
 	plat_mutex_lock(mtx);
 	wg_flush();
+	if (sw_fmt(&gx_bp) == SW_PF_RGB565)
+	{
+		//all 3 samples
+		if (y < GX_F2_H)
+		{
+			wg_fb_get();
+			u32 j = gx_f2_idx(x, y) + (z ? GX_EFB_W * GX_EFB_H : 0), sv[3] = { v & 0xFFFF, v & 0xFFFF, v & 0xFFFF };
+			gx_f2_set(fbs + j, sv);
+			wg_fb_put(j, 2);
+		}
+		plat_mutex_unlock(mtx);
+		return;
+	}
 	fbs[i] = v;
 	wg_fb_put(i, 1);
 	plat_mutex_unlock(mtx);

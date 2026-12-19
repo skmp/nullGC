@@ -62,29 +62,6 @@ void mdl_pe_setup(mdl_state* s, const gx_snap* st)
 	gx_fog_setup(&s->fog, st);
 }
 
-static INLINE bool ztest(u32 func, u32 z, u32 old)
-{
-	switch (func)
-	{
-	case 0:
-		return false;
-	case 1:
-		return z < old;
-	case 2:
-		return z == old;
-	case 3:
-		return z <= old;
-	case 4:
-		return z > old;
-	case 5:
-		return z != old;
-	case 6:
-		return z >= old;
-	default:
-		return true;
-	}
-}
-
 //8 bits , used as 0-256
 static INLINE u32 bfac(u32 f, const u8* s, const u8* d, u32 ch, bool src)
 {
@@ -315,7 +292,7 @@ double mdl_tsp_span(mdl* m, const mdl_span* sp)
 					continue;
 				u32 ti = (u32)(q.y - Y0 + GX_QUAD_PY(i)) * 32 + (u32)(q.x - X0 + GX_QUAD_PX(i));
 				u32 zz = s->z16 ? o.z[i] & 0xFFFF00 : o.z[i];
-				if (!ztest(s->zfunc, zz, m->tb_z[ti]))
+				if (!mdl_ztest(s->zfunc, zz, m->tb_z[ti]))
 					continue;
 				if (s->zupd)
 				{

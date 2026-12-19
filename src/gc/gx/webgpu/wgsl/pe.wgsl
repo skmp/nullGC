@@ -1,6 +1,7 @@
 //pixel engine (raster+pe module) , sw/sw_pe.cpp on fbc/fbz : field mask , early/late z , fog (setup/fog.h's
 //integer gx_fog_factor , state from wg_pe_state's aux words) , blend/logic , dst alpha , dither ,
-//efb formats , update masks , bounding box (gx_bbox.h : pe_bbc , the quad counted , main.wgsl puts it in)
+//efb formats , update masks , bounding box (gx_bbox.h : pe_bbc , the quad counted , main.wgsl puts it in) .
+//rgb565_z16 (f2) : per sample (pe_sm , bit 3 i + k) , z16 (zcomp)
 
 var<private> pe_fmt: u32;
 var<private> pe_zm: u32;
@@ -10,6 +11,8 @@ var<private> pe_early_z: bool;
 var<private> pe_dither: bool;
 var<private> pe_ca: u32;
 var<private> pe_bbc: bool;
+var<private> pe_aa: bool;
+var<private> pe_sm: u32;
 
 fn pe_setup() {
 	pe_fmt = bp(0x43u) & 7u;
@@ -17,6 +20,7 @@ fn pe_setup() {
 	pe_zm = bp(0x40u);
 	pe_bm = bp(0x41u);
 	pe_ca = bp(0x42u);
+	pe_aa = pe_fmt == 2u && ((bp(0u) >> 9u) & 1u) != 0u;
 	pe_dither = ((pe_bm >> 2u) & 1u) != 0u && (pe_fmt == 1u || pe_fmt == 2u);
 	let cm = select(select(0xFFFFFFu, 0xFFFFu, pe_fmt == 2u), 0xFFFFC0u, pe_fmt == 1u);
 	let am = select(0u, 0x3Fu, pe_fmt == 1u);
@@ -43,16 +47,54 @@ fn pe_zquad(z: array<u32, 4>, m: u32, wr: u32) -> u32 {
 		if (((m >> i) & 1u) == 0u) {
 			continue;
 		}
-		let zz = select(z[i], z[i] & 0xFFFF00u, pe_fmt == 2u);
-		if (!pe_ztest((pe_zm >> 1u) & 7u, zz, fbz[i])) {
+		if (!pe_ztest((pe_zm >> 1u) & 7u, z[i], fbz[i])) {
 			continue;
 		}
 		if (((pe_zm >> 4u) & 1u) != 0u && ((wr >> i) & 1u) != 0u) {
-			fbz[i] = zz;
+			fbz[i] = z[i];
 		}
 		o = o | (1u << i);
 	}
 	return o;
+}
+
+//rgb565_z16 : the same per sample , sm / the result bit 3 i + k
+fn pe_zquad_f2(z: array<u32, 4>, sm: u32, wr: u32) -> u32 {
+	var o = 0u;
+	let up = ((pe_zm >> 4u) & 1u) != 0u;
+	for (var i = 0u; i < 4u; i++) {
+		let m = (sm >> (3u * i)) & 7u;
+		if (m == 0u) {
+			continue;
+		}
+		var s = f2_get(fbz[2u * i], fbz[2u * i + 1u]);
+		let u = zcomp((bp(0x43u) >> 3u) & 7u, z[i]);
+		var n = 0u;
+		for (var k = 0u; k < 3u; k++) {
+			if (((m >> k) & 1u) == 0u || !pe_ztest((pe_zm >> 1u) & 7u, u, s[k])) {
+				continue;
+			}
+			if (up && ((wr >> i) & 1u) != 0u) {
+				s[k] = u;
+			}
+			n = n | (1u << k);
+		}
+		let w = f2_set(s);
+		fbz[2u * i] = w.x;
+		fbz[2u * i + 1u] = w.y;
+		o = o | (n << (3u * i));
+	}
+	return o;
+}
+fn pe_smpx(sm: u32) -> u32 {
+	var m = 0u;
+	for (var i = 0u; i < 4u; i++) {
+		m = m | select(0u, 1u << i, ((sm >> (3u * i)) & 7u) != 0u);
+	}
+	return m;
+}
+fn pe_pxsm(m: u32) -> u32 {
+	return (m & 1u) * 7u | (m & 2u) * 28u | (m & 4u) * 112u | (m & 8u) * 448u;
 }
 
 fn pe_enc(c: vec4<u32>) -> u32 {
@@ -258,18 +300,9 @@ fn pe_logic(op: u32, s: u32, d: u32) -> u32 {
 	return r & 255u;
 }
 
-//one pixel (quad pixel i , fog factor f) : fog , blend/logic , dst alpha , dither , format , update mask
-fn pe_pixel(i: u32, f: u32) {
-	let x = q.x + i32(i & 1u);
-	let y = q.y + i32(i >> 1u);
-	var s = qo.c[i];
-	if (aux_pe(0u) != 0u) {
-		let fc = aux_pe(20u);
-		let c = vec3<u32>((fc >> 16u) & 255u, (fc >> 8u) & 255u, fc & 255u);
-		let v = (s.rgb * (256u - f) + c * f + vec3<u32>(128u)) >> vec3<u32>(8u);
-		s = vec4<u32>(v, s.a);
-	}
-	let d = pe_dec(fbc[i]);
+//the color word of pixel (x , y) over its old value e : s the tev color after the fog
+fn pe_px(s: vec4<u32>, e: u32, x: i32, y: i32) -> u32 {
+	let d = pe_dec(e);
 	var o = s;
 	let bl = (pe_bm & 1u) != 0u;
 	if (bl) {
@@ -292,10 +325,38 @@ fn pe_pixel(i: u32, f: u32) {
 		let dv = (0x1320u >> ((u32(y & 1) * 2u + u32(x & 1)) * 4u)) & 15u;
 		for (var c = 0u; c < 3u; c++) {
 			let k = select(3u, 2u, pe_fmt == 1u || c == 1u);
-			o[c] = (o[c] + (dv << (k - 2u)) - (o[c] >> (8u - k))) & 255u;
+			let t = select(2u * dv + u32(((x >> 1u) ^ (y >> 1u)) & 1), dv, k == 2u);
+			o[c] = (o[c] + t - (o[c] >> (8u - k))) & 255u;
 		}
 	}
-	fbc[i] = (fbc[i] & ~pe_wmask) | (pe_enc(o) & pe_wmask);
+	return (e & ~pe_wmask) | (pe_enc(o) & pe_wmask);
+}
+
+//one pixel (quad pixel i , fog factor f) : fog , then pe_px (f2 : the samples of pe_sm)
+fn pe_pixel(i: u32, f: u32) {
+	let x = q.x + i32(i & 1u);
+	let y = q.y + i32(i >> 1u);
+	var s = qo.c[i];
+	if (aux_pe(0u) != 0u) {
+		let fc = aux_pe(20u);
+		let c = vec3<u32>((fc >> 16u) & 255u, (fc >> 8u) & 255u, fc & 255u);
+		let v = (s.rgb * (256u - f) + c * f + vec3<u32>(128u)) >> vec3<u32>(8u);
+		s = vec4<u32>(v, s.a);
+	}
+	if (!f2) {
+		fbc[i] = pe_px(s, fbc[i], x, y);
+		return;
+	}
+	let m = (pe_sm >> (3u * i)) & 7u;
+	var v = f2_get(fbc[2u * i], fbc[2u * i + 1u]);
+	for (var k = 0u; k < 3u; k++) {
+		if (((m >> k) & 1u) != 0u) {
+			v[k] = pe_px(s, v[k], x, y);
+		}
+	}
+	let w = f2_set(v);
+	fbc[2u * i] = w.x;
+	fbc[2u * i + 1u] = w.y;
 }
 
 //the pixels on written lines (BP_FIELD_MASK bit 0 even , 1 odd ; pixels 0 1 even)
@@ -313,7 +374,13 @@ fn pe_early() -> bool {
 	if (pe_early_z) {
 		pe_bbc = pe_bbc || m != 0u;
 	}
-	if ((m & fl) != 0u && pe_early_z && (pe_zm & 1u) != 0u) {
+	if (f2) {
+		pe_sm = select(pe_pxsm(m), q.sm & pe_pxsm(m), pe_aa);
+		if ((m & fl) != 0u && pe_early_z && (pe_zm & 1u) != 0u) {
+			pe_sm = pe_zquad_f2(q.z, pe_sm, fl);
+			m = pe_smpx(pe_sm);
+		}
+	} else if ((m & fl) != 0u && pe_early_z && (pe_zm & 1u) != 0u) {
 		m = pe_zquad(q.z, m, fl);
 	}
 	q.mask = m;
@@ -323,13 +390,20 @@ fn pe_early() -> bool {
 fn pe_late() {
 	let fl = pe_field();
 	var m = q.mask & qo.mask;
-	if (!pe_early_z && (pe_zm & 1u) != 0u) {
+	if (f2) {
+		pe_sm = pe_sm & pe_pxsm(m);
+		if (!pe_early_z && (pe_zm & 1u) != 0u) {
+			pe_sm = pe_zquad_f2(qo.z, pe_sm, fl);
+		}
+		m = pe_smpx(pe_sm);
+	} else if (!pe_early_z && (pe_zm & 1u) != 0u) {
 		m = pe_zquad(qo.z, m, fl);
 	}
 	if (!pe_early_z && m != 0u) {
 		pe_bbc = true;
 	}
 	m = m & fl;
+	pe_sm = pe_sm & pe_pxsm(m);
 	var f = 0u;
 	if (m != 0u && aux_pe(0u) != 0u) {
 		f = pe_fog(q.x, qo.zf);

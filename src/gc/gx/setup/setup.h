@@ -74,6 +74,7 @@ struct gx_rs
 	s32 sc_x0, sc_y0, sc_x1, sc_y1;//efb scissor , inclusive , clamped to the efb
 	s32 bx0, by0, bx1, by1;//the scissor box as set (su pixels)
 	u32 ntex, ncol;
+	bool aa;//multisampling : the bbox 1 px wider (the samples , sw_raster.cpp)
 	u32 tcs[8][2];//BP_TC_SCALE size (+1)
 };
 void gx_rs_setup(gx_rs* rs, const gx_snap* st);

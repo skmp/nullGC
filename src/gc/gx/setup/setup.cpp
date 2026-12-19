@@ -2,6 +2,7 @@
 #include "setup.h"
 #include "fog.h"
 #include "gc/gx/gx_regs.h"
+#include "gc/gx/gx_efb.h"
 #include "gc/gx/xf/xf_fp.h"
 #include <stddef.h>
 
@@ -132,6 +133,11 @@ void gx_rs_setup(gx_rs* rs, const gx_snap* st)
 		rs->sc_x1 = GX_EFB_W - 1;
 	if (rs->sc_y1 > GX_EFB_H - 1)
 		rs->sc_y1 = GX_EFB_H - 1;
+	//rgb565_z16 : 264 lines (gx_efb.h) , w/ multisampling (BP_GENMODE bit 9) the samples reach 1/4 px past the pixel
+	bool z16 = (bp[BP_PE_CTRL] & 7) == 2;
+	if (z16 && rs->sc_y1 > GX_F2_H - 1)
+		rs->sc_y1 = GX_F2_H - 1;
+	rs->aa = z16 && ((bp[BP_GENMODE] >> 9) & 1);
 	rs->ntex = bp[BP_GENMODE] & 15;
 	if (rs->ntex > 8)
 		rs->ntex = 8;
@@ -322,6 +328,11 @@ bool gx_prim_setup(const gx_rs* rs, const gx_tri* t, gx_prim* p)
 	//pixels whose sample (px * 12 + 6) can be in [min , max]
 	s32 px0 = fdiv12(mx0 + 5) - rs->ofs_x, px1 = fdiv12(mx1 - 6) - rs->ofs_x;
 	s32 py0 = fdiv12(my0 + 5) - rs->ofs_y, py1 = fdiv12(my1 - 6) - rs->ofs_y;
+	if (rs->aa)
+	{
+		px0--, py0--;
+		px1++, py1++;
+	}
 	p->x0 = px0 > rs->sc_x0 ? px0 : rs->sc_x0;
 	p->y0 = py0 > rs->sc_y0 ? py0 : rs->sc_y0;
 	p->x1 = px1 < rs->sc_x1 ? px1 : rs->sc_x1;

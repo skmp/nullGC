@@ -13,6 +13,7 @@
 #include "gc/gx/gx_cp.h"
 #include "gc/gx/sw/sw_int.h"
 #include <math.h>
+#include <vector>
 
 static int fails;
 #define CHECK GXT_CHECK
@@ -161,7 +162,7 @@ static void t_clear()
 	bp(BP_CLEAR_AR, 0x40 << 8 | 0xAA);
 	bp(BP_CLEAR_GB, 0xBB << 8 | 0xCC);
 	bp(BP_CLEAR_Z, 0xABCDEF);
-	bp(BP_ZMODE, 1 << 4);
+	bp(BP_ZMODE, 1 | 7 << 1 | 1 << 4);
 	copy(2, 2, 4, 4, 32, XFB | 1 << 11);
 	CHECK_EQ(sw_efb[2 * SW_EFB_W + 2], 0xAABBCC);
 	CHECK_EQ(sw_efb[5 * SW_EFB_W + 5], 0xAABBCC);
@@ -171,6 +172,18 @@ static void t_clear()
 	CHECK_EQ(SW_EFB_Z[3 * SW_EFB_W + 6], 0x111111);
 	//the copy read the old contents
 	CHECK_EQ(g_r32(DST) >> 24, (66 * 0x12 + 129 * 0x34 + 25 * 0x56 + 4224) >> 8);
+	//the clear z passes the z test like a draw ; z off w/ the update bit : no z write (r4 zclr0 on a wii) , the color
+	//ignores the test
+	static const u32 zms[][2] = { { 0 << 1 | 1 << 4, 0 }, { 1 | 1 << 1 | 1 << 4, 0 }, { 1 | 4 << 1 | 1 << 4, 1 }, { 1 | 4 << 1, 0 } };
+	for (auto& zm : zms)
+	{
+		SW_EFB_Z[3 * SW_EFB_W + 3] = 0x111111;
+		sw_efb[3 * SW_EFB_W + 3] = 0;
+		bp(BP_ZMODE, zm[0]);
+		copy(2, 2, 4, 4, 32, XFB | 1 << 11);
+		CHECK_EQ(SW_EFB_Z[3 * SW_EFB_W + 3], zm[1] ? 0xABCDEF : 0x111111);
+		CHECK_EQ(sw_efb[3 * SW_EFB_W + 3], 0xAABBCC);
+	}
 	//the width goes up to a multiple of 4 , from the rect's left : 34 wide at 188 clears 188 - 223 , an even height doesn't
 	for (u32 i = 0; i < 3; i++)
 	{
@@ -178,7 +191,7 @@ static void t_clear()
 		bp(BP_CLEAR_AR, 0xAA);
 		bp(BP_CLEAR_GB, 0xBB << 8 | 0xCC);
 		bp(BP_CLEAR_Z, 0xABCDEF);
-		bp(BP_ZMODE, 1 << 4);
+		bp(BP_ZMODE, 1 | 7 << 1 | 1 << 4);
 		u32 x0 = i ? 190 : 188;
 		copy(x0, 2, 34, 2, 320, i == 2 ? 1 << 4 | 1 << 9 | 1 << 11 : XFB | 1 << 11);
 		for (u32 x = x0 - 4; x < x0 + 44; x++)
@@ -234,7 +247,7 @@ static void t_clear()
 		bp(BP_CLEAR_AR, 0xAA);
 		bp(BP_CLEAR_GB, 0xBB << 8 | 0xCC);
 		bp(BP_CLEAR_Z, 0xABCDEF);
-		bp(BP_ZMODE, 1 << 4);
+		bp(BP_ZMODE, 1 | 7 << 1 | 1 << 4);
 		copy(c.x, c.y, c.w, c.h, 1280, XFB | c.cb << 1 | 1 << 11);
 		u32 n = 0, nz = 0, x0 = c.x & ~1u;
 		for (u32 y = c.y - 2; y < c.y + c.h + 3 && y < SW_EFB_H; y++)
@@ -385,39 +398,57 @@ static void t_tex()
 	put(1, 1, 0x020202);
 	copy(0, 0, W, H, 64, tctrl(1, 0, 1));
 	CHECK_EQ(g_r8(DST), (82 + 41 + 17 + 18) >> 2);
-	//z source (pe format z24) : z24x8 , z16 , z8 , z8m , z8l , z16l , z4 ; z = x << 16 | y << 8 | 7
+	//z source (pe format z24) : the color path on (z hi , mid , lo , 0xFF) , bit 3 of the code does nothing , no y u v
+	//(r4 z16 on a wii) ; z = x << 16 | y << 8 | 7
 	st_default();
 	tpattern(SW_PF_RGB8);
 	bp(BP_PE_CTRL, SW_PF_Z24);
 	copy(0, 0, W, H, 256, tctrl(6));
 	{
 		u32 x = 5, y = 6, i = (y % 4) * 4 + x % 4, o = (y / 4) * 256 + (x / 4) * 64;
+		CHECK_EQ(g_r8(DST + o + i * 2), 0xFF);
 		CHECK_EQ(g_r8(DST + o + i * 2 + 1), x);
 		CHECK_EQ(g_r8(DST + o + 32 + i * 2), y);
 		CHECK_EQ(g_r8(DST + o + 32 + i * 2 + 1), 7);
 	}
+	//ia8 : 0xFF , z hi
 	copy(0, 0, W, H, 128, tctrl(3));
-	CHECK_EQ(g_r16(DST + tofs(5, 6, W, 4, 4, 32, 16)), 5 << 8 | 6);
+	CHECK_EQ(g_r16(DST + tofs(5, 6, W, 4, 4, 32, 16)), 0xFF00 | 5);
 	copy(0, 0, W, H, 128, tctrl(11));
-	CHECK_EQ(g_r16(DST + tofs(5, 6, W, 4, 4, 32, 16)), 5 << 8 | 6);
+	CHECK_EQ(g_r16(DST + tofs(5, 6, W, 4, 4, 32, 16)), 0xFF00 | 5);
+	//12 : rgb565 of the 3 bytes
 	copy(0, 0, W, H, 128, tctrl(12));
-	CHECK_EQ(g_r16(DST + tofs(5, 6, W, 4, 4, 32, 16)), 6 << 8 | 7);
+	CHECK_EQ(g_r16(DST + tofs(5, 6, W, 4, 4, 32, 16)), 1 << 5);
+	//i8 : z hi (1 and 9) , 10 : ia4 0xF , z hi >> 4
 	copy(0, 0, W, H, 64, tctrl(1));
 	CHECK_EQ(g_r8(DST + tofs(5, 6, W, 8, 4, 32, 8)), 5);
 	copy(0, 0, W, H, 64, tctrl(9));
-	CHECK_EQ(g_r8(DST + tofs(5, 6, W, 8, 4, 32, 8)), 6);
+	CHECK_EQ(g_r8(DST + tofs(5, 6, W, 8, 4, 32, 8)), 5);
 	copy(0, 0, W, H, 64, tctrl(10));
-	CHECK_EQ(g_r8(DST + tofs(5, 6, W, 8, 4, 32, 8)), 7);
-	//intensity is not applied to z
+	CHECK_EQ(g_r8(DST + tofs(5, 6, W, 8, 4, 32, 8)), 0xF0);
 	copy(0, 0, W, H, 64, tctrl(1, 1));
 	CHECK_EQ(g_r8(DST + tofs(5, 6, W, 8, 4, 32, 8)), 5);
-	//z4 : z >> 20 , 0 for x < 16
+	//i4 : z hi >> 4 , 0 for x < 16
 	copy(0, 0, W, H, 64, tctrl(0));
 	CHECK_EQ(g_r8(DST + tofs(4, 6, W, 8, 8, 32, 4)), 0);
-	//not a copy format : nothing written
-	g_fill(DST, 0xEE, 0x100);
-	copy(0, 0, W, H, 64, tctrl(14));
-	CHECK_EQ(g_r32(DST), 0xEEEEEEEE);
+	//14 : rgba8
+	copy(0, 0, W, H, 256, tctrl(14));
+	CHECK_EQ(g_r16(DST), 0xFF00);
+	//the box per byte , truncating : (4 5 4 5 , 6 6 7 7 , 7) >> 2
+	copy(0, 0, W, H, 128, tctrl(6, 0, 1));
+	{
+		u32 x = 2, y = 3, i = (y % 4) * 4 + x % 4;
+		CHECK_EQ(g_r8(DST + i * 2 + 1), 4);
+		CHECK_EQ(g_r8(DST + 32 + i * 2), 6);
+		CHECK_EQ(g_r8(DST + 32 + i * 2 + 1), 7);
+	}
+	//the vertical filter : 0 0 0 0 0 0 64 (the next line) , clamped at the rect's bottom
+	bp(BP_COPY_FILTER0, 0);
+	bp(BP_COPY_FILTER1, 63 << 12);
+	copy(0, 0, W, H, 64, tctrl(9) | 2);
+	CHECK_EQ(g_r8(DST + tofs(5, 6, W, 8, 4, 32, 8)), (5 * 63) >> 6);
+	bp(BP_COPY_FILTER0, 21 << 12 | 22 << 18);
+	bp(BP_COPY_FILTER1, 21);
 }
 
 static void t_peek()
@@ -437,12 +468,16 @@ static void t_peek()
 	WriteMem32(0xC8000000 | 6 << 2 | 7 << 12, 0x80FF4000);
 	CHECK_EQ(sw_efb[7 * SW_EFB_W + 6], 63u << 18 | 16 << 12 | 32);
 	CHECK_EQ(ReadMem32(0xC8000000 | 6 << 2 | 7 << 12), 0x82FF4100);
-	//rgb565
+	//rgb565 : pixel (7 , 7) , all 3 samples (gx_efb.h)
 	gx_bp.bp[BP_PE_CTRL] = SW_PF_RGB565;
 	WriteMem32(0xC8000000 | 7 << 2 | 7 << 12, 0x00FF8008);
-	CHECK_EQ(sw_efb[7 * SW_EFB_W + 7], 31u << 11 | 32 << 5 | 1);
+	u32 s[3];
+	gx_f2_get(sw_efb + gx_f2_idx(7, 7), s);
+	CHECK_EQ(s[0], 31u << 11 | 32 << 5 | 1);
+	CHECK_EQ(s[2], 31u << 11 | 32 << 5 | 1);
 	CHECK_EQ(ReadMem32(0xC8000000 | 7 << 2 | 7 << 12), 0xFFFF8208);
 	//z : 0x3F800000 | z >> 1 , raw w/ pe 0x08 bit 2 (a wii's corners)
+	gx_bp.bp[BP_PE_CTRL] = SW_PF_RGB8;
 	WriteMem32(0xC8400000 | 5 << 2 | 7 << 12, 0x01ABCDEF);
 	CHECK_EQ(ReadMem32(0xC8400000 | 5 << 2 | 7 << 12), 0x3FD5E6F7);
 	c->pe.cfg[4] = 6;
@@ -562,6 +597,89 @@ static void t_pin()
 	CHECK_EQ(nc, 19);
 }
 
+//rgb565_z16 (gc/gx/gx_efb.h , r4 z16 on a wii) : the z formats , the sample layout , the 7 tap copy filter , the
+//line pair clear
+static void t_f2()
+{
+	//z 0 0x123456 0x7FFFFF 0x800000 0xC00000 0xE12345 0xF23456 0xFFF000 0xFFFF80 0xFFFFFF in z formats 0-7
+	static const u32 zin[10] = { 0, 0x123456, 0x7FFFFF, 0x800000, 0xC00000, 0xE12345, 0xF23456, 0xFFF000, 0xFFFF80, 0xFFFFFF };
+	static const u16 zout[8][10] = {
+		{ 0x0000, 0x1234, 0x7FFF, 0x8000, 0xC000, 0xE123, 0xF234, 0xFFF0, 0xFFFF, 0xFFFF },
+		{ 0x0000, 0x091A, 0x3FFF, 0x4000, 0x8000, 0xC246, 0xE468, 0xFFE0, 0xFFFF, 0xFFFF },
+		{ 0x0000, 0x048D, 0x1FFF, 0x2000, 0x4000, 0x6246, 0x88D1, 0xFF00, 0xFFF8, 0xFFFF },
+		{ 0x0000, 0x0246, 0x0FFF, 0x1000, 0x2000, 0x3123, 0x4468, 0xC000, 0xCF80, 0xCFFF },
+		{ 0xFFFF, 0xEDCB, 0x8000, 0x7FFF, 0x3FFF, 0x1EDC, 0x0DCB, 0x000F, 0x0000, 0x0000 },
+		{ 0xFFFF, 0xF6E5, 0xC000, 0xBFFF, 0x7FFF, 0x3DB9, 0x1B97, 0x001F, 0x0000, 0x0000 },
+		{ 0xFFFF, 0xFB72, 0xE000, 0xDFFF, 0xBFFF, 0x9DB9, 0x772E, 0x00FF, 0x0007, 0x0000 },
+		{ 0xFFFF, 0xFDB9, 0xF000, 0xEFFF, 0xDFFF, 0xCEDC, 0xBB97, 0x3FFF, 0x307F, 0x3000 },
+	};
+	for (u32 f = 0; f < 8; f++)
+		for (u32 i = 0; i < 10; i++)
+			CHECK_EQ(gx_zcomp(f, zin[i]), zout[f][i]);
+	//layout : pixel -> its even word , every word once
+	static const u32 lay[][3] = { { 0, 0, 0 }, { 1, 0, 640 }, { 0, 1, 2 }, { 1, 1, 642 }, { 2, 0, 4 }, { 31, 5, 5822 }, { 32, 0, 1282 }, { 33, 1, 1920 }, { 63, 263, 337340 }, { 64, 2, 2624 }, { 639, 263, 337916 }, { 100, 131, 167752 } };
+	for (const auto& l : lay)
+		CHECK_EQ(gx_f2_idx(l[0], l[1]), l[2]);
+	std::vector<u8> seen(SW_EFB_PIX);
+	u32 dup = 0;
+	for (u32 y = 0; y < GX_F2_H; y++)
+		for (u32 x = 0; x < SW_EFB_W; x++)
+		{
+			u32 i = gx_f2_idx(x, y);
+			dup += i + 1 >= SW_EFB_PIX || seen[i] || seen[i + 1];
+			if (i + 1 < SW_EFB_PIX)
+				seen[i] = seen[i + 1] = 1;
+		}
+	CHECK_EQ(dup, 0);
+	//copy filter : tap i reads (line , sample) (-1 , 1) (-1 , 2) (0 , 0) (0 , 1) (0 , 2) (+1 , 0) (+1 , 1) , r = 8 (line - 9) +
+	//2 sample + 1 (5 bits) ; coefficient 32 : half
+	st_default();
+	bp(BP_PE_CTRL, SW_PF_RGB565);
+	for (u32 y = 9; y < 12; y++)
+	{
+		u32 s[3];
+		for (u32 k = 0; k < 3; k++)
+			s[k] = (8 * (y - 9) + 2 * k + 1) << 11;
+		gx_f2_set(sw_efb + gx_f2_idx(4, y), s);
+	}
+	static const u32 tap[7][2] = { { 9, 1 }, { 9, 2 }, { 10, 0 }, { 10, 1 }, { 10, 2 }, { 11, 0 }, { 11, 1 } };
+	for (u32 i = 0; i < 7; i++)
+	{
+		u32 f0 = i < 4 ? 32u << (6 * i) : 0, f1 = i >= 4 ? 32u << (6 * (i - 4)) : 0;
+		bp(BP_COPY_FILTER0, f0);
+		bp(BP_COPY_FILTER1, f1);
+		copy(4, 10, 1, 1, 64, tctrl(6));
+		u32 r = 8 * (tap[i][0] - 9) + 2 * tap[i][1] + 1;
+		CHECK_EQ(g_r8(DST), 0xFF);
+		CHECK_EQ(g_r8(DST + 1), ((r << 3 | r >> 2) * 32) >> 6);
+	}
+	//clear : lines 11 12 , pairs (10 , 11) (12 , 13) . line 11 gets line 10's old samples cleared , z less per sample
+	st_default();
+	bp(BP_PE_CTRL, SW_PF_RGB565);
+	bp(BP_ZMODE, 1 | 1 << 1 | 1 << 4);
+	bp(BP_CLEAR_AR, 0x00FF);
+	bp(BP_CLEAR_Z, 0x800000);
+	u32 c10[3] = { 1, 2, 3 }, z10[3] = { 0, 0xFFFF, 0 }, c11[3] = { 4, 5, 6 }, z11[3] = { 0xFFFF, 0xFFFF, 0xFFFF };
+	gx_f2_set(sw_efb + gx_f2_idx(0, 10), c10);
+	gx_f2_set(SW_EFB_Z + gx_f2_idx(0, 10), z10);
+	gx_f2_set(sw_efb + gx_f2_idx(0, 11), c11);
+	gx_f2_set(SW_EFB_Z + gx_f2_idx(0, 11), z11);
+	copy(0, 11, 4, 2, 64, tctrl(6) | 1 << 11);
+	u32 s[3];
+	gx_f2_get(SW_EFB_Z + gx_f2_idx(0, 11), s);
+	CHECK_EQ(s[0], 0);
+	CHECK_EQ(s[1], 0x8000);
+	CHECK_EQ(s[2], 0);
+	gx_f2_get(sw_efb + gx_f2_idx(0, 11), s);
+	CHECK_EQ(s[0], 0xF800);
+	gx_f2_get(SW_EFB_Z + gx_f2_idx(0, 10), s);
+	CHECK_EQ(s[1], 0xFFFF);
+	gx_f2_get(sw_efb + gx_f2_idx(0, 10), s);
+	CHECK_EQ(s[2], 3);
+	bp(BP_COPY_FILTER0, 21 << 12 | 22 << 18);
+	bp(BP_COPY_FILTER1, 21);
+}
+
 static int gx_efb_tests()
 {
 	fails = 0;
@@ -576,6 +694,7 @@ static int gx_efb_tests()
 	t_tex();
 	t_peek();
 	t_pin();
+	t_f2();
 	gc_reset(0x80003100);
 	return fails;
 }

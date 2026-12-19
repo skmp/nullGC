@@ -79,7 +79,7 @@ void sw_fp_setup()
 	sw_ds& s = sw_ds0;
 	s.tev = sw_tev;
 	s.tex = sw_tex;
-	s.fast = !sw_generic && !sw_trc && !sw_shade_hook && !gx_prf;
+	s.fast = !sw_generic && !sw_trc && !sw_shade_hook && !gx_prf && !s.pe.z16;
 	tev_set_fast(sw_tev, !sw_generic && !gx_prf);
 	if (!s.fast)
 		return;
@@ -485,6 +485,37 @@ static void tri_tile_fp(const sw_ds* s, const gx_prim* p, const sw_fp* f, sw_cst
 		tile_quads(s, p, f, k, x0, y0, x1, y1);
 }
 
+//multisampling (rgb565_z16 + BP_GENMODE bit 9 , measured , docs/hw/GX_PIXEL.md) : the samples of pixel (px , py) prim p
+//covers , e its center's edge values . a sample (sw_pe_t aa_pos) is covered when the prim holds it (the top left
+//rule) and visits the pixel : covers a 1/12 grid point (gx , gy) of it , each in lo .. 11 , lo 0 for an odd coordinate ,
+//1 for an even one . a covered sample in that window is such a point ; outside it (the window does not hold the sample)
+//the grid is searched . exact for samples in the window , approximate outside it (the hw covers some more there)
+static INLINE bool aa_in(const gx_prim* p, const s32 e[3], s32 sx, s32 sy)
+{
+	s32 v[3];
+	for (u32 k = 0; k < 3; k++)
+		v[k] = (s32)((u32)e[k] + (u32)(p->dx[k] / GX_SU_ONE) * (u32)(sx - GX_SU_HALF) + (u32)(p->dy[k] / GX_SU_ONE) * (u32)(sy - GX_SU_HALF));
+	return gx_px_in(p, v);
+}
+
+static u32 aa_cover(const sw_pe_t& pe, const gx_prim* p, s32 px, s32 py, const s32 e[3])
+{
+	const s8(*sp)[2] = pe.aa_pos[(px & 1) | (py & 1) << 1];
+	s32 lx = px & 1 ? 0 : 1, ly = py & 1 ? 0 : 1;
+	u32 m = 0;
+	bool vis = false;
+	for (u32 k = 0; k < 3; k++)
+		if (aa_in(p, e, sp[k][0], sp[k][1]))
+		{
+			m |= 1u << k;
+			vis = vis || (sp[k][0] >= lx && sp[k][0] <= 11 && sp[k][1] >= ly && sp[k][1] <= 11);
+		}
+	for (s32 gy = ly; m && !vis && gy <= 11; gy++)
+		for (s32 gx = lx; !vis && gx <= 11; gx++)
+			vis = aa_in(p, e, gx, gy);
+	return vis ? m : 0;
+}
+
 //the part of prim p inside the tile [tx0 , tx1] x [ty0 , ty1]
 static void tri_tile(const sw_ds* s, const gx_prim* p, s32 tx0, s32 ty0, s32 tx1, s32 ty1)
 {
@@ -498,19 +529,27 @@ static void tri_tile(const sw_ds* s, const gx_prim* p, s32 tx0, s32 ty0, s32 tx1
 		for (s32 qx = x0 & ~1; qx <= x1; qx += 2)
 		{
 			s32 e[4][3];
-			u32 mask = 0;
+			u32 mask = 0, sm = 0;
 			for (u32 i = 0; i < 4; i++)
 			{
 				s32 px = qx + GX_QUAD_PX(i), py = qy + GX_QUAD_PY(i);
 				gx_px_edges(p, px, py, e[i]);
-				bool in = px >= x0 && px <= x1 && py >= y0 && py <= y1 && gx_px_in(p, e[i]);
-				mask |= (u32)in << i;
+				bool box = px >= x0 && px <= x1 && py >= y0 && py <= y1;
+				if (s->pe.aa)
+				{
+					u32 c = box ? aa_cover(s->pe, p, px, py, e[i]) : 0;
+					sm |= c << (3 * i);
+					mask |= (u32)(c != 0) << i;
+					continue;
+				}
+				mask |= (u32)(box && gx_px_in(p, e[i])) << i;
 			}
 			if (!mask)
 				continue;
 			q.x = qx;
 			q.y = qy;
 			q.mask = mask;
+			q.sm = sm;
 			quad_attr(p, s->pe.fog.type != 0, &q);
 			if (sw_trc)
 				sw_trc_quad(&q);
