@@ -15,14 +15,17 @@
 //
 //stream order : pnmtx idx , tex0-7 mtx idx (u8 each) , pos , nrm (nbt) , clr0 , clr1 , tex0-7
 //each of pos/nrm/clr/tex is direct (the data) , index8 or index16 (u8/u16 index into its array :
-//pos 0 , nrm 1 , clr 2-3 , tex 4-11 , data at (base + index * stride) & GX_PA_MASK , same layout as direct)
+//pos 0 , nrm 1 , clr 2-3 , tex 4-11 , data at (base + index * stride) & GX_PA_MASK , same layout as direct ,
+//the stride reg is 8 bits , gx_cp.cpp masks it) . a position index of all ones (index8 0xFF , index16 0xFFFF) skips
+//the vertex : gx_vtx.skip , the cp leaves it out of the draw (the attribute is still read) ; other attributes' all
+//ones indices read their element
 //conversions :
 //  matrix indices : low 6 bits (a row of XF_POS_MTX) , absent ones from CPR_MATIDX_A/B (6 bits each ,
 //    pnmtx tex0 tex1 tex2 tex3 in a , tex4-7 in b)
 //  pos/tex : u8 s8 u16 s16 -> value / (1 << shift) , f32 as is (bits copied) , 8 bit formats unshifted
 //    when VAT_BYTE_DEQUANT is clear ; 2 component pos -> z 0 , 1 component tex -> t 0
-//  normals : the vat shift doesn't apply , 8 bit / 64 , 16 bit / 16384 (6 / 14 fraction bits) ,
-//    u8/u16 taken unsigned ; nbt = normal , binormal , tangent (9 components) ; w/ VAT_NRM_IDX3 an
+//  normals : the vat shift doesn't apply , s8 / 64 , s16 / 16384 (6 / 14 fraction bits) , u8/u16 the integer
+//    unscaled (measured) ; nbt = normal , binormal , tangent (9 components) ; w/ VAT_NRM_IDX3 an
 //    indexed nbt has an index per vector , vector k read at base + index_k * stride + k * 3 * component size
 //  colors : expanded to 8 bit by bit replication (x << (8-n) | x >> (2n-8)) , rgb formats a = 255
 //  undefined formats : components 5-7 read as f32 , colors 6-7 as rgba8888 (the cp sizes them 4 bytes)
@@ -90,5 +93,6 @@ struct vtx_stats_t
 {
 	u32 builds;//plans built (cache misses)
 	u32 invals;//INVAL_VTX_CACHE commands
+	u32 skipped;//vertices w/ an all ones position index
 };
 extern vtx_stats_t vtx_stats;

@@ -1,10 +1,12 @@
 //gx webgpu textures (webgpu/wg_tex.cpp , wgsl/tex.wgsl) vs the sw golden model (tex/) , NGC_GX_WEBGPU builds
 //w/ an adapter , skipped otherwise . the gpu side runs tex.wgsl's tex_probe (tex_sample of quads) :
-//  decode : every format (ci w/ the 3 palette formats) , random sizes and bytes , each texel nearest ,
+//  decode : every format (ci w/ the 4 palette formats) , random sizes and bytes , each texel nearest ,
 //    against tex_decode_rgba
-//  sample : random maps (ram and preloaded , every format , wrap , filter , lod bias/clamp , edge/diagonal
-//    lod , mips) and random quads (minification to magnification , coordinates far out) against tex_sample
-//  cache : stale until BP_TEX_INVAL , efb copy writes drop the overlapping slots only , tlut loads change ci
+//  sample : random maps (ram and preloaded w/ any preload type , every format , wrap , filter , lod bias/clamp ,
+//    edge/diagonal lod , field mode , mips , npot chains) and random quads (minification to magnification ,
+//    coordinates far out) against tex_sample
+//  cache : stale until BP_TEX_INVAL , efb copy writes drop the overlapping slots that don't fit their cache
+//    regions only (the others at the next xfb copy) , tlut loads change ci
 //    textures , a full tc compacts w/o losing stale bytes , tmem writes are seen live (a tlut load over a
 //    preloaded texture , a preload over a palette) , more live textures than the old 32mb tc , the sw
 //    budget drop (stale ram reread at the same miss)
@@ -187,7 +189,7 @@ static void t_decode()
 	for (u32 fi = 0; fi < NFMT; fi++)
 	{
 		u32 fmt = fmts[fi];
-		for (u32 tf = 0; tf < (tex_fmt_ci(fmt) ? 3u : 1u); tf++)
+		for (u32 tf = 0; tf < (tex_fmt_ci(fmt) ? 4u : 1u); tf++)
 			for (u32 r = 0; r < 4; r++)
 			{
 				u32 w = r == 0 ? 64 : 1 + rnd() % 64, h = r == 0 ? 64 : 1 + rnd() % 64;
@@ -229,7 +231,7 @@ static void rnd_map(u32 n)
 	u32 m1 = (rnd() % 0x60) | (rnd() % 0xC0) << 8;
 	if (rnd() % 4 == 0)
 		m1 = (m1 & 0xFF00) | 0xA0;//min > max
-	u32 tl = (rnd() & 1 ? 0x380 : 0x3C0) | (rnd() % 3) << 10;
+	u32 tl = (rnd() & 1 ? 0x380 : 0x3C0) | (rnd() % 4) << 10;
 	//all the levels a map can reach
 	u32 bytes = 0;
 	for (u32 l = 0; l < 11; l++)
@@ -242,7 +244,7 @@ static void rnd_map(u32 n)
 		S.bp[BP_PRELOAD_ADDR] = PRE >> 5;
 		S.bp[BP_PRELOAD_EVEN] = even >> 5;
 		S.bp[BP_PRELOAD_ODD] = odd >> 5;
-		S.bp[BP_PRELOAD] = (fmt == TF_RGBA8 ? bytes / 64 | 3 << 15 : bytes / 32);
+		S.bp[BP_PRELOAD] = (fmt == TF_RGBA8 ? bytes / 64 | 3 << 15 : bytes / 32 | (rnd() % 4) << 15);
 		op(BP_PRELOAD);
 		map(n, m0, m1, fmt, w, h, 0, tl, even >> 5 | 1 << 21, odd >> 5);
 		return;
@@ -274,6 +276,7 @@ static void t_sample()
 		op(BP_TEX_INVAL);
 		for (u32 n = 0; n < 8; n++)
 			rnd_map(n);
+		S.bp[BP_FIELD_MODE] = rnd() & 3;
 		state();
 		for (u32 i = 0; i < MAXP; i++)
 		{
@@ -335,6 +338,27 @@ static void t_cache()
 	wg_tc_ram_written(TEX + 2047, 1);
 	state();
 	one(0, "cache copy over");
+	//a map that fits its cache regions (32 kb each) : stale over a copy too , until BP_TEX_INVAL
+	map(0, 0, 0, TF_RGBA8, 16, 16, TEX, 0, 3 << 15, 3 << 15);
+	state();
+	one(0, "cache fit");
+	first = ob[0];
+	fill(TEX, 2048);
+	tex_ram_written(TEX, 2048);
+	wg_tc_ram_written(TEX, 2048);
+	state();
+	one(0, "cache fit copy");
+	CHECK_EQ(ob[0], first);
+	//kept up to the next xfb copy (choice : the wii's lines stay until evicted)
+	tex_xfb_copied();
+	wg_tc_xfb_copied();
+	state();
+	one(0, "cache fit xfb");
+	CHECK(ob[0] != first);
+	op(BP_TEX_INVAL);
+	map(0, 0, 0, TF_RGBA8, 16, 16, TEX, 0);
+	state();
+	one(0, "cache fit inval");
 	//tlut loads : ci textures change , ram is reread
 	fill(TEX, 2048);
 	rnd_tlut(0x40);

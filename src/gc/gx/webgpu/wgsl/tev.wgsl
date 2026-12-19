@@ -205,7 +205,8 @@ fn tev_shade() {
 	}
 	let zm = aux_tev(TA_ZMODE);
 	let zfmt = zm & 3u;
-	let zop = (zm >> 2u) & 3u;
+	//op 3 adds , as 1
+	let zop = select((zm >> 2u) & 3u, 1u, ((zm >> 2u) & 3u) == 3u);
 	let zbias = aux_tev(TA_ZBIAS);
 	var last_c = 0u;
 	var last_a = 0u;
@@ -217,7 +218,8 @@ fn tev_shade() {
 		let ow = bp(0x28u + (si >> 1u)) >> ((si & 1u) * 12u);
 		let ic = bp(0x10u + si);
 		let coord = (ow >> 3u) & 7u;
-		let chan = (ow >> 7u) & 7u;
+		//codes 2-4 read channel 0
+		let chan = select((ow >> 7u) & 7u, 0u, ((ow >> 7u) & 7u) - 2u < 3u);
 		let bt = ic & 3u;
 		let ifmt = (ic >> 2u) & 3u;
 		let ibias = (ic >> 4u) & 7u;

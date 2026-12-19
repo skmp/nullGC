@@ -7,6 +7,11 @@
 //matters
 //view volume : a triangle w/ all 3 vertices beyond one side (x > w , x < -w , y alike , z >= 0 , z < -w) is dropped ,
 //tested again after the near plane and at the end
+//XF_CLIP_DISABLE (measured r4 , every w > 0 , finite) : bit 1 (no trivial reject) : what the view volume test would
+//drop (a triangle beyond one side , a line w/ both ends outside one plane , a point outside any) is drawn completely
+//unclipped (every vertex divided and windowed , the su clamp) ; what it keeps is clipped as usual . bit 0 (no
+//clipping) : what the test keeps is drawn unclipped , the test still runs . bit 2 changes the colors / z of some guard
+//band clipped triangles , not modelled . w <= 0 w/ either bit isn't measured : windowed all the same (*)
 //clipping (homogeneous , before the divide , xf_fp.h's arithmetic) : 6 passes , far (z < 0 is inside) , near (z >= -w) ,
 //guard band x >= -2w , x <= 2w , y >= -2w , y <= 2w , whatever the viewport is .
 //  before a pass : done if no vertex is outside of any plane . a pass that cuts starts its list at the crossing that
@@ -19,10 +24,10 @@
 //window : ((x rcp(w)) scale) + offset , su = floor(12 window) clamped to 0 .. GX_SU_MAX , z floored by setup
 //culling (BP_GENMODE bits 14-15 : 1 back , 2 front , 3 all triangles) on the su area : front facing = clockwise on
 //screen (y down) as the gx api defines it . zero area triangles are dropped . lines and points aren't culled (*)
-//lines (BP_LINE_PT bits 0-7 width , 1/6 px) : clipped by the same planes w/o the view volume test , both ends snapped ,
-//then widened across the minor axis by +- width su : in y if |dx| > |dy| ; w/ the field aspect bit (22) if |dx| > 2|dy| ,
-//by width >> 1 . attributes are constant across . drawn as the quad 012 023 from the first end's - side (+ side when the
-//line runs to lower major coordinates)
+//lines (BP_LINE_PT bits 0-7 width , 1/6 px) : dropped when both ends are outside one plane , else clipped by them ,
+//both ends snapped , then widened across the minor axis by +- width su : in y if |dx| > |dy| ; w/ the field aspect bit
+//(22) if |dx| > 2|dy| , by width >> 1 . attributes are constant across . drawn as the quad 012 023 from the first end's
+//- side (+ side when the line runs to lower major coordinates)
 //points (bits 8-15 size) : a square +- size su around the vertex (the aspect bit does nothing) , dropped when the vertex
 //is clipped
 //texcoord offsets (1/16 .. 1 , in normalized coordinates) go to the + side across a line , to the right (s) / bottom (t) corners of a point , for coords w/ the enable bit in their BP_TC_SCALE reg (18
@@ -33,6 +38,11 @@
 #include "gc/gx/gx_cp.h"
 
 #define XF_CLIP_MAX 16//3 + one per plane
+
+static INLINE u32 clip_dis()
+{
+	return gx_xf_reg(XF_CLIP_DISABLE) & 3;
+}
 
 //clip planes , in the order they're applied
 enum
@@ -91,7 +101,7 @@ void xf_codes(xf_vert* v)
 	f64 x = v->a[0], y = v->a[1], z = v->a[2], w = v->a[3];
 	v->oc = (u8)(!(z < 0) << CP_FAR | !(z >= -w) << CP_NEAR | !(x >= -2 * w) << CP_LEFT | !(x <= 2 * w) << CP_RIGHT | !(y >= -2 * w) << CP_TOP | !(y <= 2 * w) << CP_BOTTOM);
 	v->rj = (u8)((x > w) | (x < -w) << 1 | (y > w) << 2 | (y < -w) << 3 | (z >= 0) << 4 | (z < -w) << 5);
-	if (!v->oc)
+	if (!v->oc || clip_dis())
 		window(v);
 }
 
@@ -221,12 +231,14 @@ static u32 clip(const xf_vert** l, u32 n, xf_vert* pool)
 
 static void tri(const xf_vert* a, const xf_vert* b, const xf_vert* c)
 {
-	if (xf_st.cull == 3 || (a->rj & b->rj & c->rj))
+	u32 cd = clip_dis();
+	bool rj = (a->rj & b->rj & c->rj) != 0;
+	if (xf_st.cull == 3 || (rj && !(cd & 2)))
 	{
 		gx_stats.tris_rej++;
 		return;
 	}
-	if (!(a->oc | b->oc | c->oc))
+	if (!(a->oc | b->oc | c->oc) || rj || (cd & 1))
 	{
 		gx_stats.tris_cull += !tri_out(a, b, c);
 		return;
@@ -281,9 +293,11 @@ static void quad_out(const gx_svtx p[4], u32 f, u32 flags)
 static void line(const xf_vert* a, const xf_vert* b)
 {
 	xf_vert na[2];
-	if (a->a[2] >= 0 && b->a[2] >= 0)
+	u32 cd = clip_dis();
+	bool rj = (a->oc & b->oc) != 0;
+	if (rj && !(cd & 2))
 		return;
-	for (u32 p = 0; p < CP_N && (a->oc | b->oc); p++)
+	for (u32 p = 0; p < CP_N && (a->oc | b->oc) && !rj && !(cd & 1); p++)
 	{
 		bool oa = a->oc >> p & 1, ob = b->oc >> p & 1;
 		if (oa && ob)
@@ -321,7 +335,7 @@ static void line(const xf_vert* a, const xf_vert* b)
 
 static void point(const xf_vert* a)
 {
-	if (a->oc)
+	if (a->oc && !(clip_dis() & 2))
 		return;
 	gx_svtx c[4];
 	svtx(a, &c[0]);
@@ -356,6 +370,9 @@ void xf_assemble(u32 prim, const xf_vert* v, u32 n)
 			tri(&v[i], &v[i + 1], &v[i + 2]);
 			tri(&v[i], &v[i + 2], &v[i + 3]);
 		}
+		//a trailing 3 still draws its first triangle , 1 or 2 nothing (measured)
+		if (n % 4 == 3)
+			tri(&v[n - 3], &v[n - 2], &v[n - 1]);
 		break;
 	case GX_PRIM_TRIS:
 		for (u32 i = 0; i + 2 < n; i += 3)

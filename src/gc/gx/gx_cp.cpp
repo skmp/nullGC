@@ -7,6 +7,7 @@
 #include "xf/xf.h"
 #include "gc/pe/pe.h"
 #include "prof/prf.h"
+#include "gx_bbox.h"
 
 gx_cp_regs gx_cpr;
 gx_xf_regs gx_xf;
@@ -24,7 +25,18 @@ static struct
 	u32 prim, vat;
 	u32 count, done;
 	u32 vsz;
+	u32 skips;//vtx_stats.skipped at the start
+	bool lag;//decoding w/ the old vat a (vl) , the new one goes back at the end
 } dr;
+
+//a vat a write lands one command late (measured , wii) : a draw right after it (no byte in between) decodes all
+//its vertices w/ the old value , any other command (a nop too) lets it land first
+static struct
+{
+	bool on;
+	u32 vat;
+	u32 old;
+} vl;
 
 //triangle batch
 #define GX_TRI_BATCH 256
@@ -151,7 +163,8 @@ static void cp_reg(u32 reg, u32 v)
 		gx_cpr.array_base[reg & 15] = v;
 		break;
 	case CPR_ARRAY_STRIDE:
-		gx_cpr.array_stride[reg & 15] = v;
+		//8 bits (measured : 256 acts as 0 , 0x1234 as 0x34)
+		gx_cpr.array_stride[reg & 15] = v & 0xFF;
 		break;
 	case 0x20:
 		//written (0) by the sdk's init , no documented meaning , ignored
@@ -232,8 +245,13 @@ static void bp_write(u32 v)
 		pe_set_token((u16)nv);
 		break;
 	case BP_TOKEN_INT:
+		//the interrupt , PE_TOKEN keeps what the last BP_TOKEN wrote (measured)
 		gx_be->sync();
-		pe_raise_token((u16)nv);
+		pe_raise_token();
+		break;
+	case BP_BBOX0:
+	case BP_BBOX1:
+		gx_bbox_bp(reg, nv);
 		break;
 	case BP_COPY:
 	case BP_PRELOAD:
@@ -244,15 +262,35 @@ static void bp_write(u32 v)
 	}
 }
 
+//the vat a write a draw decoded around goes in
+static void lag_end()
+{
+	if (!dr.lag)
+		return;
+	dr.lag = false;
+	gx_cpr.vat[dr.vat][0] = vl.old;
+	vtx_cp_changed(CPR_VAT_A + dr.vat);
+}
+
 static void draw_end()
 {
 	gx_stats.draws++;
 	gx_stats.vertices += dr.count;
 	dr.on = false;
+	lag_end();
+	//vertices w/ an all ones position index are skipped (measured on points : not drawn) , the rest close up
+	u32 n = dr.count;
+	if (vtx_stats.skipped != dr.skips)
+	{
+		n = 0;
+		for (u32 i = 0; i < dr.count; i++)
+			if (!vbuf[i].skip)
+				vbuf[n++] = vbuf[i];
+	}
 	u32 t0 = gx_stats.tris + tcount;
 	//the xf's own time : w/o the backend draws of the batches it filled
 	u64 c0 = gx_prf ? gx_prf_clk() - gx_prf_be_clk : 0;
-	xf_draw(dr.prim, vbuf, dr.count);
+	xf_draw(dr.prim, vbuf, n);
 	if (gx_prf)
 		gx_prf_draw(dr.prim, dr.vat, dr.count, dr.vsz, gx_stats.tris + tcount - t0, gx_prf_clk() - gx_prf_be_clk - c0);
 }
@@ -284,15 +322,28 @@ static u32 draw_more(gx_src* s)
 	return k * vsz;
 }
 
-static void draw_begin(u32 op, u32 count)
+static void draw_begin(u32 op, u32 count, bool lag)
 {
 	dr.prim = (op >> 3) & 7;
 	dr.vat = op & 7;
 	dr.count = count;
 	dr.done = 0;
+	dr.skips = vtx_stats.skipped;
+	//right after a vat a write to this vat : its old value for the whole draw (the size too)
+	if (lag && vl.vat == dr.vat)
+	{
+		u32 nv = gx_cpr.vat[dr.vat][0];
+		gx_cpr.vat[dr.vat][0] = vl.old;
+		vl.old = nv;
+		dr.lag = true;
+		vtx_cp_changed(CPR_VAT_A + dr.vat);
+	}
 	dr.vsz = gx_vtx_size(dr.vat);
 	if (!count)
+	{
+		lag_end();
 		return;
+	}
 	vtx_begin(dr.vat);
 	dr.on = true;
 	//no vertex data at all : all there already
@@ -319,6 +370,8 @@ u32 gx_cp_exec(gx_src* s)
 		return 0;
 	u32 op = st.r8();
 	u32 n = 1;
+	//a vat a write right before this command (used by a draw) , it lands once this one ran
+	bool lag = vl.on, vset = false;
 	switch (op)
 	{
 	case GXC_NOP:
@@ -328,7 +381,14 @@ u32 gx_cp_exec(gx_src* s)
 		if (!gx_src_get(s, 1, 5, &st))
 			return 0;
 		u32 reg = st.r8();
-		cp_reg(reg, st.r32());
+		u32 v = st.r32();
+		if ((reg & 0xF0) == CPR_VAT_A)
+		{
+			vset = true;
+			vl.vat = reg & 7;
+			vl.old = gx_cpr.vat[reg & 7][0];
+		}
+		cp_reg(reg, v);
 		break;
 	}
 	case GXC_LOAD_XF: {
@@ -340,7 +400,11 @@ u32 gx_cp_exec(gx_src* s)
 		if (!gx_src_get(s, 5, cnt * 4, &st))
 			return 0;
 		for (u32 i = 0; i < cnt; i++)
-			xf_store((h & 0xFFFF) + i, st.r32());
+		{
+			u32 w = st.r32(), a = xf_load_addr(h & 0xFFFF, cnt, i);
+			if (a != ~0u)
+				xf_store(a, w);
+		}
 		gx_stats.xf_words += cnt;
 		xf_changed(h & 0xFFFF, cnt);
 		break;
@@ -368,7 +432,11 @@ u32 gx_cp_exec(gx_src* s)
 			warn_nest = true;
 		}
 		else
+		{
+			//the call's bytes come between a vat a write and the list's first command
+			vl.on = false;
 			run_dl(addr, size);
+		}
 		break;
 	}
 	case GXC_INVAL_VTX:
@@ -386,7 +454,7 @@ u32 gx_cp_exec(gx_src* s)
 			n = 3;
 			if (!gx_src_get(s, 1, 2, &st))
 				return 0;
-			draw_begin(op, st.r16());
+			draw_begin(op, st.r16(), lag);
 			break;
 		}
 		//not a command : skipped a byte at a time (the hw behaviour isn't documented)
@@ -395,6 +463,7 @@ u32 gx_cp_exec(gx_src* s)
 		warn_op = true;
 		break;
 	}
+	vl.on = vset;
 	gx_stats.cmds++;
 	return n;
 }
@@ -409,7 +478,10 @@ bool gx_cp_draw_pending()
 void gx_cp_abort()
 {
 	gx_tri_flush();
+	if (dr.on)
+		lag_end();
 	dr.on = false;
+	xf_fifo_reset();
 }
 
 //a display list : commands in ram , addr/size 32 byte units like the fifo
@@ -441,6 +513,8 @@ static void run_dl(u32 addr, u32 size)
 		if (!warn_dl)
 			printf("gx: display list 0x%08X ends inside a command , dropped\n", addr);
 		warn_dl = true;
+		if (dr.on)
+			lag_end();
 		dr.on = false;
 	}
 }
@@ -460,6 +534,7 @@ void gx_cp_reset()
 	memset(&gx_bp, 0, sizeof(gx_bp));
 	memset(&gx_stats, 0, sizeof(gx_stats));
 	memset(&dr, 0, sizeof(dr));
+	memset(&vl, 0, sizeof(vl));
 	bp_mask = 0xFFFFFF;
 	tcount = 0;
 	warn_op = warn_cp = warn_xf = warn_dl = warn_nest = warn_ram = false;

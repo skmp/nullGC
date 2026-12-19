@@ -23,9 +23,10 @@
 //  every map resolves (tev_resolve , hits) : no change to the cache whatever the quads do , queued
 //  misses that may drop (!tex_room) : sw_wait , serial (the serial path itself)
 //  misses , no early z test that can fail (no z , not early , or always) : a quad reaches the tev iff the draw
-//    covers a pixel on a field line (sw_prim_covered , the setup run twice , only for these draws) : covered ,
+//    covers a pixel on a tlines line (sw_prim_covered , the setup run twice , only for these draws) : covered ,
 //    one tev_touch pass does what the first quad would (no drop) , then every map resolves , queued ; not covered
-//    (or z never , no field lines) : the draw writes nothing and the cache stays , skipped
+//    (or z never , no tlines) : the draw writes nothing and the cache stays , skipped , but w/ the bounding box
+//    counting coverage (bb_cov) : serial
 //  misses , early z (or covered not known) : sw_wait , the draw is queued alone w/ the missing images decoded
 //    into its tex copy (tex_private , the same bits the misses would decode now) , runs , then they go into the
 //    cache iff a sample / touch used them (tex_commit) . sw_wait again
@@ -103,6 +104,7 @@ static void tile_run(const par_batch* b, u32 t)
 			k = f->k;
 		sw_tile_prim(s, p, f, &k, tx0, ty0);
 	}
+	sw_bb_flush();
 }
 
 //takes tiles until there are none
@@ -381,8 +383,10 @@ static u32 miss(u32 seq, const gx_tri* t, u32 n)
 		return 0;
 	const sw_pe_t& pe = sw_ds0.pe;
 	bool ez = pe.early && pe.zen;
-	if (!pe.lines || (ez && pe.zfunc == 0))
-		return n;
+	//nothing reaches the tev : the bounding box may still count (serial)
+	u32 skip = pe.bb_cov ? 0 : n;
+	if (!pe.tlines || (ez && pe.zfunc == 0))
+		return skip;
 	if (!ez || pe.zfunc == 7)
 	{
 		s32 cov = 0;
@@ -392,12 +396,12 @@ static u32 miss(u32 seq, const gx_tri* t, u32 n)
 			sw_fp f;
 			if (!sw_prim(&t[i], &p, &f))
 				continue;
-			s32 c = sw_prim_covered(&p, pe.lines);
+			s32 c = sw_prim_covered(&p, pe.tlines);
 			if (c)
 				cov = c;
 		}
 		if (!cov)
-			return n;
+			return skip;
 		if (cov == 1)
 		{
 			tev_touch(sw_tev, sw_tex);

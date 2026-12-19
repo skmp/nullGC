@@ -10,13 +10,14 @@
 //ram the gx writes (efb copies) or rewrites ram the gx reads w/o waiting for a draw done/token first :
 //inline the gx is done w/ a command when its burst lands , threaded at the next sync point
 //
-//fifo model : the cp ring is [base , end+32) (end is the last 32 byte slot , like the pi) , dist is the
-//byte count queued (the hw rw distance) . bursts add 32 when the cp is linked (CP_CR_LINK) , the
-//consumer subtracts what it executed . a command is only consumed whole (draws : whole vertices) ,
+//fifo model (measured on a wii , docs/hw/GX_CP.md) : the cp ring is [base , end+32) (end is the last 32 byte slot ,
+//like the pi) , the cp reads while rptr != wptr . dist (the hw rw distance) is a plain 29 bit register : bursts add
+//32 when the cp is linked (CP_CR_LINK) , each 32 byte line the cp fetches takes 32 off , pointer writes leave it .
+//a command is only executed whole (draws : whole vertices) , one not all there is fetched up to wptr and waits ,
 //commands across the ring end are read through a bounce buffer . rptr/dist are published w/ release ,
-//the cpu's CP_SR/RD_PTR/WR_PTR/DIST reads are built from them
-//back pressure : a burst waits while the ring is full and the consumer can make progress
-//(--gx-watermarks : also hi/lo watermark sr bits + cp irq , the sdk overflow handler way)
+//the cpu's CP_SR/RD_PTR/WR_PTR/DIST reads are built from them , the hi/lo watermark sr bits and the cp irq follow dist
+//back pressure : a burst waits while the ring is full and the consumer can make progress (the hw has none , its gp
+//drains while the cpu works ; w/ reads off a full ring is overwritten like on the hw)
 
 //block hooks (gc.cpp)
 bool gx_init();

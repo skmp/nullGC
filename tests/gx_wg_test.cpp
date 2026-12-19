@@ -3,8 +3,8 @@
 //    gx_px_* on random triangles (sizes from slivers to the guard band , perspective w , projective q , tiny q) and on
 //    random records (planes of any width , a setup never makes most of them : every branch of the 64 bit math)
 //  efb : random flat/gouraud/perspective triangles through both backends (tev : 1 stage passing color 0 ,
-//    alpha test always) w/ random efb formats , z modes , early z , field masks , update masks , scissor +
-//    offset , then the whole efb (color + z) and peeks must match , pokes must land the same
+//    alpha test always or a random greater) w/ random efb formats , z modes , early z , field masks , update masks ,
+//    scissor + offset , then the whole efb (color + z) , the bounding box and peeks must match , pokes must land the same
 //  fail : an uncaptured webgpu error sets gx_be_failed
 #include "unit.h"
 #include "gx_util.h"
@@ -243,7 +243,15 @@ static void t_efb()
 		bp(BP_PE_CTRL, (rnd() % 3) | (rnd() & 1) << 6);
 		bp(BP_ZMODE, (rnd() & 3 ? 1 : 0) | (rnd() % 8) << 1 | (rnd() & 1) << 4);
 		bp(BP_BLEND, (rnd() & 3 ? 8 : 0) | (rnd() & 1) << 4);
-		bp(BP_FIELD_MASK, rnd() & 3 ? 3 : 1 + rnd() % 2);
+		bp(BP_FIELD_MASK, rnd() & 3 ? 3 : rnd() % 3);
+		bp(BP_ALPHA_TEST, rnd() & 1 ? 7 << 16 | 7 << 19 : (rnd() & 255) | 4 << 16 | 7 << 19);
+		if (rnd() & 1)
+			for (u32 k = 0; k < 2; k++)
+			{
+				u32 lo = rnd() & 1 ? 0x3FF : rnd() % 1024, hi = rnd() & 1 ? 0 : rnd() % 1024;
+				gx_be_sw.bbox_set(k, lo, hi);
+				gx_be_webgpu.bbox_set(k, lo, hi);
+			}
 		u32 ox = 171 - (rnd() % 3) * 20, oy = 171 - (rnd() % 3) * 20;
 		bp(BP_SCISSOR_OFS, ox | oy << 10);
 		u32 x0 = 342 + rnd() % 100, y0 = 342 + rnd() % 100;
@@ -258,6 +266,11 @@ static void t_efb()
 		gx_be_webgpu.draw(&S, t, n);
 		if (!efb_same("draw"))
 			break;
+		u16 bs[4], bw[4];
+		gx_be_sw.bbox_get(bs);
+		gx_be_webgpu.bbox_get(bw);
+		for (u32 k = 0; k < 4; k++)
+			CHECK_EQ(bw[k], bs[k]);
 	}
 	//peek / poke
 	for (u32 i = 0; i < 64; i++)

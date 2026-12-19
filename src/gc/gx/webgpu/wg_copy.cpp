@@ -45,6 +45,9 @@ enum
 	CP_RH,
 	CP_OX,
 	CP_NTY,
+	CP_F,//+ 7
+	CP_F2 = CP_F + 7,
+	CP_ZFN,
 	CP_PRM,
 };
 #define CP_TF CP_S
@@ -55,10 +58,10 @@ enum
 #define CP_ZW CP_PW
 #define CP_ZV CP_H
 #define CP_CH CP_R0
+#define CP_CY CP_N
 
 static WGPUComputePipeline p_grid, p_ring, p_xfb, p_tex, p_clear;
 static u8* buf;
-static bool warn_fmt;
 //the last copy's output in the out buffer : lines [o_r0 , o_r0 + o_n) of o_lb bytes , line i at o_dst + i o_stride
 static u32 o_dst, o_stride, o_lb, o_r0, o_n;
 
@@ -92,8 +95,9 @@ bool wg_copy_out(u32 pa, u32 n, u32* ofs)
 	return true;
 }
 
-//lines [0 , n) of lb bytes : dispatches (chunks of the out buffer) , readback , guest ram (+ tc for textures)
-static void run(WGPUComputePipeline p, u32* prm, u32 dst, u32 stride, u32 lb, u32 n, u32 gx, bool tex)
+//lines [0 , n) of lb bytes : dispatches (chunks of the out buffer) , readback , guest ram (+ tc for textures , sb : a
+//texture strip's bytes)
+static void run(WGPUComputePipeline p, u32* prm, u32 dst, u32 stride, u32 lb, u32 n, u32 gx, bool tex, u32 sb = 0)
 {
 	u32 per = WG_OUT_BYTES / lb;
 	if (per > 65535)
@@ -110,10 +114,16 @@ static void run(WGPUComputePipeline p, u32* prm, u32 dst, u32 stride, u32 lb, u3
 		wg_read(WG_B_OUT, 0, buf, k * lb);
 		o_r0 = r0;
 		o_n = k;
+		//texture rows narrower than the stride apart : in 16 pixel wide strips (sb bytes) , each top to bottom , the
+		//last write stays (sw_copy.cpp ; strips run per chunk)
+		for (u32 s0 = 0; tex && stride < lb && s0 < lb; s0 += sb)
+			for (u32 i = 0; i < k; i++)
+				g_copy_in(dst + (r0 + i) * stride + s0, buf + i * lb + s0, lb - s0 < sb ? lb - s0 : sb);
 		for (u32 i = 0; i < k; i++)
 		{
 			u32 pa = dst + (r0 + i) * stride;
-			g_copy_in(pa, buf + i * lb, lb);
+			if (!tex || stride >= lb)
+				g_copy_in(pa, buf + i * lb, lb);
 			if (tex)
 				wg_tc_ram_written(pa, lb);
 		}
@@ -165,6 +175,7 @@ static void copy_xfb(const gx_snap* st, u32 ctrl, u32* prm)
 	prm[CP_S] = s;
 	prm[CP_FM] = fm;
 	run(p_xfb, prm, dst, stride, gw * 2, n, (gw / 2 + 63) / 64, false);
+	wg_tc_xfb_copied();
 }
 
 static void copy_tex(const gx_snap* st, u32 ctrl, u32* prm)
@@ -173,11 +184,7 @@ static void copy_tex(const gx_snap* st, u32 ctrl, u32* prm)
 	bool z = prm[CP_Z] != 0;
 	u32 tf = (ctrl >> 4) & 7;
 	bool inten = !z && tf <= 3 && !((ctrl >> 3) & 1);
-	if (z)
-		tf |= ctrl & 8;
 	bool half = (ctrl >> 9) & 1;
-	if (z && tf == 3)
-		tf = 11;
 	u32 bw, bh, bpp;
 	switch (tf)
 	{
@@ -187,26 +194,14 @@ static void copy_tex(const gx_snap* st, u32 ctrl, u32* prm)
 	case 1:
 	case 2:
 	case 7:
-	case 8:
-	case 9:
-	case 10:
 		bw = 8, bh = 4, bpp = 8;
-		break;
-	case 3:
-	case 4:
-	case 5:
-	case 11:
-	case 12:
-		bw = 4, bh = 4, bpp = 16;
 		break;
 	case 6:
 		bw = 4, bh = 4, bpp = 32;
 		break;
 	default:
-		if (!warn_fmt)
-			printf("gx webgpu: efb copy to texture format %u , not a copy format\n", tf);
-		warn_fmt = true;
-		return;
+		bw = 4, bh = 4, bpp = 16;
+		break;
 	}
 	u32 dst = (bp[BP_COPY_DST] << 5) & GX_PA_MASK;
 	u32 stride = (bp[BP_COPY_STRIDE] & 0x3FF) << 5;
@@ -227,7 +222,7 @@ static void copy_tex(const gx_snap* st, u32 ctrl, u32* prm)
 	prm[CP_BH] = bh;
 	prm[CP_NBX] = nbx;
 	prm[CP_BSZ] = bsz;
-	run(p_tex, prm, dst, stride, nbx * bsz, n, (nbx + 63) / 64, true);
+	run(p_tex, prm, dst, stride, nbx * bsz, n, (nbx + 63) / 64, true, (bw < 16 ? 16 / bw : 1) * bsz);
 }
 
 static u32 clampu(s32 v, s32 hi)
@@ -245,19 +240,28 @@ static void copy_clear(const gx_snap* st, u32* prm)
 	                                                             : 0xFFFFFF;
 	u32 am = fmt == SW_PF_RGBA6 ? 0x3F : 0;
 	u32 bm = bp[BP_BLEND];
-	//from x & ~1 , a multiple of 4 wide , odd h : one more row , sw_clear_row's shape
-	u32 h = prm[CP_Y1] - prm[CP_Y0] + 1;
+	//from x & ~1 , a multiple of 4 wide , odd h : one more row , odd y : one above and below , sw_clear_row's shape
+	//(rgb565_z16 : line pairs , no odd y rule)
+	bool f2 = fmt == SW_PF_RGB565;
+	u32 h = prm[CP_Y1] - prm[CP_Y0] + 1, oy = f2 ? 0 : prm[CP_Y0] & 1;
 	prm[CP_X1] = clampu((s32)((prm[CP_X0] & ~1u) + ((prm[CP_X1] - prm[CP_X0]) | 3)), GX_EFB_W - 1);
 	prm[CP_X0] &= ~1u;
-	prm[CP_Y1] = clampu((s32)(prm[CP_Y1] + (h & 1)), GX_EFB_H - 1);
+	prm[CP_Y1] = clampu((s32)(prm[CP_Y1] + ((h & 1) | oy)), (f2 ? GX_F2_H : GX_EFB_H) - 1);
 	prm[CP_CH] = h;
-	if (prm[CP_X0] >= GX_EFB_W || prm[CP_Y0] >= GX_EFB_H)
+	prm[CP_CY] = prm[CP_Y0];
+	prm[CP_Y0] -= oy;
+	if (prm[CP_X0] >= GX_EFB_W || prm[CP_Y0] >= (f2 ? GX_F2_H : GX_EFB_H))
 		return;
 	prm[CP_CV] = sw_efb_enc(fmt, c);
 	prm[CP_WM] = (((bm >> 3) & 1) ? cm : 0) | (((bm >> 4) & 1) ? am : 0);
-	prm[CP_ZW] = (bp[BP_ZMODE] >> 4) & 1;
-	prm[CP_ZV] = bp[BP_CLEAR_Z] & (fmt == SW_PF_RGB565 ? 0xFFFF00 : 0xFFFFFF);
-	wg_run(p_clear, prm, CP_PRM, (prm[CP_X1] - prm[CP_X0] + 16) / 16, (prm[CP_Y1] - prm[CP_Y0] + 16) / 16, 1);
+	//the z : w/ the test and update bits , where it passes
+	prm[CP_ZW] = (bp[BP_ZMODE] & 1) && ((bp[BP_ZMODE] >> 4) & 1);
+	prm[CP_ZFN] = (bp[BP_ZMODE] >> 1) & 7;
+	prm[CP_ZV] = f2 ? gx_zcomp((bp[BP_PE_CTRL] >> 3) & 7, bp[BP_CLEAR_Z]) : bp[BP_CLEAR_Z] & 0xFFFFFF;
+	prm[CP_F2] = f2;
+	//rgb565_z16 : line pairs from y & ~1
+	u32 nl = f2 ? (prm[CP_Y1] - (prm[CP_Y0] & ~1u)) / 2 + 1 : prm[CP_Y1] - prm[CP_Y0] + 1;
+	wg_run(p_clear, prm, CP_PRM, (prm[CP_X1] - prm[CP_X0] + 16) / 16, (nl + 15) / 16, 1);
 	wg_fb_dirty();
 }
 
@@ -277,6 +281,8 @@ void wg_copy(const gx_snap* st)
 	prm[CP_WP] = (f0 & 63) + ((f0 >> 6) & 63);
 	prm[CP_WC] = ((f0 >> 12) & 63) + ((f0 >> 18) & 63) + (f1 & 63);
 	prm[CP_WN] = ((f1 >> 6) & 63) + ((f1 >> 12) & 63);
+	for (u32 i = 0; i < 7; i++)
+		prm[CP_F + i] = (i < 4 ? f0 >> (6 * i) : f1 >> (6 * (i - 4))) & 63;
 	prm[CP_CT] = ctrl & 1;
 	prm[CP_CB] = (ctrl >> 1) & 1;
 	u32 g = (ctrl >> 7) & 3;

@@ -51,6 +51,8 @@ struct xf_light
 static struct
 {
 	u32 vcd_lo;
+	u32 vin;//attributes the vertices carry : bit 0 color 0 , 1 normal , 8 + i texcoord i
+	u32 fill;//same bits , the ones missing that the xf reads (stale() fills them)
 	u32 midx_a, midx_b;
 	f32 proj[6];
 	bool ortho;
@@ -93,6 +95,9 @@ static u32 tc_rcp1()
 static void decode()
 {
 	d.vcd_lo = gx_cpr.vcd[0];
+	d.vin = (u32)(VCD_CLR0(d.vcd_lo) != 0) | (u32)(VCD_NRM(d.vcd_lo) != 0) << 1;
+	for (u32 i = 0; i < 8; i++)
+		d.vin |= (u32)(VCD_TEX(gx_cpr.vcd[1], i) != 0) << (8 + i);
 	d.midx_a = gx_xf_reg(XF_MATIDX_A);
 	d.midx_b = gx_xf_reg(XF_MATIDX_B);
 	for (u32 i = 0; i < 6; i++)
@@ -134,6 +139,19 @@ static void decode()
 			l->dir[k] = xl_cut(xmem(b + 13 + k));
 		}
 	}
+	//color 0 : a channel or a texgen source ; the normal : lighting or a texgen source ; texcoords : texgen sources
+	u32 use = (xf_st.ncol ? 1 : 0) | (d.lit ? 2 : 0);
+	for (u32 i = 0; i < xf_st.ntex; i++)
+	{
+		u32 r = TG_ROW(d.tg[i]);
+		if (r == 1)
+			use |= 2;
+		else if (r == 2)
+			use |= 1;
+		else if (r >= 5 && r <= 12)
+			use |= 1u << (r + 3);
+	}
+	d.fill = use & ~d.vin;
 	xf_st.tq = tc_rcp1();
 	u32 gm = gx_bp.bp[BP_GENMODE];
 	xf_st.cull = (gm >> 14) & 3;
@@ -370,6 +388,48 @@ static void texgen(const gx_vtx* v, const xf_eye* e, const f32* bt, const f32* t
 	}
 }
 
+//what a vertex w/o an attribute (by the vcd) gets , measured on a wii (r3) :
+//  color 0 : a ring of 16 , every vertex w/ color 0 writes ring[wp] , wp + 1 (mod 16) , drawn or not ; one w/o reads
+//    ring[wp] (the 16th colored vertex back) and leaves wp . the fifo reset (PI 0x3018) sets wp to 0 , the entries stay
+//    (measured : r g b , w/ the vcd and XF_INVTXSPEC agreeing . the alpha too : our choice)
+//  normal , texcoord i : the last one loaded , as a texgen source (measured) ; the normal for the lighting too (r3
+//    p34 nrm frames : 0 of 10240 px off w/ it , 5120 w/ a 0 normal)
+//not measured , left 0 : color 1 alone (a stale constant on the wii) , binormal / tangent
+static struct
+{
+	u8 ring[16][4];
+	u32 wp;
+	f32 nrm[3], tex[8][2];
+} sv;
+
+static const gx_vtx* stale(const gx_vtx* v, gx_vtx* t)
+{
+	u32 in = d.vin, tc = in >> 8;
+	bool c0 = in & 1, n = in & 2;
+	if (c0)
+	{
+		memcpy(sv.ring[sv.wp], v->clr[0], 4);
+		sv.wp = (sv.wp + 1) & 15;
+	}
+	if (n)
+		memcpy(sv.nrm, v->nrm, 12);
+	for (u32 i = 0; i < 8; i++)
+		if (tc >> i & 1)
+			memcpy(sv.tex[i], v->tex[i], 8);
+	u32 f = d.fill;
+	if (!f)
+		return v;
+	*t = *v;
+	if (f & 1)
+		memcpy(t->clr[0], sv.ring[sv.wp], 4);
+	if (f & 2)
+		memcpy(t->nrm, sv.nrm, 12);
+	for (u32 i = 0; i < 8; i++)
+		if (f >> (8 + i) & 1)
+			memcpy(t->tex[i], sv.tex[i], 8);
+	return t;
+}
+
 static void xf_vertex(const gx_vtx* v, xf_vert* o)
 {
 	u32 pn = VCD_PNMTXIDX(d.vcd_lo) ? v->pnmtx & 63 : d.midx_a & 63;
@@ -440,6 +500,12 @@ void xf_reset()
 {
 	memset(&d, 0, sizeof(d));
 	memset(&xf_st, 0, sizeof(xf_st));
+	memset(&sv, 0, sizeof(sv));
+}
+
+void xf_fifo_reset()
+{
+	sv.wp = 0;
 }
 
 void xf_term()
@@ -460,7 +526,8 @@ void xf_draw(u32 prim, const gx_vtx* v, u32 n)
 	if (!n)
 		return;
 	decode();
+	gx_vtx t;
 	for (u32 i = 0; i < n; i++)
-		xf_vertex(&v[i], &xbuf[i]);
+		xf_vertex(stale(&v[i], &t), &xbuf[i]);
 	xf_assemble(prim, xbuf, n);
 }

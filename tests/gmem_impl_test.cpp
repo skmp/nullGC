@@ -74,12 +74,13 @@ static void t_mmio_lanes()
 	CHECK(ReadMem32(0xCC00300C) == 0x00554560);
 	CHECK(gc_ctx()->pi.fifo_base == 0x00554560);
 	//16 bit block (cp fifo base , lo half at the lower offset) : a 32 bit access is the pair
+	//(the halves keep & 0xFFE0 / & CP_F_HI_MASK)
 	WriteMem32(0xCC000020, 0xAAA0BBBB);
 	CHECK(ReadMem16(0xCC000020) == 0xAAA0);
-	CHECK(ReadMem16(0xCC000022) == 0xBBBB);
-	CHECK(gc_ctx()->cp.fifo[CP_F_BASE] == 0xBBBBAAA0);
-	WriteMem8(0xCC000021, 0x11);
-	CHECK(ReadMem32(0xCC000020) == 0xAA11BBBB);
+	CHECK(ReadMem16(0xCC000022) == (0xBBBB & CP_F_HI_MASK));
+	CHECK(gc_ctx()->cp.fifo[CP_F_BASE] == ((0xBBBB & CP_F_HI_MASK) << 16 | 0xAAA0));
+	WriteMem8(0xCC000020, 0x11);
+	CHECK(ReadMem32(0xCC000020) == (0x11A00000 | (0xBBBB & CP_F_HI_MASK)));
 	//cp idle bits always read set
 	CHECK((ReadMem16(0xCC000000) & (CP_SR_RD_IDLE | CP_SR_CMD_IDLE)) == (CP_SR_RD_IDLE | CP_SR_CMD_IDLE));
 	cp_reset();

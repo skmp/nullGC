@@ -109,6 +109,13 @@ static u32 pz(u32 x, u32 y)
 {
 	return SW_EFB_Z[y * SW_EFB_W + x];
 }
+//rgb565_z16 : sample k of pixel (x , y) , color or z (gx_efb.h)
+static u32 ps(u32 x, u32 y, u32 k, bool z = false)
+{
+	u32 s[3];
+	gx_f2_get((z ? SW_EFB_Z : sw_efb) + gx_f2_idx(x, y), s);
+	return s[k];
+}
 
 //additive blend (one , one) : a pixel's red counts how often it was drawn
 #define BLEND_ADD (0x18 | 1 | 1 << 8 | 1 << 5)
@@ -311,12 +318,29 @@ static void t_z()
 	CHECK_EQ(pz(0, 0), 0xFFFFFF);
 	rect(0, 0, 2, 2, 0xFFFFFFFF, -5);
 	CHECK_EQ(pz(0, 0), 0);
-	//rgb565_z16 : the top 16 bits
+	//rgb565_z16 : z format 0 stores the top 16 bits in every sample , 3 : 4 bit exponent (the leading 1s) , 12 mantissa
 	st_default();
 	bp(BP_PE_CTRL, SW_PF_RGB565);
 	bp(BP_ZMODE, 1 | 7 << 1 | 1 << 4);
 	rect(0, 0, 2, 2, 0xFFFFFFFF, (f32)0x123456);
-	CHECK_EQ(pz(0, 0), 0x123400);
+	for (u32 k = 0; k < 3; k++)
+		CHECK_EQ(ps(0, 0, k, true), 0x1234);
+	bp(BP_PE_CTRL, SW_PF_RGB565 | 3 << 3);
+	rect(0, 0, 2, 2, 0xFFFFFFFF, (f32)0xF23456);
+	CHECK_EQ(ps(1, 1, 2, true), gx_zcomp(3, 0xF23456));
+	CHECK_EQ(ps(1, 1, 2, true), 4u << 12 | (0xF23456 >> 7 & 0xFFF));
+	//z formats 4-7 store the inverse : greater passes a nearer z
+	bp(BP_PE_CTRL, SW_PF_RGB565 | 4 << 3);
+	bp(BP_ZMODE, 1 | 4 << 1 | 1 << 4);
+	rect(0, 0, 2, 2, 0xFFFFFFFF, (f32)0x100000);
+	rect(0, 0, 2, 2, 0xFFFFFFFF, (f32)0x200000);
+	CHECK_EQ(ps(0, 1, 0, true), ~0x1000u & 0xFFFF);
+	//format 0 : the z format does nothing
+	st_default();
+	bp(BP_PE_CTRL, 5 << 3);
+	bp(BP_ZMODE, 1 | 7 << 1 | 1 << 4);
+	rect(0, 0, 2, 2, 0xFFFFFFFF, (f32)0x123456);
+	CHECK_EQ(pz(0, 0), 0x123456);
 	//early z : an alpha killed pixel still writes z , late : not
 	sw_shade_hook = shade;
 	kill_below = 128;
@@ -336,6 +360,67 @@ static void t_z()
 		CHECK_EQ(px(0, 0), 0);
 		CHECK(early ? last_q.mask == 0 : last_q.mask != 0);
 	}
+	kill_below = 0;
+	sw_shade_hook = 0;
+}
+
+//bounding box (a wii's pe 0x10-0x16) : x & ~1 .. x | 1 , y the same ; bp 0x43 bit 6 counts covered pixels , clear
+//only ones past the alpha + z tests ; field mask and update masks don't matter
+static void bbox(u16 v[4], u32 early, u32 kill, u32 zm, u32 field, f64 x0, f64 y0, f64 x1, f64 y1, u32 fmt = 0)
+{
+	st_default();
+	kill_below = kill;
+	sw_shade_hook = shade;
+	zfill(0x800000);
+	bp(BP_PE_CTRL, fmt | early << 6);
+	bp(BP_ZMODE, zm);
+	bp(BP_FIELD_MASK, field);
+	bp(BP_BLEND, 0);
+	gx_be_sw.bbox_set(0, 0x3FF, 0);
+	gx_be_sw.bbox_set(1, 0x3FF, 0);
+	rect(x0, y0, x1, y1, 0xFFFFFF80, 0x100);
+	gx_be_sw.bbox_get(v);
+}
+
+static void t_bbox()
+{
+	u16 v[4];
+	//5..9 x 3..6 -> 4..9 , 2..7
+	for (u32 early = 0; early < 2; early++)
+	{
+		bbox(v, early, 0, 0, 3, 5, 3, 10, 7);
+		CHECK(v[0] == 4 && v[1] == 9 && v[2] == 2 && v[3] == 7);
+		//nothing on the odd lines , no updates : the same
+		bbox(v, early, 0, 0, 2, 5, 3, 10, 7);
+		CHECK(v[0] == 4 && v[1] == 9 && v[2] == 2 && v[3] == 7);
+		bbox(v, early, 0, 0, 0, 5, 3, 10, 7);
+		CHECK(v[0] == 4 && v[1] == 9 && v[2] == 2 && v[3] == 7);
+		//alpha killed : early still counts , late not
+		bbox(v, early, 255, 0, 3, 5, 3, 10, 7);
+		CHECK(early ? v[0] == 4 && v[3] == 7 : v[0] == 0x3FF && v[1] == 0);
+		//z never : early counts , late not ; z less , 0x100 < 0x800000 : both
+		bbox(v, early, 0, 1, 3, 5, 3, 10, 7);
+		CHECK(early ? v[0] == 4 && v[3] == 7 : v[0] == 0x3FF && v[1] == 0);
+		bbox(v, early, 0, 1 | 1 << 1, 3, 5, 3, 10, 7);
+		CHECK(v[0] == 4 && v[1] == 9 && v[2] == 2 && v[3] == 7);
+		//a second rect widens it
+		rect(20, 30, 21, 31, 0xFFFFFF80, 0x100);
+		gx_be_sw.bbox_get(v);
+		CHECK(v[0] == 4 && v[1] == 21 && v[2] == 2 && v[3] == 31);
+	}
+	//rgb565_z16 (format 2) counts the same pixels (choice , not measured : its pe path , sw_pe.cpp)
+	for (u32 early = 0; early < 2; early++)
+	{
+		bbox(v, early, 0, 0, 3, 5, 3, 10, 7, 2);
+		CHECK(v[0] == 4 && v[1] == 9 && v[2] == 2 && v[3] == 7);
+		bbox(v, early, 255, 0, 3, 5, 3, 10, 7, 2);
+		CHECK(early ? v[0] == 4 && v[3] == 7 : v[0] == 0x3FF && v[1] == 0);
+	}
+	//a draw w/ nothing counted keeps the reset
+	bbox(v, 0, 255, 0, 3, 5, 3, 10, 7);
+	CHECK(v[0] == 0x3FF && v[1] == 0 && v[2] == 0x3FF && v[3] == 0);
+	gx_be_sw.bbox_set(0, 0x3FE, 0);
+	gx_be_sw.bbox_set(1, 0x3FE, 0);
 	kill_below = 0;
 	sw_shade_hook = 0;
 }
@@ -465,11 +550,15 @@ static void t_blend()
 	bp(BP_BLEND, 0x18 | 1 | 7 << 8 | 1 << 5);
 	rect(0, 0, 4, 4, 0xFFFFFFFF);
 	CHECK_EQ(px(1, 1), 0x102030);
-	//rgb565
+	//rgb565 : truncated , in all 3 samples
 	st_default();
 	bp(BP_PE_CTRL, SW_PF_RGB565);
 	rect(0, 0, 4, 4, 0xFF8000FF);
-	CHECK_EQ(px(1, 1), 31u << 11 | 32 << 5);
+	CHECK_EQ(ps(1, 1, 0), 31u << 11 | 32 << 5);
+	CHECK_EQ(ps(1, 1, 1), 31u << 11 | 32 << 5);
+	//the raw words (format 0 view) of pixel (1 , 1) : row 1 , columns 2 3 , s1[7:0] << 16 | s0 , s2 << 8 | s1[15:8]
+	CHECK_EQ(px(2, 1), 0xFC00);
+	CHECK_EQ(px(3, 1), 0xFC00FC);
 	//field mask : bit 0 even lines only , bit 1 odd lines only (pin/fog on a wii)
 	st_default();
 	bp(BP_FIELD_MASK, 2);
@@ -500,15 +589,20 @@ static void t_dither()
 			u32 r = x == 0 && y == 0 ? 31 : 32;
 			CHECK_EQ(px(x, y), r << 18 | 0 << 12 | 63 << 6 | 63);
 		}
-	//rgb565 , red 5 bits : 129 + 2d - 4 , >> 3 : 15 at bayer 0 , 1 (125 , 127) , 16 at 2 , 3
+	//rgb565 , red 5 bits : 129 + d - 4 , d = 2 bayer + ((x >> 1 ^ y >> 1) & 1) (the 4x4 matrix , r4 p2bl on a wii) ,
+	//>> 3 : 15 at d 0 1 (125 , 127) , 16 at 4 , 6 ; 131 : 16 from d 1 , (2 , 0) is 1
 	st_default();
 	bp(BP_PE_CTRL, SW_PF_RGB565);
 	bp(BP_BLEND, 0x18 | 4);
 	rect(0, 0, 4, 4, 0x810000FF);
-	CHECK_EQ(px(0, 0) >> 11, 15);
-	CHECK_EQ(px(1, 0) >> 11, 16);
-	CHECK_EQ(px(0, 1) >> 11, 16);
-	CHECK_EQ(px(1, 1) >> 11, 15);
+	CHECK_EQ(ps(0, 0, 0) >> 11, 15);
+	CHECK_EQ(ps(1, 0, 0) >> 11, 16);
+	CHECK_EQ(ps(0, 1, 0) >> 11, 16);
+	CHECK_EQ(ps(1, 1, 0) >> 11, 15);
+	rect(0, 0, 4, 4, 0x830000FF);
+	CHECK_EQ(ps(0, 0, 0) >> 11, 15);
+	CHECK_EQ(ps(2, 0, 0) >> 11, 16);
+	CHECK_EQ(ps(2, 2, 0) >> 11, 15);
 	//rgb8 ignores it
 	st_default();
 	bp(BP_BLEND, 0x18 | 4);
@@ -626,6 +720,39 @@ static void t_fog()
 	kill_below = 0;
 }
 
+//multisampling (rgb565_z16 , genmode bit 9) : sample k of a pixel at byte k of BP 1 + (x & 1) + 2 (y & 1) , x nibble
+//0-3 , y 4-7 , 1/12 px from the pixel's corner , mirrored (12 - v) in an even coordinate (r4 aa on a wii) . samples
+//(2 , 6) (10 , 6) (6 , 6) : odd x at 2/12 10/12 6/12 , even x at 10/12 2/12 6/12 . a right edge at x 4.5 (the
+//center , out) : pixel 3 all 3 , pixel 4 sample 1 only , pixel 5 none ; aa off : the center
+static void t_aa()
+{
+	st_default();
+	bp(BP_PE_CTRL, SW_PF_RGB565);
+	bp(BP_GENMODE, 1 << 4 | 1 << 9);
+	for (u32 r = 0; r < 4; r++)
+		bp(BP_AA_PATTERN + r, 0x666A62);
+	rect(0, 0, 4.5, 4, 0xFF0000FF);
+	for (u32 k = 0; k < 3; k++)
+	{
+		CHECK_EQ(ps(3, 1, k), 0xF800);
+		CHECK_EQ(ps(4, 1, k), k == 1 ? 0xF800 : 0);
+		CHECK_EQ(ps(5, 1, k), 0);
+		CHECK_EQ(ps(4, 4, k), 0);
+	}
+	//the edge at 5.5 : odd pixel 5 , sample 0 (2/12)
+	rect(0, 0, 5.5, 4, 0x00FF00FF);
+	CHECK_EQ(ps(5, 2, 0), 0x07E0);
+	CHECK_EQ(ps(5, 2, 1), 0);
+	CHECK_EQ(ps(4, 2, 0), 0x07E0);
+	st_default();
+	bp(BP_PE_CTRL, SW_PF_RGB565);
+	for (u32 r = 0; r < 4; r++)
+		bp(BP_AA_PATTERN + r, 0x666A62);
+	rect(0, 0, 4.5, 4, 0xFF0000FF);
+	CHECK_EQ(ps(3, 1, 0), 0xF800);
+	CHECK_EQ(ps(4, 1, 1), 0);
+}
+
 static int gx_raster_tests()
 {
 	fails = 0;
@@ -640,9 +767,11 @@ static int gx_raster_tests()
 	t_tiles();
 	t_persp();
 	t_z();
+	t_bbox();
 	t_blend();
 	t_dither();
 	t_fog();
+	t_aa();
 	sw_shade_hook = 0;
 	gc_reset(0x80003100);
 	return fails;

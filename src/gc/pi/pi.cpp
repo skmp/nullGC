@@ -4,6 +4,8 @@
 #include "gc/mmio.h"
 #include "gc/gekko/exceptions.h"
 #include "gc/gx/gx.h"
+#include "gc/cp/cp.h"
+#include "gc/pe/pe.h"
 
 #define pi (gc_ctx()->pi)
 
@@ -101,15 +103,21 @@ static void pi_w32(u32 off, u32 v)
 		return;
 	case PI_FIFO_WPTR:
 		gx_park();
-		pi.fifo_wptr = v & (PI_FIFO_ADDR | PI_FIFO_WRAP);
+		//the wii's flag can't be written (measured) , the gamecube's can (the 2006 layout , choice)
+		pi.fifo_wptr = v & (gc_cfg.wii_fifo ? PI_FIFO_ADDR : PI_FIFO_ADDR | PI_FIFO_WRAP);
 		gx_unpark();
 		return;
 	case PI_FIFO_RESET:
 		//fifo abort/reset (the sdk's abort frame pulses bit 0) : the cpu side pipe has nothing in flight ,
-		//the gp drops a draw that still waits for vertices and starts at a command again
+		//the gp drops a draw that still waits for vertices and starts at a command again , cp/pe regs to their
+		//reset values (cp_fifo_reset , pe_fifo_reset) . the pi fifo regs (wrap flag too) are kept
 		pi.fifo_reset = v;
 		if (v & 1)
+		{
 			gx_fifo_abort();
+			cp_fifo_reset();
+			pe_fifo_reset();
+		}
 		return;
 	case PI_RESET:
 		printf("pi: reset reg <- 0x%X\n", v);

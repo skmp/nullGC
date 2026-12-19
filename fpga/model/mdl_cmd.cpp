@@ -324,7 +324,7 @@ static mdl_state* state_get(mdl* m, u32 hdr)
 	mdl_pe_setup(v, &gs.snap);
 	v->nstages = ((gs.snap.bp[BP_GENMODE] >> 10) & 15) + 1;
 	v->nind = (gs.snap.bp[BP_GENMODE] >> 16) & 7;
-	v->zop = (gs.snap.bp[BP_ZTEX1] >> 2) & 3;
+	v->zop = v->tv.zop;
 	v->use = ++m->st_use;
 	return v;
 }
@@ -496,15 +496,60 @@ static void run_segment(mdl* m, const u32* w, u32 n)
 	}
 }
 
-//tmem_load : n 32 byte lines from guest ram , 0 when not in ram , dst wraps at 1mb
-static void tmem_load(mdl* m, u32 dst, u32 pa, u32 n)
+//tmem_load : n 32 byte lines from guest ram , 0 when not in ram , dst wraps at 1mb . preload type t puts ram nibble
+//pre_nib(t , s) at nibble s of a line : type 1 nibble bits 0-3 rotated right , type 0 bits (0 1 2 3 4 5) -> (0 1 4 2 5 3) ,
+//types 2 3 ram order (measured)
+static u32 pre_nib(u32 t, u32 s)
+{
+	if (t == 1)
+		return (s & 0x30) | (s >> 1 & 7) | (s & 1) << 3;
+	if (t == 0)
+		return (s & 3) | (s >> 3 & 1) << 2 | (s >> 5 & 1) << 3 | (s >> 2 & 1) << 4 | (s >> 4 & 1) << 5;
+	return s;
+}
+
+static void tmem_load(mdl* m, u32 dst, u32 pa, u32 n, u32 t = 2)
 {
 	pa &= MDL_PA_MASK;
 	bool ok = mdl_ram_ok(m, pa, n * 32);
-	for (u32 i = 0; i < n * 32; i++)
-		m->tmem[(dst + i) & MDL_TMEM_MASK] = ok ? m->ram[pa + i] : 0;
+	for (u32 l = 0; l < n; l++)
+		for (u32 b = 0; b < 32; b++)
+		{
+			u8 v = 0;
+			if (ok)
+			{
+				u32 q0 = pre_nib(t, b * 2), q1 = pre_nib(t, b * 2 + 1);
+				const u8* r = &m->ram[pa + l * 32];
+				v = (u8)(((r[q0 >> 1] >> (q0 & 1 ? 0 : 4)) & 15) << 4 | ((r[q1 >> 1] >> (q1 & 1 ? 0 : 4)) & 15));
+			}
+			m->tmem[(dst + l * 32 + b) & MDL_TMEM_MASK] = v;
+		}
 	m->perf[P_DDR_RD] += n * 32;
 	m->perf[P_DDR_WR] += n * 32;
+	m->now += n * 8;
+}
+
+//tlut_load : r = v & 0x3FF , n = (v >> 10) & 0x7FF : n 0 loads nothing , else ((n - 1) & 0x3FF) + 1 ram lines , entry e
+//(16 bit) to the 32 byte odd tmem line (r * 16 + e) & 0x3FFF , 16 times (measured)
+static void tlut_load(mdl* m, u32 pa, u32 v)
+{
+	u32 n = (v >> 10) & 0x7FF;
+	if (!n)
+		return;
+	n = ((n - 1) & 0x3FF) + 1;
+	pa &= MDL_PA_MASK;
+	bool ok = mdl_ram_ok(m, pa, n * 32);
+	for (u32 e = 0; e < n * 16; e++)
+	{
+		u8* d = &m->tmem[0x80000 + ((((v & 0x3FF) << 4) + e) & 0x3FFF) * 32];
+		for (u32 i = 0; i < 16; i++)
+		{
+			d[i * 2] = ok ? m->ram[pa + e * 2] : 0;
+			d[i * 2 + 1] = ok ? m->ram[pa + e * 2 + 1] : 0;
+		}
+	}
+	m->perf[P_DDR_RD] += n * 32;
+	m->perf[P_DDR_WR] += n * 512;
 	m->now += n * 8;
 }
 
@@ -585,7 +630,7 @@ void mdl_cmd(mdl* m, const u32* w, u32 n)
 				tmem_load(m, odd + i * 32, pa + i * 64 + 32, 1);
 			}
 		else
-			tmem_load(m, even, pa, cnt);
+			tmem_load(m, even, pa, cnt, (v >> 15) & 3);
 		mdl_tc_drop(m, 1);
 		m->perf[P_TMEM_LOADS]++;
 		m->cov[C_PRELOAD]++;
@@ -604,7 +649,7 @@ void mdl_cmd(mdl* m, const u32* w, u32 n)
 			break;
 		}
 		u32 pa = (st.bp[BP_TLUT_ADDR] & 0xFFFFFF) << 5, v = st.bp[BP_TLUT_LOAD];
-		tmem_load(m, 0x80000 + ((v & 0x3FF) << 9), pa, (v >> 10) & 0x7FF);
+		tlut_load(m, pa, v);
 		mdl_tc_drop(m, 1);
 		m->perf[P_TMEM_LOADS]++;
 		m->cov[C_TLUTLOAD]++;

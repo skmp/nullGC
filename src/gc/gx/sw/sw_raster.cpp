@@ -21,7 +21,7 @@
 //  constant shading (sw_cst , tev_flat + constant ras colors) : the tev runs once a prim ; then the quads only
 //    need z (z test , fog) , or no quads : spans
 //  spans (constant shading , z the same everywhere or unused , and no samples or no early z , so every quad
-//    w/ a pixel on a field line reaches the tev , counted for sw_cst_tev) : each line of the tile rect is
+//    w/ a pixel on a tlines line reaches the tev , counted for sw_cst_tev) : each line of the tile rect is
 //    the x range where every edge value is >= its bias (solved in 64 bits , no wrap on the rect) , the
 //    whole line when the rect is in , written by sw_pe_span_c . a pixel reads / writes only its own efb
 //    words , so the order of pixels in a prim doesn't matter , prims still go in order per tile
@@ -79,7 +79,7 @@ void sw_fp_setup()
 	sw_ds& s = sw_ds0;
 	s.tev = sw_tev;
 	s.tex = sw_tex;
-	s.fast = !sw_generic && !sw_trc && !sw_shade_hook && !gx_prf;
+	s.fast = !sw_generic && !sw_trc && !sw_shade_hook && !gx_prf && !s.pe.z16;
 	tev_set_fast(sw_tev, !sw_generic && !gx_prf);
 	if (!s.fast)
 		return;
@@ -396,8 +396,8 @@ static bool span(const gx_prim* p, s32 y, s32 x0, s32 x1, s32* l, s32* r)
 	return a <= b;
 }
 
-//the deferred queue (sw_par.cpp) : p has a pixel on a field line (lines : sw_pe_t lines) : 1 yes , 0 no , -1 not
-//known (edge values wrap on the bbox) . covered pixels on field lines are what reaches the tev w/o early z
+//the deferred queue (sw_par.cpp) : p has a pixel on a line of lines (sw_pe_t tlines) : 1 yes , 0 no , -1 not
+//known (edge values wrap on the bbox) . covered pixels on tlines lines are what reaches the tev w/o early z
 s32 sw_prim_covered(const gx_prim* p, u32 lines)
 {
 	if (!rect_in(p, p->x0, p->y0, p->x1, p->y1))
@@ -422,6 +422,7 @@ static void tile_spans(const sw_ds* s, const gx_prim* p, const sw_fp* f, sw_cst*
 	}
 	//a constant plane , every quad's the same
 	u32 zf = gx_z_clamp(addw(gx_s64(p->z.k), (s64)0x4000));
+	const sw_pe_t& pe = s->pe;
 	for (s32 qy = y0 & ~1; qy <= y1; qy += 2)
 	{
 		s32 l[2], r[2];
@@ -429,13 +430,21 @@ static void tile_spans(const sw_ds* s, const gx_prim* p, const sw_fp* f, sw_cst*
 		for (u32 i = 0; i < 2; i++)
 		{
 			s32 y = qy + (s32)i;
-			bool on = y >= y0 && y <= y1 && line_on(s, y);
-			if (on && in == 2)
+			bool cv = y >= y0 && y <= y1;
+			if (cv && in == 2)
 			{
 				l[i] = x0;
 				r[i] = x1;
 			}
-			else if (!on || !span(p, y, x0, x1, &l[i], &r[i]))
+			else if (!cv || !span(p, y, x0, x1, &l[i], &r[i]))
+			{
+				l[i] = 1;
+				r[i] = 0;
+			}
+			//the bounding box counts the coverage on any line , the lines w/o tev runs go no further
+			if (pe.bb_cov && l[i] <= r[i])
+				sw_bb_acc.add(l[i], r[i], y, y);
+			if (!((pe.tlines >> (y & 1)) & 1))
 			{
 				l[i] = 1;
 				r[i] = 0;
@@ -458,7 +467,7 @@ static void tile_spans(const sw_ds* s, const gx_prim* p, const sw_fp* f, sw_cst*
 			sw_cst_tev(s, k);
 		for (u32 i = 0; i < 2; i++)
 			if (l[i] <= r[i])
-				sw_pe_span_c(s, qy + (s32)i, l[i], r[i], f->zv, zf, k);
+				sw_pe_span_c(s, qy + (s32)i, l[i], r[i], f->zv, zf, k, line_on(s, qy + (s32)i));
 	}
 }
 
@@ -476,6 +485,37 @@ static void tri_tile_fp(const sw_ds* s, const gx_prim* p, const sw_fp* f, sw_cst
 		tile_quads(s, p, f, k, x0, y0, x1, y1);
 }
 
+//multisampling (rgb565_z16 + BP_GENMODE bit 9 , measured , docs/hw/GX_PIXEL.md) : the samples of pixel (px , py) prim p
+//covers , e its center's edge values . a sample (sw_pe_t aa_pos) is covered when the prim holds it (the top left
+//rule) and visits the pixel : covers a 1/12 grid point (gx , gy) of it , each in lo .. 11 , lo 0 for an odd coordinate ,
+//1 for an even one . a covered sample in that window is such a point ; outside it (the window does not hold the sample)
+//the grid is searched . exact for samples in the window , approximate outside it (the hw covers some more there)
+static INLINE bool aa_in(const gx_prim* p, const s32 e[3], s32 sx, s32 sy)
+{
+	s32 v[3];
+	for (u32 k = 0; k < 3; k++)
+		v[k] = (s32)((u32)e[k] + (u32)(p->dx[k] / GX_SU_ONE) * (u32)(sx - GX_SU_HALF) + (u32)(p->dy[k] / GX_SU_ONE) * (u32)(sy - GX_SU_HALF));
+	return gx_px_in(p, v);
+}
+
+static u32 aa_cover(const sw_pe_t& pe, const gx_prim* p, s32 px, s32 py, const s32 e[3])
+{
+	const s8(*sp)[2] = pe.aa_pos[(px & 1) | (py & 1) << 1];
+	s32 lx = px & 1 ? 0 : 1, ly = py & 1 ? 0 : 1;
+	u32 m = 0;
+	bool vis = false;
+	for (u32 k = 0; k < 3; k++)
+		if (aa_in(p, e, sp[k][0], sp[k][1]))
+		{
+			m |= 1u << k;
+			vis = vis || (sp[k][0] >= lx && sp[k][0] <= 11 && sp[k][1] >= ly && sp[k][1] <= 11);
+		}
+	for (s32 gy = ly; m && !vis && gy <= 11; gy++)
+		for (s32 gx = lx; !vis && gx <= 11; gx++)
+			vis = aa_in(p, e, gx, gy);
+	return vis ? m : 0;
+}
+
 //the part of prim p inside the tile [tx0 , tx1] x [ty0 , ty1]
 static void tri_tile(const sw_ds* s, const gx_prim* p, s32 tx0, s32 ty0, s32 tx1, s32 ty1)
 {
@@ -489,19 +529,27 @@ static void tri_tile(const sw_ds* s, const gx_prim* p, s32 tx0, s32 ty0, s32 tx1
 		for (s32 qx = x0 & ~1; qx <= x1; qx += 2)
 		{
 			s32 e[4][3];
-			u32 mask = 0;
+			u32 mask = 0, sm = 0;
 			for (u32 i = 0; i < 4; i++)
 			{
 				s32 px = qx + GX_QUAD_PX(i), py = qy + GX_QUAD_PY(i);
 				gx_px_edges(p, px, py, e[i]);
-				bool in = px >= x0 && px <= x1 && py >= y0 && py <= y1 && gx_px_in(p, e[i]);
-				mask |= (u32)in << i;
+				bool box = px >= x0 && px <= x1 && py >= y0 && py <= y1;
+				if (s->pe.aa)
+				{
+					u32 c = box ? aa_cover(s->pe, p, px, py, e[i]) : 0;
+					sm |= c << (3 * i);
+					mask |= (u32)(c != 0) << i;
+					continue;
+				}
+				mask |= (u32)(box && gx_px_in(p, e[i])) << i;
 			}
 			if (!mask)
 				continue;
 			q.x = qx;
 			q.y = qy;
 			q.mask = mask;
+			q.sm = sm;
 			quad_attr(p, s->pe.fog.type != 0, &q);
 			if (sw_trc)
 				sw_trc_quad(&q);

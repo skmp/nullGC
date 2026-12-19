@@ -25,7 +25,6 @@ struct gc_config
 
 	//gx
 	bool gx_inline;//--gx-inline : the cp fifo consumer runs on the cpu thread (deterministic) , default threaded
-	bool gx_watermarks;//--gx-watermarks : cp hi/lo watermark sr bits + cp irq (besides the back pressure)
 	s32 gx_spin;//--gx-spin US : threaded , how long each side spins before it sleeps on a handoff , -1 = auto
 	const char* gx_backend;//--gx-backend name : sw (default) , null , webgpu , sw+webgpu (NGC_GX_WEBGPU builds)
 	const char* gx_compare;//--gx-compare every|sync : sw+webgpu compares the efbs after every draw/op/sync or every sync
@@ -39,6 +38,9 @@ struct gc_config
 	u32 gx_profile_from, gx_profile_to;//--gx-profile-from F --gx-profile-to G : the window in vi fields (G 0 : to the end)
 	bool gx_sw_generic;//--gx-sw-generic : the sw renderer w/o its fast paths (same bits , for comparing them)
 	u32 gx_sw_threads;//--gx-sw-threads n : sw renderer raster threads (deferred , tile parallel) , 0/1 serial ; the frontend's default : host cpus - the cpu (and gx) thread , <= 8
+
+	//pi / cp
+	bool wii_fifo;//--wii-fifo : the fifo regs w/ the wii's widths (29 bit , wrap flag bit 29) , default the gamecube's (pi.h)
 
 	//di
 	const char* disc_file;//--disc image : gcm image

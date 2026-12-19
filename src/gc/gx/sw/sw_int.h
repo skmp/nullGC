@@ -5,6 +5,8 @@
 #include "gc/gx/tev/tev.h"
 #include "gc/gx/setup/setup.h"
 #include "gc/gx/setup/fog.h"
+#include "gc/gx/gx_bbox.h"
+#include "gc/gx/gx_efb.h"
 
 //sw renderer internals (raster sw_raster.cpp , pe sw_pe.cpp , efb copies sw_copy.cpp , glue sw.cpp)
 
@@ -24,7 +26,10 @@ extern tex_ctx* sw_tex;
 struct sw_pe_t
 {
 	u32 fmt;//SW_PF_*
-	bool z16;//rgb565_z16 : 16 bit z
+	bool z16;//rgb565_z16 : 3 samples a pixel , 16 bit z (gx_efb.h)
+	bool aa;//z16 + BP_GENMODE bit 9 : multisampling , a coverage per sample (sw_raster.cpp)
+	u32 zf;//BP_PE_CTRL bits 3-5 , the z16 compression (gx_zcomp)
+	s8 aa_pos[4][3][2];//sample k of a pixel w/ odd x (bit 0) , odd y (bit 1) : x y in 1/12 px from its top left
 	bool zen, zupd, early;
 	u32 zfunc;
 	bool blend, logic, dither;
@@ -33,11 +38,26 @@ struct sw_pe_t
 	bool dsta;
 	u8 dsta_v;
 	u32 lines;//field mask , bit 0 even lines , bit 1 odd
+	//bounding box : bb_cov (BP_PE_CTRL bit 6) counts covered pixels , else the ones passing the alpha and z tests ;
+	//the lines whose covered pixels reach the tev : the field lines , all w/o bb_cov (the alpha test is needed)
+	bool bb_cov;
+	u32 tlines;
 	gx_fog fog;//setup/fog.h , fog.type 0 : off
 	bool plain;//no fog , blend , logic op , dither : a pixel is its tev color (+ dst alpha) encoded
 };
 //the pixels of a quad on written lines (quads start on even lines : pixels 0 1 even , 2 3 odd)
 #define SW_FIELD_PX(l) (((l) & 1 ? 3u : 0u) | ((l) & 2 ? 12u : 0u))
+
+//pe bounding box (gx_bbox.h) : the box , the pixels this thread counted go in at sw_bb_flush (the end of a serial
+//draw , of a tile in the deferred queue , sw_par.cpp)
+extern u32 sw_bb[4];
+extern thread_local gx_bb_acc sw_bb_acc;
+void sw_bb_flush();
+//the counted pixels of a quad
+static INLINE void sw_bb_quad(const gx_quad* q)
+{
+	sw_bb_acc.add(q->x, q->x, q->y, q->y);
+}
 
 //fast paths (sw_raster.cpp , the same bits as the generic quads) , on per draw (sw_ds fast) : not
 //--gx-sw-generic , no trace , no test shader
@@ -88,9 +108,9 @@ struct sw_cst
 void sw_cst_tev(const sw_ds* s, sw_cst* k);
 //sw_pe_quad w/ the tev's result from k
 void sw_pe_quad_c(const sw_ds* s, gx_quad* q, sw_cst* k);
-//pixels xl..xr of efb line y (covered , on a field line) in one prim of k , z the rasterized z , zf the
-//fog's , k->ok
-void sw_pe_span_c(const sw_ds* s, s32 y, s32 xl, s32 xr, u32 z, u32 zf, const sw_cst* k);
+//pixels xl..xr of efb line y (covered , on a tlines line) in one prim of k , z the rasterized z , zf the
+//fog's , k->ok . wr : a field line (else only the bounding box)
+void sw_pe_span_c(const sw_ds* s, s32 y, s32 xl, s32 xr, u32 z, u32 zf, const sw_cst* k, bool wr);
 
 //a prim's fast path (sw_fp_prim)
 #define FP_QUAD 0//quads w/ the attributes they need
@@ -182,25 +202,38 @@ void sw_copy(const gx_snap* st);
 void sw_copy_ring(u8* get, const u8* set);
 #define SW_RING_BYTES 2048
 
-//copy clear , row r of the rect from its y (0 .. h) : 0 none , 1 all , 2 / 3 only the pixel pairs (x - (x0 & ~1)) >> 1
+//copy clear , row r of the rect from its y (-1 .. h) : 0 none , 1 all , 2 / 3 only the pixel pairs (x - (x0 & ~1)) >> 1
 //even / odd . odd h : 16 row tiles from y , the last one (t rows) as quad rows n = (t + 1) / 2 , the last 2 (bottom
-//clamp) or 1 of them (2 rows each , the last below the rect) every other pair (measured , docs/hw/GX_PIXEL.md)
-static INLINE u32 sw_clear_row(u32 r, u32 h, bool cb)
+//clamp) or 1 of them (2 rows each , the last below the rect) every other pair . odd y (oy) , even h : not row 0 and
+//row h - 1 , n = h / 2 , h <= 16 : rows h - 1 h (h - 3 h - 2 w/ the bottom clamp , -1 0 for h 2) the pairs p w/
+//p + n (+ 1) even (measured , docs/hw/GX_PIXEL.md) . odd y w/ an odd h blocks a wii's gp , as even y
+static INLINE u32 sw_clear_row(s32 r, u32 h, bool cb, bool oy)
 {
+	if (oy && !(h & 1))
+	{
+		s32 e = (s32)h - (h <= 16 ? cb ? 3 : 1 : 1), n = (s32)h >> 1;
+		if (r >= 1 && r < e)
+			return 1;
+		if (h > 16 || r < e || r > e + 1)
+			return 0;
+		return 2 + ((n + cb) & 1);
+	}
+	if (r < 0)
+		return 0;
 	if (!(h & 1))
-		return r < h;
+		return (u32)r < h;
 	u32 lt = (h - 1) & ~15u, n = (h - lt + 1) >> 1, k = cb ? 2 : 1, nf = n > k ? n - k : 0;
-	if (r < lt + 2 * nf)
+	if ((u32)r < lt + 2 * nf)
 		return 1;
-	if (r >= lt + 2 * n)
+	if ((u32)r >= lt + 2 * n)
 		return 0;
 	return 2 + ((n + k - 1) & 1);
 }
-//the rows from y a clear covers whole (all of them unless h is odd)
-static INLINE u32 sw_clear_full(u32 h, bool cb)
+//the rows from y a clear covers whole (all of them unless h is odd ; odd y , even h : none from y)
+static INLINE u32 sw_clear_full(u32 h, bool cb, bool oy)
 {
 	if (!(h & 1))
-		return h;
+		return oy ? 0 : h;
 	u32 lt = (h - 1) & ~15u, n = (h - lt + 1) >> 1, k = cb ? 2 : 1;
 	return lt + (n > k ? 2 * (n - k) : 0);
 }

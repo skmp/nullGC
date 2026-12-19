@@ -17,7 +17,20 @@
 bool xf_init();
 void xf_reset();
 void xf_term();
+//the fifo reset (PI 0x3018) : what the xf keeps of earlier vertices (xf.cpp) starts over
+void xf_fifo_reset();
 
+//word i of a LOAD_XF of n words at a goes to xf address xf_load_addr(a , n , i) , ~0u : dropped . the matrix memory
+//(0x000 - 0x0FF , a load that stays in it) takes word pairs (measured r4) : pair k at (a & ~3) + 2k , + 1 , an odd last
+//word is dropped (a lone word is lost , an unaligned start lands in the row's first words) . 0x400+ (normals) , 0x600+
+//(lights) and the regs take single words . not measured : 5 word loads at 6 / 7 (once like a 4 word load at 8) , loads
+//running past 0x100 (here word by word) , LOAD_INDX (word by word)
+static INLINE u32 xf_load_addr(u32 a, u32 n, u32 i)
+{
+	if (a + n > 0x100)
+		return a + i;
+	return (i | 1) < n ? (a & ~3u) + i : ~0u;
+}
 //xf memory / regs [addr , addr+n) were written (gx_xf has the values) , for cached derived state
 void xf_changed(u32 addr, u32 n);
 //one draw : prim GX_PRIM_* , v[0..n)

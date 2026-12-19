@@ -773,8 +773,9 @@ Semantics: exactly `sw_copy()` on the EFB as left by all earlier commands:
 - texture copies write blocks in the format's tiling (bits 4-6 the format, bit 3 red instead of y in the first four;
   for z sources bit 3 is the format's high bit); the box filter averages the stored bytes, y u v and not r g b; a block
   row not in RAM stops the copy (`copy_tex`); field mode bits are ignored (they blocked a Wii's GP);
-  after each written block row the texture cache drops RAM-space lines overlapping it (`tex_ram_written`;
-  the MVP may drop all RAM-space lines once at the end of the copy, which gives the same texels, 10.4);
+  after each written block row the texture cache drops RAM-space lines overlapping it that were not read by a map
+  whose levels fit its cache regions (`tex_ram_written`, `tex_cache_bytes`: a Wii keeps cached texels over a copy;
+  the MVP may drop those lines once at the end of the copy, which gives the same texels, 10.4);
 - unknown texture copy formats write nothing (`copy_tex` default case);
 - clear (BP_COPY bit 11), after the copy: the rect from x0 = src x & ~1, its width rounded up to a multiple of 4
   (x1 = x0 + (size | 3)), clamped to the EFB, gets the clear colour
@@ -796,8 +797,11 @@ Semantics: exactly `tex_preload()` / `tex_tlut_load()` into the TMEM image:
   guest bytes pa + i for i < 32n, else those TMEM bytes become 0; dst wraps at 1 MB;
 - PRELOAD: pa = (PRELOAD_ADDR & 0xFFFFFF) << 5, even = (PRELOAD_EVEN & 0x7FFF) << 5, odd likewise, n = BP_PRELOAD
   & 0x7FFF; type (bits 15-16) 3: for each i < n one 32-byte tmem_load to even + 32i from pa + 64i and one to
-  odd + 32i from pa + 64i + 32 (each checked on its own); other types: one tmem_load(even, pa, n);
-- TLUT_LOAD: pa = (TLUT_ADDR & 0xFFFFFF) << 5, dst = 0x80000 + ((v & 0x3FF) << 9), n = (v >> 10) & 0x7FF.
+  odd + 32i from pa + 64i + 32 (each checked on its own); other types: one tmem_load(even, pa, n), each line's
+  nibbles in the type's order (`tex_pre_nib`, measured: types 2 and 3 RAM order);
+- TLUT_LOAD: pa = (TLUT_ADDR & 0xFFFFFF) << 5, r = v & 0x3FF, n = (v >> 10) & 0x7FF: n = 0 writes nothing, else
+  ((n - 1) & 0x3FF) + 1 RAM lines (0 when not in RAM), entry e (16 bit) to the 32 byte TMEM line 0x80000 +
+  ((16 r + e) & 0x3FFF) * 32, all 16 halfwords (measured).
 
 Afterwards the texture cache drops every TMEM-space line and the palette RAM is invalidated (any TMEM write
 drops TMEM-sourced and CI images in sw, `cache_drop(1)`).
@@ -851,7 +855,7 @@ may write MARK with FLAGS bit 0 for statistics and for the golden vectors' frame
 
 | Loop | What could go wrong | How it is handled |
 |---|---|---|
-| EFB copy to a texture, then sampled | a later draw samples the copied texture before the copy is written, or from stale cache lines | COPY is a global barrier: all earlier drawing is stored before the copy reads the EFB; the next SEGMENT starts after the copy's writes are acknowledged; the copy drops overlapping RAM-space cache lines (7.3) |
+| EFB copy to a texture, then sampled | a later draw samples the copied texture before the copy is written, or from stale cache lines | COPY is a global barrier: all earlier drawing is stored before the copy reads the EFB; the next SEGMENT starts after the copy's writes are acknowledged; the copy drops overlapping RAM-space cache lines of maps that do not fit their cache regions, the others stay stale as on a Wii (7.3) |
 | EFB copy reads tiles not yet stored, or ones with a pending clear | wrong source pixels | the copy runs after the previous SEGMENT retired (all tiles in SDRAM); pending clears are applied while reading (9.2) |
 | Copy with clear, then draws on the cleared area | draws see uncleared data | the clear becomes per-tile pending state before the next SEGMENT; tile loads apply it (9.2) |
 | Blending reads the EFB | a blended pixel reads an old colour | the PE reads the tile buffer in prim order with write forwarding; blending prims are ordered prims and close the batch (6.3); the tile was loaded from SDRAM (or synthesised from a clear) before the first prim |
@@ -862,7 +866,7 @@ may write MARK with FLAGS bit 0 for statistics and for the golden vectors' frame
 | TMEM load (preload, TLUT) used by draws before and after it | earlier draws see the new TMEM, or later draws the old | conflict test: conflicting loads are global barriers, others are hoisted (7.4); the load drops TMEM-space cache lines and the palette RAM |
 | CPU writes texture memory, then BP_TEX_INVAL | stale texels from the FPGA cache, or from the ARM's caches | TEX_INVAL drops RAM-space lines (hoisted, 7.5); the ARM makes the bytes visible in DDR3 (12.2) |
 | GX writes guest RAM (copies), the CPU reads it | the CPU reads stale cache lines, or dirty ARM lines later overwrite the FPGA's data | the ARM cleans and invalidates the destination range before submitting the COPY, and invalidates it again after the fence before the CPU may observe it (12.2); `gmem_dirty()` for the dynarec |
-| Copy writes over a texture that is cached on chip | stale texels | the copy drops the overlapping RAM-space lines (7.3) |
+| Copy writes over a texture that is cached on chip | stale texels | as a Wii for textures that fit their cache regions (stale until TEX_INVAL); the copy drops the overlapping lines of the others (7.3) |
 | Format change (BP_PE_CTRL) between draws | reinterpretation of EFB bits | the EFB holds raw 24-bit words; PE decode/encode uses the prim's FMT; a format change closes a batch (batch key) |
 
 ---------------------------------------------------------------------------------------------------------------
@@ -941,22 +945,25 @@ A map's texels come from one of two spaces (`map_setup()`):
   wrapping at 1 MB, in the TMEM image (TMEM_BASE). Level walk exactly `img_make()`: RGBA8 keeps the AR blocks in
   even and the GB blocks at the same index in odd; other formats alternate levels between the two.
 
-Palettes (CI4, CI8, CI14X2) always come from TMEM: entry idx is the 16-bit big-endian value at TMEM byte
-(tlut + 2 idx) & 0xFFFFF, tlut = 0x80000 + ((TLUT & 0x3FF) << 9), format (TLUT >> 10) & 3 (`ctlut()`). The
+Palettes (CI4, CI8, CI14X2) always come from TMEM: entry idx of texel (x, y) is the 16-bit big-endian value at
+TMEM byte 0x80000 + ((((TLUT & 0x3FF) << 4) | idx) & 0x3FFF) * 32 + ((x & 1) * 3 + (y & 1) * 12) * 2, format
+(TLUT >> 10) & 3, 3 a part of the entry by texel parity (`ctlut()`, `tex_tlut_addr`). Preloaded 4 bit formats (I4,
+CI4, CMPR) read a line's nibbles through `tex_nib4`. The
 FPGA reads palettes into a palette RAM (4 read ports per map in use) when a state slot is filled; CI14X2
 palettes (32 KB) may be read through the texture cache instead.
 
 Level validity (exactly the sw decoder): a RAM level whose whole block range is not in RAM reads as 0 texels
 (`tex_dec_level` memset); unknown formats read 0; levels the map can reach are computed as in `map_setup()`
 (`tex_nlev`, mip on: min(ceil(maxlod / 16), last) + 1 levels, last = top = log2(max(w, h)) for TMEM maps and 10 for
-RAM maps). A RAM level l past top is a 1x1 level (one block, texel 0), at the end of level l - 1 while
-l <= max(top + 1, 3), else at level 0's address (`tex_lvl_base`, measured on a Wii; levels 11 and up read stale
-cache lines there, level 10 here).
+RAM maps). RAM levels start, are sized and pitched as `tex_lvl_get` (measured on a Wii for I4 to RGBA8: the
+lowest-set-bit chain, rows max(bw >> l, 1) blocks apart; CI and CMPR: whole blocks one after another); a level l
+past the 1x1 one is at the end of level l - 1 while l <= max(top + 1, 3), else at level 0's address (levels 11
+and up read stale cache lines there, level 10 here).
 
 Line: 32 bytes of guest-order data, tagged with (space, address >> 5). A GX texture block is one line (RGBA8:
 two lines, AR and GB; CMPR: four 8-byte sub-blocks in one line). The texel to (line, byte) mapping is the
-block tiling of `tex_dec.cpp` (block w x h = 2^tex_blk_wl x 2^tex_blk_hl, blocks row-major, levels padded to
-whole blocks, level n + 1 after level n).
+block tiling of `tex_dec.cpp` (block w x h = 2^tex_blk_wl x 2^tex_blk_hl, blocks row-major, rows `pitch`
+blocks apart, levels where `tex_lvl_get` puts them).
 
 ### 10.2 Sampling
 
@@ -980,7 +987,7 @@ Interface contract (what the C model and RTL must keep):
   read early has the same bytes as one read on time. Prefetch may cross quads, prims and tiles of the segment.
 - Hits behind a miss may be served (hit-under-miss) and held until the earlier requests complete.
 - The cache drops lines only on TEX_INVAL (RAM space), PRELOAD/TLUT_LOAD (TMEM space), COPY (overlapping RAM
-  lines), EFB_RESET and SOFT_RESET, and by its own replacement.
+  lines of maps that do not fit their cache regions), EFB_RESET and SOFT_RESET, and by its own replacement.
 
 Parameters the texture study sweeps (TEXTURE_STUDY.md): queue depth, hits served per clock, lookahead distance,
 reorder window, cache size, line size (32 bytes is the natural size), ways, per-format line packing, memory

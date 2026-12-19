@@ -9,11 +9,14 @@
 //  GX_RASTER.md) , (*) : not measured
 //
 //source : the efb color in the BP_PE_CTRL format as r g b a 8 bit , or the z buffer when the format is z24
-//(the sdk switches BP_PE_CTRL to z24 around a z copy) , z as color : r = z 23-16 , g = 15-8 , b = 7-0 , a = 255
+//(the sdk switches BP_PE_CTRL to z24 around a z copy) , z as color : r = z 23-16 , g = 15-8 , b = 7-0 , a = 255 , the
+//efb's z words as they are (a z16 efb's sample words too , gx_efb.h) , then the color path below w/o y u v (measured)
 //color , in this order :
 //  vertical filter : ((prev (c0 + c1) + this (c2 + c3 + c4) + next (c5 + c6)) >> 6) & 511 , then at most 255 , on r g b ,
 //    the line above/below clamped to the rect when bit 0/1 is set (else the efb line ; outside the efb the nearest (*) ,
-//    undefined on a wii) ; 0 0 21 22 21 0 0 is the identity . alpha is not filtered
+//    undefined on a wii) ; 0 0 21 22 21 0 0 is the identity . alpha is not filtered . an odd h reads some stale lines
+//    (filt_lines , stale_col) . rgb565_z16 (measured) : the taps read (line , sample) (-1 , 1) (-1 , 2) (0 , 0) (0 , 1)
+//    (0 , 2) (+1 , 0) (+1 , 1) , the 264 lines (outside : the nearest (*)) , alpha 255
 //  gamma on r g b (round (255 (c / 255) ^ (1 / g)) tables)
 //  y u v (bt.601 studio range) : xfb , and the i formats w/o bit 3 (y in r)
 //  xfb : yuyv per pixel pair (y0 u y1 v bytes) , u v (left + 2 even + odd) >> 2 , left the pixel before the pair , the
@@ -31,13 +34,17 @@
 //(the block padding , xfb past w) takes what an earlier tile or copy left . odd source x : read from x & ~1 , grid
 //column min(w , 16) - 1 isn't stored (fit only) . z copies go through it the same way (*)
 //texture blocks : 4 bpp 8x8 , 8 bpp 8x4 , 16 bpp 4x4 , rgba8 4x4 as 32 bytes a r + 32 bytes g b , a row of blocks
-//every stride bytes , then tex_ram_written . formats , x : y or r :
+//every stride bytes , written in 16 pixel wide strips left to right , each strip's block rows top to bottom (a
+//stride narrower than a row : the last write stays , measured w/ 4 wide blocks , 8 wide (*)) , then
+//tex_ram_written . formats , x : y or r :
 //  0 x4 , 1 x8 , 2 a4x4 , 3 a8x8 , 4 rgb565 , 5 rgb5a3 , 6 rgba8 , 7 a8
-//  z (*) , bit 3 is the format's high bit , no filter , gamma , y , the box of the z rounded : 0 z4 , 1 8 z8 , 3 11 z16
-//  (r << 8 | g) , 6 z24x8 , 9 z8m , 10 z8l , 12 z16l (g << 8 | b) , others as color or not copies (warn once)
+//  z (measured) : bits 4-6 the same formats on (z 23-16 , 15-8 , 7-0 , 255) , bit 3 does nothing , no y u v (the sdk's
+//  z8 , z16 , z8m , z8l , z16l codes 1 3 9 10 12 are i8 , ia8 (ff:r) , i8 , ia4 (f:r) , rgb565)
 //clear (bit 11) : after the copy the source rect from x & ~1 , its width rounded up to a multiple of 4 , gets the clear
-//color (BP_PE_CTRL format , the color/alpha update bits of BP_BLEND apply) and the clear z (when BP_ZMODE update is
-//set) . an odd h clears a different shape at the bottom (sw_clear_row)
+//color (BP_PE_CTRL format , the color/alpha update bits of BP_BLEND apply) and the clear z when BP_ZMODE has the
+//test and update bits and the clear z passes the test (z off : none , measured) . an odd h clears a different shape
+//at the bottom , an odd y w/ an even h another one (sw_clear_row) . rgb565_z16 (measured) : on line pairs , both
+//lines get what the even line's old samples give (color , z per sample , gx_zcomp of the clear z)
 //fast path (not --gx-sw-generic) : the grid by lines , each efb line the copy reads decoded once (only the columns it
 //reads) , each source line filtered once (filt_row : filt for a run of x) ; gx_swfast_test checks it against the pixel
 //by pixel path
@@ -581,9 +588,14 @@ static bool c_z;
 static s32 c_x0, c_y0, c_x1, c_y1;//source rect , inclusive , x0 even (the rect's x & ~1)
 static bool c_odd;//the rect's x is odd
 static u32 c_wp, c_wc, c_wn;//filter weights
+static u32 c_f[7];//the coefficients (rgb565_z16)
 static bool c_ct, c_cb;
 static const u8* c_gt;//gamma table , 0 : none
-static bool warn_fmt;
+//odd h w/ a vertical filter (the stale line buffer) : on , the last 16 line tile's first row (from y) , the top clamp
+//w/ ts 0 , the last row's columns below from line c_sl at x + 4 (n even) , the width the rule sees (tex w , xfb pw) ,
+//an xfb copy
+static bool c_st, c_t0, c_sn, c_xfb;
+static s32 c_ts, c_sl, c_sw, c_n;
 
 static INLINE s32 clampi(s32 v, s32 lo, s32 hi)
 {
@@ -591,37 +603,79 @@ static INLINE s32 clampi(s32 v, s32 lo, s32 hi)
 	                            : v;
 }
 
-static INLINE u32 src_z(s32 x, s32 y)
+//the source words : the z ones in format z24 (read as rgb8)
+static INLINE const u32* src_w()
 {
-	return SW_EFB_Z[clampi(y, 0, SW_EFB_H - 1) * SW_EFB_W + clampi(x, 0, SW_EFB_W - 1)];
+	return c_z ? SW_EFB_Z : sw_efb;
 }
 
 static void src_c(s32 x, s32 y, u8 c[4])
 {
-	sw_efb_dec(c_fmt, sw_efb[clampi(y, 0, SW_EFB_H - 1) * SW_EFB_W + clampi(x, 0, SW_EFB_W - 1)], c);
+	sw_efb_dec(c_fmt, src_w()[clampi(y, 0, SW_EFB_H - 1) * SW_EFB_W + clampi(x, 0, SW_EFB_W - 1)], c);
+}
+
+//rgb565_z16 : the 3 samples of pixel (x , y) , r g b
+static void src_f2(s32 x, s32 y, u8 c[3][4])
+{
+	u32 v[3];
+	gx_f2_get(sw_efb + gx_f2_idx((u32)clampi(x, 0, SW_EFB_W - 1), (u32)clampi(y, 0, GX_F2_H - 1)), v);
+	for (u32 k = 0; k < 3; k++)
+		sw_efb_dec_i(SW_PF_RGB565, v[k], c[k]);
+}
+
+//the lines the vertical filter reads above / below line y . odd h (c_st) : the last tile's first row reads line y - 2
+//above w/ the bottom clamp (but the top clamp w/ ts 0) , w/ the top clamp and ts 0 the last row reads itself below
+static INLINE void filt_lines(s32 y, s32* yp, s32* yn)
+{
+	*yp = y - 1;
+	*yn = y + 1;
+	if (c_ct && *yp < c_y0)
+		*yp = c_y0;
+	if (c_cb && *yn > c_y1)
+		*yn = c_y1;
+	if (!c_st)
+		return;
+	if (y == c_y0 + c_ts && c_cb && !c_t0)
+		*yp = y - 2;
+	if (y == c_y1 && c_t0)
+		*yn = y;
+}
+
+//odd h , n even : column j (from x & ~1) of the last row reads below from line c_sl at x + 4 , j & 15 in 0 1 4 5 8 9 ,
+//the pair + 5 in the width . n 8 texture copies : pair 0 of a strip only for ts 0 , or ts 16 in strip 0
+static INLINE bool stale_col(s32 j)
+{
+	if (!c_sn || (j & 15) >= 10 || (j & 2) || (j & ~1) + 5 >= c_sw)
+		return false;
+	return c_n != 8 || (j & 15) >= 2 || c_xfb || c_ts == 0 || (c_ts == 16 && j < 16);
 }
 
 //one source pixel through the vertical filter
 static void filt(s32 x, s32 y, u8 c[4])
 {
-	if (c_z)
+	s32 yp, yn, xn = x;
+	filt_lines(y, &yp, &yn);
+	if (c_fmt == SW_PF_RGB565)
 	{
-		u32 z = src_z(x, y);
-		c[0] = (u8)(z >> 16);
-		c[1] = (u8)(z >> 8);
-		c[2] = (u8)z;
+		u8 sp[3][4], sc[3][4], sn[3][4];
+		src_f2(x, yp, sp);
+		src_f2(x, y, sc);
+		src_f2(x, yn, sn);
+		for (u32 i = 0; i < 3; i++)
+		{
+			u32 v = sp[1][i] * c_f[0] + sp[2][i] * c_f[1] + sc[0][i] * c_f[2] + sc[1][i] * c_f[3] + sc[2][i] * c_f[4] + sn[0][i] * c_f[5] + sn[1][i] * c_f[6];
+			v = (v >> 6) & 511;
+			c[i] = (u8)(v > 255 ? 255 : v);
+		}
 		c[3] = 255;
 		return;
 	}
-	s32 yp = y - 1, yn = y + 1;
-	if (c_ct && yp < c_y0)
-		yp = c_y0;
-	if (c_cb && yn > c_y1)
-		yn = c_y1;
+	if (y == c_y1 && stale_col(x - c_x0))
+		yn = c_sl, xn = x + 4;
 	u8 p[4], n[4];
 	src_c(x, yp, p);
 	src_c(x, y, c);
-	src_c(x, yn, n);
+	src_c(xn, yn, n);
 	for (u32 i = 0; i < 3; i++)
 	{
 		u32 v = ((p[i] * c_wp + c[i] * c_wc + n[i] * c_wn) >> 6) & 511;
@@ -655,7 +709,7 @@ static const u8 (*dec_line(s32 y))[4]
 	u8(*d)[4] = c_dec + y * SW_EFB_W;
 	if (c_lgen[y] != c_gen)
 	{
-		const u32* e = sw_efb + y * SW_EFB_W;
+		const u32* e = src_w() + y * SW_EFB_W;
 		switch (c_fmt)
 		{
 		case SW_PF_RGBA6:
@@ -679,27 +733,18 @@ static const u8 (*dec_line(s32 y))[4]
 //filt(xa + i , y , out[i]) for i < n
 static void filt_row(s32 xa, s32 y, u32 n, u8 (*out)[4])
 {
-	if (c_z)
+	if (c_fmt == SW_PF_RGB565)
 	{
-		const u32* zl = SW_EFB_Z + clampi(y, 0, SW_EFB_H - 1) * SW_EFB_W;
 		for (u32 i = 0; i < n; i++)
-		{
-			u32 z = zl[clampi(xa + (s32)i, 0, SW_EFB_W - 1)];
-			out[i][0] = (u8)(z >> 16);
-			out[i][1] = (u8)(z >> 8);
-			out[i][2] = (u8)z;
-			out[i][3] = 255;
-		}
+			filt(xa + (s32)i, y, out[i]);
 		return;
 	}
-	s32 yp = y - 1, yn = y + 1;
-	if (c_ct && yp < c_y0)
-		yp = c_y0;
-	if (c_cb && yn > c_y1)
-		yn = c_y1;
+	s32 yp, yn;
+	filt_lines(y, &yp, &yn);
 	const u8(*lp)[4] = dec_line(clampi(yp, 0, SW_EFB_H - 1));
 	const u8(*lc)[4] = dec_line(clampi(y, 0, SW_EFB_H - 1));
 	const u8(*ln)[4] = dec_line(clampi(yn, 0, SW_EFB_H - 1));
+	const u8(*ls)[4] = y == c_y1 && c_sn ? dec_line(clampi(c_sl, 0, SW_EFB_H - 1)) : 0;
 	//0 0 21 22 21 0 0 : (c 64) >> 6 = c
 	bool id = c_wp == 0 && c_wn == 0 && c_wc == 64;
 	for (u32 i = 0; i < n; i++)
@@ -708,9 +753,10 @@ static void filt_row(s32 xa, s32 y, u32 n, u8 (*out)[4])
 		memcpy(out[i], lc[x], 4);
 		if (id)
 			continue;
+		const u8* pn = ls && stale_col(xa + (s32)i - c_x0) ? ls[clampi(xa + (s32)i + 4, 0, SW_EFB_W - 1)] : ln[x];
 		for (u32 j = 0; j < 3; j++)
 		{
-			u32 v = ((lp[x][j] * c_wp + lc[x][j] * c_wc + ln[x][j] * c_wn) >> 6) & 511;
+			u32 v = ((lp[x][j] * c_wp + lc[x][j] * c_wc + pn[j] * c_wn) >> 6) & 511;
 			out[i][j] = (u8)(v > 255 ? 255 : v);
 		}
 	}
@@ -730,11 +776,23 @@ static void copy_setup(const gx_snap* st, u32 ctrl)
 	c_wp = (f0 & 63) + ((f0 >> 6) & 63);
 	c_wc = ((f0 >> 12) & 63) + ((f0 >> 18) & 63) + (f1 & 63);
 	c_wn = ((f1 >> 6) & 63) + ((f1 >> 12) & 63);
+	for (u32 i = 0; i < 7; i++)
+		c_f[i] = (i < 4 ? f0 >> (6 * i) : f1 >> (6 * (i - 4))) & 63;
 	c_ct = ctrl & 1;
 	c_cb = (ctrl >> 1) & 1;
 	u32 g = (ctrl >> 7) & 3;
 	c_gt = g == 0 ? 0 : g == 1 ? gamma17
 	                           : gamma22;
+	//odd h w/ a vertical filter : ts the last 16 line tile's first row , t its lines , n = (t + 1) / 2
+	s32 h = c_y1 - c_y0 + 1;
+	c_xfb = (ctrl >> 14) & 1;
+	c_st = !c_z && c_fmt != SW_PF_RGB565 && (h & 1) && (c_wp || c_wn);
+	c_ts = (h - 1) & ~15;
+	c_n = (h - c_ts + 1) >> 1;
+	c_t0 = c_ct && c_ts == 0;
+	c_sn = c_st && !c_t0 && !(c_n & 1);
+	c_sl = c_y0 + c_ts - (c_cb ? 2 : 1);
+	c_sw = 0;
 }
 
 static INLINE void gamma(u8 c[4])
@@ -817,6 +875,7 @@ static void xfb_row(s32 y, u32 pw, u8 (*o)[4])
 
 static void copy_xfb(const gx_snap* st, u32 ctrl)
 {
+	tex_xfb_copied();
 	const u32* bp = st->bp;
 	u32 dst = (bp[BP_COPY_DST] << 5) & GX_PA_MASK;
 	u32 stride = (bp[BP_COPY_STRIDE] & 0x3FF) << 5;
@@ -832,6 +891,7 @@ static void copy_xfb(const gx_snap* st, u32 ctrl)
 	u32 pw = (w + 1) & ~1u;
 	c_gw = (w + 15) & ~15u;
 	c_gh = h;
+	c_sw = (s32)pw;
 	if (!sw_generic)
 		dec_start(c_x0, c_x0 + (s32)pw - 1);
 	for (u32 y = 0; y < h; y++)
@@ -881,12 +941,12 @@ static void tex_row(bool inten, u32 y, u32 n, u8 (*o)[4])
 			filt(c_x0 + (s32)x, sy, o[x]);
 	else
 		filt_row(c_x0, sy, n, o);
-	if (!c_z && (c_gt || inten))
+	if (c_gt || inten)
 		for (u32 x = 0; x < n; x++)
 			tex_c(inten, o[x]);
 }
 
-//output pixel (ox , oy) from the grid : w/ bit 9 the box filter , (a + b + c + d) >> 2 , z : of the 24 bit z , rounded
+//output pixel (ox , oy) from the grid : w/ bit 9 the box filter , (a + b + c + d) >> 2 per byte (z too)
 static INLINE void tex_px(bool half, u32 ox, u32 oy, u8 c[4])
 {
 	if (!half)
@@ -895,19 +955,6 @@ static INLINE void tex_px(bool half, u32 ox, u32 oy, u8 c[4])
 		return;
 	}
 	const u8 *a = c_grid[oy * 2 * c_gw + ox * 2], *b = a + 4, *d = c_grid[(oy * 2 + 1) * c_gw + ox * 2], *e = d + 4;
-	if (c_z)
-	{
-		const u8* p[4] = { a, b, d, e };
-		u32 z = 2;
-		for (u32 i = 0; i < 4; i++)
-			z += (u32)p[i][0] << 16 | (u32)p[i][1] << 8 | p[i][2];
-		z >>= 2;
-		c[0] = (u8)(z >> 16);
-		c[1] = (u8)(z >> 8);
-		c[2] = (u8)z;
-		c[3] = 255;
-		return;
-	}
 	for (u32 i = 0; i < 4; i++)
 		c[i] = (u8)((a[i] + b[i] + d[i] + e[i]) >> 2);
 }
@@ -930,15 +977,6 @@ static void blk_px(u32 tf, u8* blk, u32 i, const u8 c[4])
 	case 7:
 		blk[i] = c[3];
 		break;
-	case 8:
-		blk[i] = c[0];
-		break;
-	case 9:
-		blk[i] = c[1];
-		break;
-	case 10:
-		blk[i] = c[2];
-		break;
 	case 6:
 		blk[i * 2] = c[3];
 		blk[i * 2 + 1] = c[0];
@@ -951,13 +989,9 @@ static void blk_px(u32 tf, u8* blk, u32 i, const u8 c[4])
 			v = (u32)c[3] << 8 | x;
 		else if (tf == 4)
 			v = (u32)(c[0] >> 3) << 11 | (u32)(c[1] >> 2) << 5 | (u32)(c[2] >> 3);
-		else if (tf == 5)
+		else
 			v = c[3] >= 0xE0 ? 0x8000 | (u32)(c[0] >> 3) << 10 | (u32)(c[1] >> 3) << 5 | (u32)(c[2] >> 3)
 			                 : (u32)(c[3] >> 5) << 12 | (u32)(c[0] >> 4) << 8 | (u32)(c[1] >> 4) << 4 | (u32)(c[2] >> 4);
-		else if (tf == 11)
-			v = (u32)c[0] << 8 | c[1];
-		else
-			v = (u32)c[1] << 8 | c[2];
 		blk[i * 2] = (u8)(v >> 8);
 		blk[i * 2 + 1] = (u8)v;
 		break;
@@ -970,11 +1004,7 @@ static void copy_tex(const gx_snap* st, u32 ctrl)
 	const u32* bp = st->bp;
 	u32 tf = (ctrl >> 4) & 7;
 	bool inten = !c_z && tf <= 3 && !((ctrl >> 3) & 1);
-	if (c_z)
-		tf |= ctrl & 8;
 	bool half = (ctrl >> 9) & 1;
-	if (c_z && tf == 3)
-		tf = 11;
 	u32 bw, bh, bpp;
 	switch (tf)
 	{
@@ -984,26 +1014,14 @@ static void copy_tex(const gx_snap* st, u32 ctrl)
 	case 1:
 	case 2:
 	case 7:
-	case 8:
-	case 9:
-	case 10:
 		bw = 8, bh = 4, bpp = 8;
-		break;
-	case 3:
-	case 4:
-	case 5:
-	case 11:
-	case 12:
-		bw = 4, bh = 4, bpp = 16;
 		break;
 	case 6:
 		bw = 4, bh = 4, bpp = 32;
 		break;
 	default:
-		if (!warn_fmt)
-			printf("gx sw: efb copy to texture format %u , not a copy format\n", tf);
-		warn_fmt = true;
-		return;
+		bw = 4, bh = 4, bpp = 16;
+		break;
 	}
 	u32 dst = (bp[BP_COPY_DST] << 5) & GX_PA_MASK;
 	u32 stride = (bp[BP_COPY_STRIDE] & 0x3FF) << 5;
@@ -1016,33 +1034,62 @@ static void copy_tex(const gx_snap* st, u32 ctrl)
 	c_gh = nby * bh << half;
 	w = w < c_gw ? w : c_gw;
 	h = h < c_gh ? h : c_gh;
+	c_sw = (s32)w;
 	if (!sw_generic)
 		dec_start(c_x0, c_x0 + (s32)w - 1);
 	for (u32 y = 0; y < h; y++)
 		tex_row(inten, y, w, &c_grid[y * c_gw]);
 	ring_walk(w, h, c_odd);
-	for (u32 by = 0; by < nby; by++)
+	//the rows in ram (it stops at the first one outside) , written in 16 pixel wide strips , each top to bottom : a
+	//stride narrower than a row leaves the last strip's bytes
+	u32 nr = 0, ns = bw < 16 ? 16 / bw : 1;
+	while (nr < nby && gx_ram_ok(dst + nr * stride, nbx * bsz))
+		nr++;
+	for (u32 sx = 0; sx < nbx; sx += ns)
+		for (u32 by = 0; by < nr; by++)
+			for (u32 bx = sx; bx < sx + ns && bx < nbx; bx++)
+			{
+				u8 blk[64];
+				memset(blk, 0, sizeof(blk));
+				for (u32 py = 0; py < bh; py++)
+					for (u32 px = 0; px < bw; px++)
+					{
+						u8 c[4];
+						tex_px(half, bx * bw + px, by * bh + py, c);
+						blk_px(tf, blk, py * bw + px, c);
+					}
+				u32 pa = dst + by * stride + bx * bsz;
+				for (u32 i = 0; i < bsz; i++)
+					g_w8(pa + i, blk[i]);
+			}
+	for (u32 by = 0; by < nr; by++)
 	{
-		u32 row = dst + by * stride;
-		if (!gx_ram_ok(row, nbx * bsz))
-			return;
-		for (u32 bx = 0; bx < nbx; bx++)
-		{
-			u8 blk[64];
-			memset(blk, 0, sizeof(blk));
-			for (u32 py = 0; py < bh; py++)
-				for (u32 px = 0; px < bw; px++)
-				{
-					u8 c[4];
-					tex_px(half, bx * bw + px, by * bh + py, c);
-					blk_px(tf, blk, py * bw + px, c);
-				}
-			u32 pa = row + bx * bsz;
-			for (u32 i = 0; i < bsz; i++)
-				g_w8(pa + i, blk[i]);
-		}
-		tex_ram_written(row, nbx * bsz);
-		gmem_dirty(row, nbx * bsz);
+		tex_ram_written(dst + by * stride, nbx * bsz);
+		gmem_dirty(dst + by * stride, nbx * bsz);
+	}
+}
+
+//the z test of the clear (BP_ZMODE , sw_pe.cpp's)
+static INLINE bool clr_ztest(u32 f, u32 z, u32 o)
+{
+	switch (f)
+	{
+	case 0:
+		return false;
+	case 1:
+		return z < o;
+	case 2:
+		return z == o;
+	case 3:
+		return z <= o;
+	case 4:
+		return z > o;
+	case 5:
+		return z != o;
+	case 6:
+		return z >= o;
+	default:
+		return true;
 	}
 }
 
@@ -1057,15 +1104,57 @@ static void copy_clear(const gx_snap* st)
 	                                                             : 0xFFFFFF;
 	u32 am = fmt == SW_PF_RGBA6 ? 0x3F : 0;
 	u32 wm = (((bm >> 3) & 1) ? cm : 0) | (((bm >> 4) & 1) ? am : 0);
-	bool zw = (bp[BP_ZMODE] >> 4) & 1;
-	u32 zv = bp[BP_CLEAR_Z] & (fmt == SW_PF_RGB565 ? 0xFFFF00 : 0xFFFFFF);
-	//from x & ~1 , ((w - 1) | 3) + 1 wide , odd h : sw_clear_row
+	//the z : w/ the test and update bits , where it passes
+	u32 zm = bp[BP_ZMODE], zfn = (zm >> 1) & 7;
+	bool zw = (zm & 1) && ((zm >> 4) & 1);
+	bool f2 = fmt == SW_PF_RGB565;
+	u32 zv = f2 ? gx_zcomp((bp[BP_PE_CTRL] >> 3) & 7, bp[BP_CLEAR_Z]) : bp[BP_CLEAR_Z] & 0xFFFFFF;
+	//from x & ~1 , ((w - 1) | 3) + 1 wide , odd h / odd y : sw_clear_row
 	s32 x0 = c_x0 & ~1, x1 = x0 + ((c_x1 - c_x0) | 3), h = c_y1 - c_y0 + 1;
 	bool cb = (bp[BP_COPY] >> 1) & 1;
 	x1 = x1 < SW_EFB_W - 1 ? x1 : SW_EFB_W - 1;
-	for (s32 y = c_y0; y <= c_y1 + (h & 1) && y < SW_EFB_H; y++)
+	s32 ye = c_y1 + (h & 1);
+	if (f2)
 	{
-		u32 rc = sw_clear_row((u32)(y - c_y0), (u32)h, cb);
+		//line pairs : the even line's old samples -> both
+		for (s32 y = c_y0 & ~1; y <= ye && y < GX_F2_H; y += 2)
+		{
+			u32 r0 = y >= c_y0 ? sw_clear_row(y - c_y0, (u32)h, cb, false) : 0, r1 = sw_clear_row(y + 1 - c_y0, (u32)h, cb, false);
+			if (y + 1 > ye)
+				r1 = 0;
+			if (!r0 && !r1)
+				continue;
+			for (s32 x = x0; x <= x1; x++)
+			{
+				bool w0 = r0 == 1 || (r0 > 1 && (u32)((x - x0) >> 1 & 1) == r0 - 2);
+				bool w1 = r1 == 1 || (r1 > 1 && (u32)((x - x0) >> 1 & 1) == r1 - 2);
+				if (!w0 && !w1)
+					continue;
+				u32 sc[3], sz[3];
+				u32 *ec = sw_efb + gx_f2_idx((u32)x, (u32)y), *ez = SW_EFB_Z + gx_f2_idx((u32)x, (u32)y);
+				gx_f2_get(ec, sc);
+				gx_f2_get(ez, sz);
+				for (u32 k = 0; k < 3; k++)
+				{
+					sc[k] = (sc[k] & ~wm) | (cv & wm);
+					if (zw && clr_ztest(zfn, zv, sz[k]))
+						sz[k] = zv;
+				}
+				for (u32 l = 0; l < 2; l++)
+					if (l ? w1 : w0)
+					{
+						gx_f2_set(sw_efb + gx_f2_idx((u32)x, (u32)(y + (s32)l)), sc);
+						gx_f2_set(SW_EFB_Z + gx_f2_idx((u32)x, (u32)(y + (s32)l)), sz);
+					}
+			}
+		}
+		return;
+	}
+	//odd y : from the row above (h 2 , the bottom clamp) to the one below
+	s32 oy = c_y0 & 1;
+	for (s32 y = c_y0 - oy; y <= c_y1 + ((h & 1) | oy) && y < SW_EFB_H; y++)
+	{
+		u32 rc = sw_clear_row(y - c_y0, (u32)h, cb, oy != 0);
 		if (!rc)
 			continue;
 		for (s32 x = x0; x <= x1; x++)
@@ -1074,7 +1163,7 @@ static void copy_clear(const gx_snap* st)
 				continue;
 			u32 i = (u32)(y * SW_EFB_W + x);
 			sw_efb[i] = (sw_efb[i] & ~wm) | (cv & wm);
-			if (zw)
+			if (zw && clr_ztest(zfn, zv, SW_EFB_Z[i]))
 				SW_EFB_Z[i] = zv;
 		}
 	}

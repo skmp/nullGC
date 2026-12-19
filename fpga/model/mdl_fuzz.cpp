@@ -69,6 +69,7 @@ static void fuzz_tex(mdl* m, tex_ctx* tx, u32 iters)
 			st.bp[BP_TX(BP_TX_IMAGE3, n)] = pa >> 5;
 			st.bp[BP_TX(BP_TX_TLUT, n)] = rn(0x400) | rn(4) << 10;
 		}
+		st.bp[BP_FIELD_MODE] = rn(4);
 		st.seq = it + 1;
 		tex_setup(tx, &st);
 		mdl_map mp[8];
@@ -492,7 +493,7 @@ static void fuzz_pe(mdl* m, u32 iters)
 	{
 		gx_snap st;
 		memset(&st, 0, sizeof(st));
-		u32 fmt = rn(3);
+		u32 fmt = rn(2);//rgb565_z16 is not modelled (mdl_copy.cpp)
 		st.bp[BP_PE_CTRL] = fmt;
 		st.bp[BP_ZMODE] = 0;
 		st.bp[BP_BLEND] = rnd() & 0xFFFF;
@@ -761,9 +762,9 @@ static void fuzz_copy(mdl* m, u32 iters)
 			st.bp[BP_COPY_FILTER0] = 21 << 12 | 22 << 18;
 			st.bp[BP_COPY_FILTER1] = 21;
 		}
-		st.bp[BP_PE_CTRL] = rn(4);
+		st.bp[BP_PE_CTRL] = rn(3) == 2 ? 3 : rn(2);
 		st.bp[BP_BLEND] = rnd() & 0x18;
-		st.bp[BP_ZMODE] = rnd() & 0x10;
+		st.bp[BP_ZMODE] = rnd() & 0x1F;
 		st.bp[BP_COPY] = rnd() & 0x1CFFB;
 		if (!rn(4))//field mode
 			st.bp[BP_COPY] |= rn(4) << 12;

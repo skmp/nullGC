@@ -22,7 +22,8 @@ struct gx_vtx
 	u8 clr[2][4];//r , g , b , a , 0-255 (rgb formats : a = 255)
 	u8 pnmtx;//pos/nrm matrix index (0-63 , in rows of XF_POS_MTX)
 	u8 texmtx[8];//texcoord matrix index (0-63)
-	u8 pad[3];
+	u8 skip;//position index all ones : the vertex is skipped (the cp drops it before the xf)
+	u8 pad[2];
 };
 
 //screen space vertex , what the xf hands to the rasterizer
@@ -77,6 +78,7 @@ struct gx_quad
 {
 	s32 x, y;//efb coordinates of pixel 0 , both even
 	u32 mask;//covered pixels , bit i
+	u32 sm;//rgb565_z16 w/ multisampling : covered samples , bit 3 i + k
 	u32 z[4];//24 bit , interpolated window z (clamped)
 	u32 zf[6];//z for the fog (setup/fog.h , gx_fz_set) , only used w/ fog
 	s32 clr[2][4][4];//[chan][pixel][r g b a] , 0-255 (rasterized lit colors)

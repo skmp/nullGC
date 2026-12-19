@@ -235,7 +235,8 @@ def decode(c, s):
     if m:
         fmt = bits(a, 10, 3)
         cs = comp_size(fmt)
-        frac = {1: 6, 2: 14}.get(cs, 0)
+        # s8 6 / s16 14 fraction bits , u8 / u16 unscaled (measured on a wii , r3 cp)
+        frac = {1: 6, 3: 14}.get(fmt, 0)
         nbt = bits(a, 9, 1)
         if m != 1 and nbt and bits(a, 31, 1):
             ixs = [index(m) for _ in range(3)]

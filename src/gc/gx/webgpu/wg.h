@@ -64,7 +64,10 @@
 #define WG_OUT_BYTES (4 << 20)
 #define WG_OUT_RING WG_OUT_BYTES
 #define WG_OUT_GRID (WG_OUT_RING + 2048)
-#define WG_OUT_ALL (WG_OUT_GRID + (4 << 20))
+//the bounding box (wgsl/pe.wgsl pe_bbox) : l r t b , then those of the pixels counted since the last fold , per tile
+#define WG_OUT_BB (WG_OUT_GRID + (4 << 20))
+#define WG_OUT_BB_WORDS (4 + GX_TILES * 4)
+#define WG_OUT_ALL (WG_OUT_BB + WG_OUT_BB_WORDS * 4)
 //params : 64 words
 #define WG_PRM_WORDS 64
 
@@ -111,6 +114,7 @@ void wg_tex_term();
 void wg_tex_state(const gx_snap* st, u32* aux);
 void wg_tex_op(const gx_snap* st, u32 reg);//BP_PRELOAD , BP_TLUT_LOAD , BP_TEX_INVAL
 void wg_tc_ram_written(u32 pa, u32 n);//an efb copy wrote guest ram
+void wg_tc_xfb_copied();//an xfb copy : drops the slots wg_tc_ram_written kept
 //copy : BP_COPY (draws flushed) , results in guest ram (wg_out_to_ram) + tc before it returns
 bool wg_copy_init();
 void wg_copy_term();

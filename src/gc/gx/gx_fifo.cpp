@@ -20,12 +20,13 @@
 
 //sh.status bits
 #define GXS_BP 1//stopped at the breakpoint
-#define GXS_OVF 2//dist > hiwm (--gx-watermarks)
-#define GXS_UNF 4//dist < lowm (--gx-watermarks)
+#define GXS_OVF 2//dist > hiwm , sticky until CP_CLEAR
+#define GXS_UNF 4//dist < lowm , sticky until CP_CLEAR
 #define GXS_DRAW 8//a draw is half way (vertices missing)
+#define GXS_STALL 16//a command (or vertex) is fetched up to wptr but not all there
 
-#define FIFO_ADDR 0x03FFFFE0
-#define FIFO_PTR 0x03FFFFFF
+//the fifo regs : 32 byte aligned , 29 bit (measured , wii) or 26 (pi.h) , dist is kept unmasked (it wraps w/ the u32) and read masked
+#define FIFO_ADDR PI_FIFO_ADDR
 //the consumer publishes rptr/dist at least every this many bytes
 #define PUBLISH_BYTES 1024
 //rings smaller than this never block the producer (a command could be bigger than the room left)
@@ -50,9 +51,13 @@ static bool gx_inline;
 static bool gx_running;
 static u32 spin_us;//0 : no spin (one usable host cpu)
 
-//consumer side , gx thread (or the cpu thread inline)
-static u32 rd;//read pointer , published as sh.rptr
-static u32 pend;//bytes executed , not yet taken off sh.dist
+//consumer side , gx thread (or the cpu thread inline) , loaded from sh.xrd / sh.rptr at each drain
+//the cp fetches 32 byte lines up to wptr (sh.rptr , dist - 32 each) and executes from its buffer (sh.xrd) : a command
+//that isn't all there is fetched anyway , the cpu sees rptr == wptr (sr rd idle) w/ cmd idle clear
+static u32 rd;//execute pointer
+static u32 fp;//fetch pointer , rd rounded up to a line , up to wptr when stalled
+static u32 pend;//bytes fetched , not yet taken off sh.dist
+static u32 xmoved;//bytes executed since the last publish
 static bool draw_flag;
 
 static bool warn_ring, warn_ovf, warn_rptr;
@@ -103,35 +108,48 @@ static void status_set(u32 bits, bool on)
 		__atomic_fetch_and(&sh.status, ~bits, __ATOMIC_ACQ_REL);
 }
 
-//--gx-watermarks : levels of dist against hi/lo , both sides update them when dist moves
-static void wm_update(u32 d)
+static INLINE u32 dist_rd()
 {
-	if (!gc_cfg.gx_watermarks)
-		return;
-	u32 s = ld(&sh.status);
-	bool ovf = d > sh.hiwm;
-	bool unf = d < sh.lowm;
-	if (ovf != !!(s & GXS_OVF))
-		status_set(GXS_OVF, ovf);
-	if (unf != !!(s & GXS_UNF))
-		status_set(GXS_UNF, unf);
-	if (ovf != !!(s & GXS_OVF) || unf != !!(s & GXS_UNF))
-		cp_irq_update();
+	return ld(&sh.dist) & FIFO_ADDR;
 }
 
-//the consumer could make progress now
+static INLINE bool in_ring(u32 a)
+{
+	return a >= sh.base && a < sh.base + sh.size;
+}
+
+//watermarks (measured , wii) : ovf while dist > hi , unf while dist < lo (unsigned , strict) , sticky : set here ,
+//cleared only by CP_CLEAR (set again at once if it still holds) , both sides call it when dist moves . ovf : false
+//when dist only went down w/o a wrap (the consumer's fetches) , a dist that high was checked when it went up , and
+//the threaded consumer's way down depends on the host's timing
+static void wm_update(u32 d, bool ovf = true)
+{
+	u32 b = 0;
+	if (ovf && d > sh.hiwm)
+		b |= GXS_OVF;
+	if (d < sh.lowm)
+		b |= GXS_UNF;
+	if (b & ~ld(&sh.status))
+	{
+		status_set(b, true);
+		cp_irq_update();
+	}
+}
+
+//the consumer could make progress now : the cp reads while rptr != wptr , dist plays no part (measured)
+//a stalled command waits for wptr to move past what was fetched
 static bool can_run()
 {
 	if (!(sh.cr & CP_CR_RD_EN) || !sh.size)
 		return false;
-	if (ld(&sh.status) & GXS_BP)
+	u32 s = ld(&sh.status);
+	if (s & GXS_BP)
 		return false;
-	//a read pointer outside the ring : gx_drain won't read (warns)
-	u32 r = ld(&sh.rptr);
-	if (r < sh.base || r >= sh.base + sh.size)
+	//pointers outside the ring : gx_drain won't read (warns)
+	u32 x = ld(&sh.xrd), w = ld_sc(&sh.wptr);
+	if (!in_ring(x) || !in_ring(w) || x == w)
 		return false;
-	u32 d = ld_sc(&sh.dist);
-	return d != 0 && d != ld(&sh.stall);
+	return !(s & GXS_STALL) || ld(&sh.rptr) != w;
 }
 
 static void wake_cpu()
@@ -141,18 +159,38 @@ static void wake_cpu()
 	plat_mutex_unlock(gx_mtx);
 }
 
-//executed bytes off dist , rptr out
+//fetched bytes off dist , rptr / xrd out
 static void publish()
 {
-	if (!pend)
+	if (!pend && !xmoved)
 		return;
-	st(&sh.rptr, rd);
-	u32 d = __atomic_sub_fetch(&sh.dist, pend, __ATOMIC_SEQ_CST);
-	pend = 0;
-	wm_update(d);
+	st(&sh.xrd, rd);
+	xmoved = 0;
+	if (pend)
+	{
+		st(&sh.rptr, fp);
+		u32 d0 = __atomic_fetch_sub(&sh.dist, pend, __ATOMIC_SEQ_CST);
+		bool wrap = (d0 & FIFO_ADDR) < pend;
+		u32 d = d0 - pend;
+		pend = 0;
+		wm_update(d & FIFO_ADDR, wrap);
+	}
 	//idle waits are woken by the consumer loop , once
 	if (!gx_inline && ld_sc(&sh.cpu_waiting) == CPUW_ROOM)
 		wake_cpu();
+}
+
+//forward distance from a to b in the ring (both in it)
+static INLINE u32 ring_dist(u32 a, u32 b)
+{
+	return b >= a ? b - a : b + sh.size - a;
+}
+
+//the fetch pointer to t (ahead of it in the ring) , the bytes on the way off dist at the next publish
+static void fetch_to(u32 t)
+{
+	pend += ring_dist(fp, t);
+	fp = t;
 }
 
 static void bp_hit()
@@ -161,12 +199,12 @@ static void bp_hit()
 	cp_irq_update();
 }
 
-//forward distance from the read pointer to a in the ring , ~0 if a is outside
+//forward distance from the execute pointer to a in the ring , ~0 if a is outside
 static u32 ring_to(u32 a)
 {
-	if (a < sh.base || a >= sh.base + sh.size)
+	if (!in_ring(a))
 		return ~0u;
-	return a >= rd ? a - rd : a + sh.size - rd;
+	return ring_dist(rd, a);
 }
 
 //bytes at [rd+off , rd+off+n) , in place or through the bounce buffer
@@ -214,26 +252,27 @@ static bool gx_drain_run()
 {
 	if (!sh.size || !(sh.cr & CP_CR_RD_EN))
 		return false;
-	rd = ld(&sh.rptr);
-	if (rd < sh.base || rd >= sh.base + sh.size)
+	rd = ld(&sh.xrd);
+	fp = ld(&sh.rptr);
+	if (!in_ring(rd) || !in_ring(fp))
 	{
 		if (!warn_rptr)
-			printf("gx: cp read pointer 0x%08X outside the fifo [0x%08X , 0x%08X) , not reading\n", rd, sh.base, sh.base + sh.size);
+			printf("gx: cp read pointer 0x%08X outside the fifo [0x%08X , 0x%08X) , not reading\n", fp, sh.base, sh.base + sh.size);
 		warn_rptr = true;
 		return false;
 	}
 	bool any = false;
+	bool stall = (ld(&sh.status) & GXS_STALL) != 0;
 	for (;;)
 	{
 		if (ld(&sh.park) || ld(&sh.stop))
 			break;
 		if (ld(&sh.status) & GXS_BP)
 			break;
-		//dist >= pend , only publish takes bytes off it
-		u32 avail = ld(&sh.dist) - pend;
-		if (avail > sh.size)
-			avail = sh.size;
-		if (!avail)
+		//up to the write pointer , w/ nothing new a stalled command stays stalled
+		u32 w = ld_sc(&sh.wptr);
+		u32 avail = ring_to(w);
+		if (avail == ~0u || !avail || (stall && fp == w))
 			break;
 
 		gx_src src;
@@ -266,18 +305,28 @@ static bool gx_drain_run()
 		}
 		if (!n)
 		{
-			//out of bytes mid command : sleep until dist moves
-			publish();
-			st(&sh.stall, avail);
+			//out of bytes mid command : fetched up to wptr , sleep until it moves
+			fetch_to(w);
+			if (!stall)
+				status_set(GXS_STALL, true);
+			stall = true;
 			break;
 		}
 		any = true;
-		if (ld(&sh.stall))
-			st(&sh.stall, 0);
+		if (stall)
+			status_set(GXS_STALL, false);
+		stall = false;
+		u32 a = ring_dist(rd, fp);
 		rd += n;
 		if (rd >= sh.base + sh.size)
 			rd -= sh.size;
-		pend += n;
+		xmoved += n;
+		//the line w/ the last byte executed is fetched
+		if (n > a)
+		{
+			u32 l = (rd + 31) & ~31u;
+			fetch_to(l >= sh.base + sh.size ? sh.base : l);
+		}
 		//a command that started before the breakpoint and ran over it
 		if (tobp != ~0u && n >= tobp)
 		{
@@ -285,7 +334,7 @@ static bool gx_drain_run()
 			bp_hit();
 			break;
 		}
-		if (pend >= PUBLISH_BYTES || (!gx_inline && ld(&sh.cpu_waiting) == CPUW_ROOM))
+		if (xmoved >= PUBLISH_BYTES || (!gx_inline && ld(&sh.cpu_waiting) == CPUW_ROOM))
 			publish();
 	}
 	publish();
@@ -337,16 +386,16 @@ static u32 gx_thread(void* param)
 		//nothing to do : spins unlocked (the cpu can sync/park) w/o announcing sleep , so the producer
 		//doesn't ring , until dist moves or an unpark (atomics only , the config is read under the lock) .
 		//both are read before can_run looks : a burst or a park/unpark in between ends the spin at once
-		u32 d = ld_sc(&sh.dist);
+		u32 d = ld_sc(&sh.wptr);
 		u32 k = ld_sc(&sh.kick);
 		if (spin_us && !ld(&sh.stop) && (ld(&sh.park) || !can_run()))
 		{
 			plat_mutex_unlock(gx_mtx);
-			SPIN_WHILE(ld(&sh.dist) == d && ld(&sh.kick) == k && !ld(&sh.park) && !ld(&sh.stop));
+			SPIN_WHILE(ld(&sh.wptr) == d && ld(&sh.kick) == k && !ld(&sh.park) && !ld(&sh.stop));
 			plat_mutex_lock(gx_mtx);
 		}
-		//doorbell : sleeping is announced before the last look at dist , the producer looks at
-		//sleeping after moving dist (both seq_cst) , so one of them sees the other
+		//doorbell : sleeping is announced before the last look at wptr , the producer looks at
+		//sleeping after moving wptr (both seq_cst) , so one of them sees the other
 		for (;;)
 		{
 			if (ld(&sh.stop))
@@ -407,17 +456,28 @@ void gx_stop()
 
 //cpu side
 
+//room for a burst : it must not reach where the consumer executes (a burst that brings wptr onto rptr makes the
+//whole ring look empty to the hw cp , measured) . outside the ring : nothing to protect
+static bool ring_room()
+{
+	u32 w = ld_sc(&sh.wptr), x = ld_sc(&sh.xrd);
+	if (!in_ring(w) || !in_ring(x))
+		return true;
+	return ring_dist(x, w) + GP_BURST < sh.size;
+}
+
+//the hw has no back pressure (a full ring is overwritten , measured) , but its gp drains while the cpu works : the
+//wait here stands for that time , only while the consumer can make progress
 void gx_fifo_reserve()
 {
 	if (!(sh.cr & CP_CR_LINK) || !sh.size)
 		return;
 	for (;;)
 	{
-		u32 d = ld_sc(&sh.dist);
-		if (d + GP_BURST <= sh.size)
+		if (ring_room())
 			return;
 		//nothing will free room : the hw would overwrite unread commands too
-		if (!(sh.cr & CP_CR_RD_EN) || (ld(&sh.status) & GXS_BP) || sh.size < RING_MIN_BLOCK || d == ld(&sh.stall) || (!gx_inline && !gx_running))
+		if (!(sh.cr & CP_CR_RD_EN) || (ld(&sh.status) & GXS_BP) || sh.size < RING_MIN_BLOCK || !can_run() || (!gx_inline && !gx_running))
 			break;
 		if (gx_inline)
 		{
@@ -425,19 +485,20 @@ void gx_fifo_reserve()
 				break;
 			continue;
 		}
-		SPIN_WHILE(ld(&sh.dist) + GP_BURST > sh.size && can_run());
+		SPIN_WHILE(!ring_room() && can_run());
 		plat_mutex_lock(gx_mtx);
 		st_sc(&sh.cpu_waiting, CPUW_ROOM);
-		d = ld_sc(&sh.dist);
-		if (d + GP_BURST > sh.size && can_run())
+		if (!ring_room() && can_run())
 			plat_cond_wait(cpu_cv, gx_mtx);
 		st(&sh.cpu_waiting, 0);
 		plat_mutex_unlock(gx_mtx);
 	}
 	if (!warn_ovf)
-		printf("gx: cp fifo overflow , the gather pipe overwrites unread commands (dist %u , size %u)\n", ld(&sh.dist), sh.size);
+		printf("gx: cp fifo overflow , the gather pipe overwrites unread commands (dist 0x%X , size 0x%X)\n", dist_rd(), sh.size);
 	warn_ovf = true;
 }
+
+static void idle_wait();
 
 void gx_fifo_written()
 {
@@ -450,11 +511,19 @@ void gx_fifo_written()
 		warn_ring = true;
 		return;
 	}
+	//threaded : a burst that would go over hi waits for the consumer first , so ovf sees what inline mode sees (dist
+	//after the drain at the last burst + 32) , not how far behind the gx thread is
+	if (!gx_inline && gx_running && ((ld(&sh.dist) + GP_BURST) & FIFO_ADDR) > sh.hiwm && can_run())
+	{
+		idle_wait();
+		plat_mutex_unlock(gx_mtx);
+	}
+	//only the burst at end wraps (end inclusive) , dist + 32 whatever it was (FIFO_ADDR wide , wraps , measured)
 	u32 w = sh.wptr;
-	w = (w >= sh.end || w < sh.base) ? sh.base : w + GP_BURST;
-	st(&sh.wptr, w);
+	w = w == sh.end ? sh.base : (w + GP_BURST) & FIFO_ADDR;
+	st_sc(&sh.wptr, w);
 	u32 d = __atomic_add_fetch(&sh.dist, GP_BURST, __ATOMIC_SEQ_CST);
-	wm_update(d);
+	wm_update(d & FIFO_ADDR);
 	if (gx_inline)
 	{
 		gx_drain();
@@ -468,10 +537,11 @@ void gx_fifo_written()
 	}
 }
 
+//rd idle : rptr == wptr (not dist == 0 , measured , dist is a plain register) ; cmd idle : not inside a command (a draw
+//waiting for vertices , a command fetched but not all there) , read enabled or not
 u16 gx_cp_sr()
 {
 	u32 s = ld(&sh.status);
-	u32 d = ld(&sh.dist);
 	u16 sr = 0;
 	if (s & GXS_OVF)
 		sr |= CP_SR_OVF;
@@ -479,10 +549,9 @@ u16 gx_cp_sr()
 		sr |= CP_SR_UNF;
 	if (s & GXS_BP)
 		sr |= CP_SR_BP;
-	bool rd_idle = !(sh.cr & CP_CR_RD_EN) || (s & GXS_BP) || d == 0;
-	if (rd_idle)
+	if (ld(&sh.rptr) == ld(&sh.wptr))
 		sr |= CP_SR_RD_IDLE;
-	if (rd_idle && !(s & GXS_DRAW))
+	if (!(s & (GXS_DRAW | GXS_STALL)))
 		sr |= CP_SR_CMD_IDLE;
 	return sr;
 }
@@ -497,7 +566,7 @@ u32 gx_cp_wptr()
 }
 u32 gx_cp_dist()
 {
-	return ld(&sh.dist);
+	return dist_rd();
 }
 
 //the consumer has work or is in a drain
@@ -555,34 +624,26 @@ void gx_cfg_changed(u32 ptr)
 	sh.size = 0;
 	if (sh.end >= sh.base && sh.end + 32 <= RAM_SIZE)
 		sh.size = sh.end + 32 - sh.base;
-	sh.hiwm = c->fifo[CP_F_HIWM] & FIFO_PTR;
-	sh.lowm = c->fifo[CP_F_LOWM] & FIFO_PTR;
+	sh.hiwm = c->fifo[CP_F_HIWM] & FIFO_ADDR;
+	sh.lowm = c->fifo[CP_F_LOWM] & FIFO_ADDR;
 	sh.bp = c->fifo[CP_F_BP] & FIFO_ADDR;
 	sh.cr = c->cr;
-	if (ptr == CP_F_WPTR || ptr == CP_F_RPTR)
+	//pointer writes don't touch dist (measured) . a new rptr drops a command fetched but not all there
+	if (ptr == CP_F_WPTR)
+		st_sc(&sh.wptr, c->fifo[CP_F_WPTR] & FIFO_ADDR);
+	else if (ptr == CP_F_RPTR)
 	{
-		u32 w = c->fifo[CP_F_WPTR] & FIFO_PTR;
-		u32 r = c->fifo[CP_F_RPTR] & FIFO_PTR;
-		if (ptr == CP_F_WPTR)
-			st(&sh.wptr, w);
-		else
-			st(&sh.rptr, r);
-		w = ld(&sh.wptr);
-		r = ld(&sh.rptr);
-		//the distance follows the pointers , a CP_F_DIST write after them wins
-		u32 d = 0;
-		if (sh.size)
-			d = w >= r ? w - r : w + sh.size - r;
-		st(&sh.dist, d);
+		u32 r = c->fifo[CP_F_RPTR] & FIFO_ADDR;
+		st(&sh.rptr, r);
+		st(&sh.xrd, r);
+		status_set(GXS_STALL, false);
 	}
 	else if (ptr == CP_F_DIST)
-		st(&sh.dist, c->fifo[CP_F_DIST] & FIFO_PTR);
-	st(&sh.stall, 0);
+		st(&sh.dist, c->fifo[CP_F_DIST] & FIFO_ADDR);
 	warn_rptr = false;
 	if (!(sh.cr & CP_CR_BP_EN) || sh.bp != bp_old)
 		status_set(GXS_BP, false);
-	if (gc_cfg.gx_watermarks)
-		wm_update(ld(&sh.dist));
+	wm_update(dist_rd());
 	cp_irq_update();
 }
 
@@ -596,6 +657,8 @@ void gx_cp_clear(u16 bits)
 	if (b)
 	{
 		status_set(b, false);
+		//a condition that still holds sets its bit again at once (measured)
+		wm_update(dist_rd());
 		cp_irq_update();
 	}
 }
@@ -636,18 +699,23 @@ void gx_fifo_abort()
 	gx_park();
 	gx_cp_abort();
 	draw_flag = false;
-	status_set(GXS_DRAW, false);
-	st(&sh.stall, 0);
+	//what was fetched of a command is dropped , rptr / dist stay
+	st(&sh.xrd, ld(&sh.rptr));
+	status_set(GXS_DRAW | GXS_STALL, false);
 	gx_unpark();
 }
 
 //aperture : x << 2 | y << 12 , bit 22 the z buffer , be lanes for 8/16 bit accesses
+//a z word reads 0x3F800000 | z >> 1 unless PE_AR_ZRAW (measured on a wii , 32 bit reads)
 u32 gx_efb_read(u32 addr, u32 sz)
 {
 	gx_sync();
 	if (gx_prf)
 		gx_prf_efb(false);
-	u32 v = gx_be->peek((addr >> 2) & 0x3FF, (addr >> 12) & 0x3FF, (addr >> 22) & 1);
+	bool z = (addr >> 22) & 1;
+	u32 v = gx_be->peek((addr >> 2) & 0x3FF, (addr >> 12) & 0x3FF, z);
+	if (z && !(gc_ctx()->pe.cfg[4] & PE_AR_ZRAW))
+		v = 0x3F800000 | (v & 0xFFFFFF) >> 1;
 	if (sz == 4)
 		return v;
 	if (sz == 2)
@@ -719,8 +787,8 @@ bool gx_init()
 void gx_reset()
 {
 	memset(&sh, 0, sizeof(sh));
-	rd = 0;
-	pend = 0;
+	rd = fp = 0;
+	pend = xmoved = 0;
 	draw_flag = false;
 	warn_ring = warn_ovf = warn_rptr = false;
 	gx_inline = gc_cfg.gx_inline;

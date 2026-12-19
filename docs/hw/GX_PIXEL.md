@@ -84,7 +84,13 @@ Every step is in the 12 bit unit and in the order of the brackets. N is the tran
     den = (k0 + k1 c) + (k2 (p p)) rc(v)     specular
     f = (dif num) rc(den)                    attenuation bit (9) set , else f = dif
 
-A den of 0 gives a huge reciprocal, and 0 times it is 0.
+An exponent field of 0 has no special case (r4, a den of 0 or a denormal one, a light at the eye; held out):
+
+    rc(+-0) = +-0x1.ffep126                  field 253 , the table at mantissa 0 , not inf
+    rs(0) = 0x1.6ap63                        field 190 , the odd exponent half , not 0
+    add : a sum under 2^-126 (field 0) is +0 , its sign dropped
+    a0 = 2^-126 over k = 0 : f = 2 (2 - 2^-11 , cut) ; a light within 2^-63 of the eye : L rs(L.L) finite , not 0
+    products under 2^-126 : +-0 , the sign not distinguished by the data (nullGC keeps it)
 
 Past the f32 range (pin/xf r2; the reciprocal of sums held out, products fitted on 6 frames, not held out):
 
@@ -152,11 +158,59 @@ Repeat at n - 1 for sizes not a power of 2, and a + 1 = n, read past the texture
 ## Mip levels
 
     nearest : L = (lod + 16) >> 5 ; linear : L = lod >> 5 and L + 1 , weight lod & 31
-    top = the 1x1 level ; levels 0 .. top one after another
-    top < L <= 10 : a 1x1 level (texel 0 of one block) at
-        the end of level top + (L - top - 1) blocks     L <= max(top + 1 , 3)
-        the texture's base address                      else
-    L >= 11 : stale texture cache lines on the Wii ; level 10 (choice) . preloaded (tmem) textures stop at top (choice)
+    BP 0x68 bit 0 (field mode) : the y difference (pixel 2 - pixel 0) >> 1 before the larger one is taken ; bit 1 nothing
+
+RAM textures I4 .. RGBA8, any size (BW x BH the format's block, B its bytes):
+
+    bw = ceil(w / BW) , bh = ceil(h / BH)      level 0 in blocks ; lsb(v) = v & -v
+    level L : ((w - 1) >> L) + 1 x ((h - 1) >> L) + 1 texels , rows max(bw >> L , 1) blocks apart
+              (fewer than the level needs when it is wider : rows overlap)
+    start   : B * sum over k < L of max(lsb(bw) >> k , 1) max(lsb(bh) >> k , 1)
+              the base address when L > top + 1 and L > 3 , top = log2(4 max(lsb(bw) , lsb(bh)))
+    power of 2 sizes : the usual chain , levels past the 1x1 one 1x1 levels (texel 0 of one block)
+    L >= 11 : stale texture cache lines on the Wii ; level 10 (choice) . preloaded (tmem) textures stop at the 1x1 level (choice)
+
+CI and CMPR chains (choice: they differ on the Wii, not fitted) and preloaded textures: level L is max(w >> L, 1) x
+max(h >> L, 1) in whole blocks, levels one after another (preloaded: RGBA8 AR and GB halves move on together, other
+formats alternate even and odd), past top + 1 and 3 at the base, top = log2(max(w, h)).
+
+## Texture memory
+
+TMEM: 1 MB, the odd half (0x80000-0xFFFFF) is 16384 TLUT lines of 32 bytes.
+
+    TLUT load (BP 0x64 ram >> 5 , BP 0x65 = r | n << 10) :
+      n = 0 : nothing ; else ((n - 1) & 0x3FF) + 1 ram lines , 16 entries each
+      entry e -> line (16 r + e) & 0x3FFF , written 16 times (all 16 words of the line)
+    lookup (BP 0x98 + m = r | format << 10) : line (r << 4 | idx) & 0x3FFF      or-ed , not added ; CI14X2 14 bits
+      word (x & 1) 3 + (y & 1) 12 of the line , x y the texel                     (all equal after a TLUT load)
+    formats 0 1 2 : IA8 , RGB565 , RGB5A3
+    format 3 : a part of the entry by texel x , y
+      CI4    nibble (x & 1) 2 + (y & 1) from bit 15 , as I4
+      CI8    byte x & 1 (0 the high one) , as I8
+      CI14X2 that byte as IA4
+
+The word rule was seen after the fact (16 px where a texture's cache fill wrote TLUT lines, see the open list); a
+TLUT load makes it invisible.
+
+    preload (BP 0x60 ram >> 5 , 0x61 even >> 5 , 0x62 odd >> 5 , 0x63 = n | type << 15) :
+      type 3 : n 64 byte pairs , 32 bytes to even , 32 to odd ; types 0-2 : n 32 byte lines to even
+      in each 32 byte line , nibble s (0 the high nibble of byte 0) holds ram nibble P(s) :
+        type 2 , 3 : s
+        type 1     : s bits 0-3 rotated right by 1
+        type 0     : s bits (0 1 2 3 4 5) to bits (0 1 4 2 5 3)
+      4 bit formats (I4 ; CI4 , CMPR : choice) read the q-th nibble of their ram layout from nibble
+        (q & 0x30) | rotl4(q & 15)      in 8 bytes : the high nibbles of bytes 0-7 , then the low ones
+      the other formats read nibble q
+      RGBA8 reads block r from even and odd line r
+
+So 8, 16 and 32 bit textures read RAM order after a type 2 or 3 preload, 4 bit ones after a type 1.
+
+    EFB copy over a cached RAM texture : the cache keeps the old texels until BP 0x66 (texture and XFB copies)
+      measured for fully sampled 64x64 RGBA8 / I8 textures at one address ; the lines also go when other
+      textures evict them (not modeled)
+      nullGC : when the texture's levels fit its map's cache regions (BP 0x8C / 0x90 + m bits 15-17 : 3 32 KB ,
+      4 128 KB , 5 512 KB , even + odd) , until BP 0x66 or the next XFB copy (choice , in place of eviction) ;
+      a bigger one is dropped (choice)
 
 ## Setup planes
 
@@ -182,7 +236,8 @@ a, b, c are the low 8 bits of their source, d is 11 bits signed.
 
 - The last stage gives its low 8 bits, also to the alpha test.
 - The constants k/8 are 255 223 191 159 128 96 64 32.
-- A z texture adds in 24 bits and wraps. An 8 bit z is the texel's alpha, 16 bits are alpha and red (red low), 24 bits are r, g, b (b low).
+- A z texture adds in 24 bits and wraps. An 8 bit z is the texel's alpha, 16 bits are alpha and red (red low), 24 bits are r, g, b (b low). Op 3 adds, as op 1.
+- Rasterized color codes 2, 3 and 4 read channel 0 (color and alpha), 7 reads 0.
 
 ## Indirect texturing
 
@@ -273,8 +328,18 @@ BP 0x41 bit 11, the subtract bit in public lists, does nothing.
                             0 .. n - 3 full , n - 2 and n - 1 only pairs with p + n + 1 even ; clamp off : quad rows
                             0 .. n - 2 full , n - 1 only pairs with p + n even . quad row n - 1's second line is
                             the line below the rect . z the same
+                   odd y , even h , n = h / 2 : never lines y and y + h - 1 ; h >= 18 : y + 1 .. y + h - 2 ;
+                            h <= 16 , clamp off : y + 1 .. y + h - 2 full , y + h - 1 and y + h pairs with p + n
+                            even ; clamp on : y + 1 .. y + h - 4 full , y + h - 3 and y + h - 2 pairs with p + n + 1
+                            even (h = 2 : y - 1 and y)
 
     odd x        : read from x & ~1
+    odd h filter : ts = (h - 1) & ~15 , n = (h - ts + 1) / 2 , j = px - x' ; ct cb top / bottom clamp
+                   row ts above : line y + ts - 2 when cb and not (ct and ts = 0)
+                   last row below : ct and ts = 0 : itself ; else n even , j & 15 in 0 1 4 5 8 9 , (j & ~1) + 5 < w :
+                            efb (x' + j + 4 , y + ts - 2 (cb) or y + ts - 1) ; texture copies with n = 8 : pair 0
+                            of a strip only when ts = 0 , or ts = 16 in strip 0
+    texture write: 16 px strips left to right , each strip's block rows top to bottom , the last write stays
     grid         : texture  nbx bw x nby bh (x 2 with the box filter) , xfb  (w + 15) & ~15 x h
     grid pixel   : texture  r g b a after filter and gamma , y u v a for I formats without bit 3
                    xfb      even (y , u' , v' , a) , odd (y , 0 , 0 , a)
@@ -284,14 +349,76 @@ BP 0x41 bit 11, the subtract bit in public lists, does nothing.
         else : it = R[n & 1][y & 15][x & 15]
     then the box filter on the grid , the format's bits ; xfb bytes y0 u y1 v = E.y E.u' O.y E.v' , then the y scale
 
+## PE registers and readback
+
+    z peek (0xC8400000)   : 0x3F800000 | z >> 1 , raw z when PE 0x08 bit 2 is set
+    PE 0x00 .. 0x08 read  : the written value & 0x1F , 0xFFFF , 0x1FF , 0x7FF , 0x7
+    PE 0x0E (token)       : BP 0x47 v -> v & 0xFFFF ; BP 0x48 raises the interrupt and leaves it
+    BP 0xFE (mask)        : for the next BP write only (0x48 included) , a second 0xFE replaces the first
+    bounding box          : BP 0x55 = l | r << 10 , BP 0x56 = t | b << 10 ; read at PE 0x10 l , 0x12 r , 0x14 t , 0x16 b
+      a counted pixel (x , y) : l = min(l , x & ~1) , r = max(r , x | 1) , t , b the same in y
+      counted : BP 0x43 bit 6 set : every covered pixel (z off , z failing and alpha killed too)
+                bit 6 clear : the pixels passing the alpha test and the z test
+      the field mask and the update masks don't matter ; CP 0x10 .. 0x16 read 0
+    GP reset (PI 0x18 bit 0) : token 0 , l t 0x3FE , r b 0 , PE 0x0A 2 , PE 0x0C 4 ; PE 0x00 .. 0x08 , the TEV
+      registers and the EFB colour kept (the EFB z : kept in r3 seed 7 , not checked in r4)
+
+Measured on the Wii in two rounds (`r3/tev`, `r3/pe`, `r3/raster` bb*, `r3/su/verify` vbb*, `r3/cp`; directories of the measurement data set, kept outside this repository with the captures): each rule was frozen on a fit seed and scored on held out seeds and a verifier seed. The z words were 0 wrong of 22528 on the verifier seed with the ZK corners (0, 1, 0x7FFFFF, 0x800000, 0xFFFFFE, 0xFFFFFF), the bounding box 0 of 126 + 40 held out readings and 0 of 63 verifier ones, the tokens 4 of 4 corner sequences. nullGC's z words, tokens, box and field mode were wrong before.
+
+## EFB formats
+
+BP 0x43 bits 0-2 pick the pixel format, bits 3-5 the z format. Format 0 (RGB8_Z24) and 1 (RGBA6_Z24) ignore the z format and keep 24 bit z. Format 2 (RGB565_Z16) has 3 samples a pixel, 16 bits each, for colour and for z:
+
+    lines      : 264 (0 .. 263) , the 640 x 528 word space holds 640 x 264 x 3 samples
+    word       : row 2 (y & ~1) + 2 ((x >> 5) & 1) + (x & 1) , column 64 (x >> 6) + 4 ((x & 31) >> 1) + 2 ((y ^ x >> 5) & 1)
+                 and the next column ; even = s1[7:0] << 16 | s0 , odd = s2 << 8 | s1[15:8]
+    color      : 565 , truncated ; read back by bit replication ; dither : 6 bit channels add bayer m = 0 2 / 3 1 ,
+                 5 bit ones 2 m + ((x >> 1 ^ y >> 1) & 1) , then v + t - (v >> (8 - k)) , k the bits
+    z format f : 0  z >> 8
+                 1-3  (eb , emax , base) = (2 , 3 , 9) (3 , 7 , 10) (4 , 12 , 11) ; e = min(leading 1s of z , emax) ;
+                      e << (16 - eb) | (z >> max(base - min(e , emax - 1) , 0)) & (2^(16 - eb) - 1)
+                 4-7  ~(format f - 4) & 0xFFFF
+                 the z test compares the stored values
+    copy       : r g b = ((p1 c0 + p2 c1 + t0 c2 + t1 c3 + t2 c4 + n0 c5 + n1 c6) >> 6) & 511 , at most 255 , no rounding ;
+                 p n t the lines above , below and this one , digits the samples ; alpha 255
+    clear      : on line pairs from y & ~1 . both lines of a pair get what the even line's old samples give : the
+                 colour , and each sample's z where the z test passes , z in the z format
+    multisample: BP 0x00 bit 9 . sample k of pixel (x , y) is byte k of BP 1 + (x & 1) + 2 (y & 1) , x in bits 0-3 ,
+                 y in bits 4-7 , 1/12 px ; an odd coordinate takes v , an even one 12 - v . a sample is covered when
+                 it is inside the triangle (top-left rule) and the triangle visits the pixel : some point of the 1/12
+                 grid from lo to 11 is inside , lo 0 for an odd coordinate , 1 for an even one . the colour is the
+                 pixel center's
+    peek       : a peek in format 2 hangs the Wii
+
+All formats:
+
+    z copy     : format 3 (Z24) reads the z words as r = z[23:16] , g = z[15:8] , b = z[7:0] , a = 255 , then the
+                 color path : filter , clamps , gamma , the box per byte , bits 4-6 the format ; bit 3 does nothing and
+                 there is no y u v (codes 1 3 9 10 12 store I8 , IA8 , I8 , IA4 , RGB565 of those bytes)
+    z clear    : only with the z test and update bits set and where the clear z passes the test ; z off writes no z
+
+How it was measured: Wii round 4 (z16 and aa), frames fitted on one set and checked on held-out frames and on a verifier's own frames. With this build, held-out z16 frames: 0 wrong bytes in the bytes the rule covers (before, 64,662 to 1,307,768 a frame). With the z peek format (PE registers and readback) in, what is left is the line above line 0 (281 and 731 bytes in two frames) and, in the format 2 clear frame, bytes whose old z the rule leaves unknown (0 against the frozen rule). The AA held-out frames: 0 wrong of 1,146,880, 92,800 and 337,920 bytes on the rule rows (before 21,402, 48,768 and 337,920). The verifier frames: 0 wrong of 2,017,280, 1,056,768 and 1,456,384 (z16), and 0 of 999,040, 798,336 and 337,920 (aa). Colour taps from samples that differ were in the verifier set.
+
+Not measured, a choice in nullGC: the z of each sample of a multisampled pixel (the pixel center's), lines 264 and up (not drawn, copies clamp to 263), the line above line 0 without the top clamp (the nearest). A format 2 peek returns sample 0, a poke writes all 3 samples.
+
 ## Open
 
 - An emboss whose source slot shows an emboss, and 8 texgens with a regular one in slot 7 moved by an emboss (every other vertex of the draw is wrong, by vertex order, not pixel x).
 - Infinities and NaN. Denormals, w = 0 at a vertex, q = 0 at a vertex and a q plane of 0 along a column match nullGC.
 - What the units do past the widths they need; p and q of slivers that need more than 26 bits (coverage matches, the texture coordinate does not, not modelled).
 - What bilinear reads past a texture's size (non power of 2 repeat / mirror: a deterministic residue that looks like texture cache aliasing); mip levels 11 and up.
+- The texture cache: where other sizes, formats and regions put their lines, associativity, replacement, mip levels in the cache. A preload or TLUT load over a cache region replaces cached lines (seen for one texture), a cache fill writes TLUT lines (seen once). A copy over a partly cached texture shows old and new texels. nullGC keeps whole textures.
+- CI and CMPR mip chains; preloaded mip chains; the preload count width, its wrap near 0x7FFE0 / 0xFFFE0, odd destinations of types 0-2, which class CI4 and CMPR read as; the bytes an RGBA8 map reads from odd lines a type 0-2 preload did not write.
 - The first draw after an indirect map moves can read the previous map's texel on the Wii (a cache or timing effect). The arithmetic of exponents up to 63 and the final wrap match.
 - Line and point offsets with range bias or cylindrical wrap; light denominators that are denormal or exactly 0.
 - The scissor limit's x side.
-- RGB565 and z copies, y scale above 256, copies from an odd y, odd heights with a vertical filter (a stale line buffer), texture copies from an odd x (partly), the ring's contents at power on, antialiasing, 16 bit z.
+- y scale above 256, copies from an odd y, odd heights with a vertical filter past the rule (a few bytes), the filter's line -1 (a line buffer, pair order unknown) and line 528 (undefined), texture copies from an odd x (partly), the ring's contents at power on.
+- In EFB format 2: the line above line 0 for a vertical filter without the top clamp, lines 264 and up, the z of the samples of a multisampled edge pixel, the colour of edge pixels on a gradient, sample positions outside 1/12 .. 11/12, and the sample pattern with multisampling off; copies with an odd height (nullGC reads the usual lines, not the stale lines of formats 0/1, **choice**) and clears from an odd y. A peek in format 2 hangs the Wii. See EFB formats.
+- Z copies with an odd height and a vertical filter: nullGC reads the usual lines (choice; the z copy takes the colour path, so the stale lines of GX_RASTER.md may apply).
 - A bump source in TEV stage 0 puts quads in other places on the Wii. nullGC does not.
+- Z peeks of 8 and 16 bits (nullGC takes them from the 32 bit word), z peeks in format 2 (they hang the Wii). The z peek format and the token on a GameCube.
+- The bounding box in format 2 (nullGC: a pixel counts when one of its samples is covered, or passes with the late test).
+- Field mode with diagonal lod (nullGC halves the same difference), lines and points.
+- Bounding box: a region of the late test with draw order effects (3 of 126 fit readings), the field mask with a late z test, the value at power on (nullGC: the reset's), the PE 0x18 .. 0x2E counters (nullGC reads 0).
+- TEV PREV / C0 read before a stage writes them, past flat tiles (nullGC: the register's value).
+- What the GP reset does to the rest of the BP state (GX_CP.md, PI FIFO reset).

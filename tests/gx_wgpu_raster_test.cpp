@@ -231,7 +231,12 @@ static void t_efb()
 		//a few state changes per batch (state slots , pe_setup per prim state)
 		gx_tri t[48];
 		u32 nb = 1 + rnd() % 3;
-		bp(BP_PE_CTRL, (rnd() % 4) | (rnd() & 1) << 6);
+		bp(BP_PE_CTRL, (rnd() % 4) | (rnd() % 8) << 3 | (rnd() & 1) << 6);
+		//multisampling (rgb565_z16) : sample patterns in and out of the 1/12 window
+		bp(BP_GENMODE, 1 << 4 | (rnd() & 1) << 9);
+		for (u32 r = 0; r < 4; r++)
+			bp(BP_AA_PATTERN + r, rnd() & 1 ? 0x666666 : rnd() & 3 ? (rnd() & 0xAAAAAA) | 0x111111
+			                                                       : rnd() & 0xFFFFFF);
 		u32 ox = 171 - (rnd() % 3) * 20, oy = 171 - (rnd() % 3) * 20;
 		bp(BP_SCISSOR_OFS, ox | oy << 10);
 		u32 x0 = 342 + rnd() % 100, y0 = 342 + rnd() % 100;

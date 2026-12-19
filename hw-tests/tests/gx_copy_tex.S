@@ -1,7 +1,7 @@
 //gx efb -> texture copies , supervisor : an 8x8 efb area in 4 quadrants (red , green / blue , white) drawn
 //through the pipe at z 0x123457 , copied to ram (bp 0x52 , texture) and read back (uncached) in the gx
 //texture block layouts : rgba8 (4x4 , a r then g b) , rgb565 , rgb5a3 , i8 (y) , ia8 (y) ,
-//the 2x box downscale , z copies (pe format z24) as z24x8 , z16 , z8m
+//the 2x box downscale , z copies (pe format z24) as z24x8 , ia8 , i8 of the z bytes
 //no oracle (gc hardware) ; texture formats + tiling from public gx texture descriptions (yagcd) , the copy
 //control bits from the public copy register description , y = bt.601 studio range y (red 82 ,
 //green 144 , blue 41 , white 235)
@@ -83,8 +83,8 @@
 	R_RAM16 45, TEX + 62, 0xFFFF
 	R_RAM16 46, TEX + 64, 0xFF29
 
-	//z (pe format z24 , as the sdk sets it around a z copy) : z24x8 (a = 0xFF , then z bytes) , z16 (top
-	//16 bits) , z8m (bits 8-15)
+	//z (pe format z24 , as the sdk sets it around a z copy) : the color path on (z hi , mid , lo , 0xFF) , bit 3 of the
+	//format does nothing (measured on a wii) : z24x8 (a = 0xFF , then z bytes) , code 3 ia8 (0xFF , z hi) , code 9 i8 (z hi)
 	GX_BP 0x43, 3
 	GX_EFB_COPY 0, 0, 8, 8, TEX, 128, TF(6)
 	R_DONE
@@ -92,10 +92,10 @@
 	R_RAM16 51, TEX + 32, 0x3457
 	GX_EFB_COPY 0, 0, 8, 8, TEX, 64, TF(3)
 	R_DONE
-	R_RAM16 52, TEX, 0x1234
+	R_RAM16 52, TEX, 0xFF12
 	GX_EFB_COPY 0, 0, 8, 8, TEX, 32, TF(9)
 	R_DONE
-	R_RAM8 53, TEX + 5, 0x34
+	R_RAM8 53, TEX + 5, 0x12
 	GX_BP 0x43, 0
 
 	TEST_END

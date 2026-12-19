@@ -124,7 +124,8 @@ static void t_cp_pe()
 	CHECK(ReadMem16(0xCC000034) == 0x1240 && ReadMem16(0xCC000036) == 0x0012);
 	//pe token/finish : status + enable -> pi , acked by writing 1
 	WriteMem16(0xCC00100A, PE_ISR_TOKEN_EN | PE_ISR_FINISH_EN);
-	pe_raise_token(0x1234);
+	pe_set_token(0x1234);
+	pe_raise_token();
 	CHECK(ReadMem16(0xCC00100E) == 0x1234);
 	//the status bits read 0
 	CHECK(ReadMem16(0xCC00100A) == (PE_ISR_TOKEN_EN | PE_ISR_FINISH_EN));
@@ -140,7 +141,7 @@ static void t_cp_pe()
 	WriteMem16(0xCC00100A, PE_ISR_FINISH_EN);
 	CHECK((ReadMem32(INTSR) & PI_INT_MASK) == PI_INT_PE_FINISH);
 	//an ack of the other one , as a read modify write
-	pe_raise_token(0x1235);
+	pe_raise_token();
 	WriteMem16(0xCC00100A, ReadMem16(0xCC00100A) | PE_ISR_TOKEN_EN | PE_ISR_TOKEN);
 	CHECK((ReadMem32(INTSR) & PI_INT_MASK) == PI_INT_PE_FINISH);
 	WriteMem16(0xCC00100A, PE_ISR_FINISH);

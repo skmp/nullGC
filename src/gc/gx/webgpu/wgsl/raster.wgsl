@@ -12,20 +12,61 @@ fn pwi3(p: u32, i: u32) -> vec3<i32> {
 	return vec3<i32>(pwi(p, i), pwi(p, i + 1u), pwi(p, i + 2u));
 }
 
-//covered pixels of the quad at (q.x , q.y) inside [x0 , x1] x [y0 , y1] (the tile part of the bbox)
+//multisampling (sw_raster.cpp aa_cover) : the samples of pixel (px , py) the prim covers , e its center's edge values ,
+//sample positions from BP 1-4 (the state's , a pixel w/ odd x reads byte k of BP 1 + 1 ..) , the 1/12 grid visit
+fn rs_aa_in(e: vec3<i32>, d: vec3<i32>, dd: vec3<i32>, bi: vec3<i32>, sx: i32, sy: i32) -> bool {
+	return all(e + d * (sx - 6) + dd * (sy - 6) >= bi);
+}
+fn rs_aa(e: vec3<i32>, dx: vec3<i32>, dy: vec3<i32>, bi: vec3<i32>, px: i32, py: i32) -> u32 {
+	let d = dx / vec3<i32>(12);
+	let dd = dy / vec3<i32>(12);
+	let r = bp(1u + u32(px & 1) + 2u * u32(py & 1));
+	let lx = select(1, 0, (px & 1) != 0);
+	let ly = select(1, 0, (py & 1) != 0);
+	var m = 0u;
+	var vis = false;
+	for (var k = 0u; k < 3u; k++) {
+		let v = (r >> (8u * k)) & 255u;
+		let sx = select(12 - i32(v & 15u), i32(v & 15u), (px & 1) != 0);
+		let sy = select(12 - i32(v >> 4u), i32(v >> 4u), (py & 1) != 0);
+		if (rs_aa_in(e, d, dd, bi, sx, sy)) {
+			m = m | (1u << k);
+			vis = vis || (sx >= lx && sx <= 11 && sy >= ly && sy <= 11);
+		}
+	}
+	for (var gy = ly; m != 0u && !vis && gy <= 11; gy++) {
+		for (var gx = lx; !vis && gx <= 11; gx++) {
+			vis = rs_aa_in(e, d, dd, bi, gx, gy);
+		}
+	}
+	return select(0u, m, vis);
+}
+
+//covered pixels of the quad at (q.x , q.y) inside [x0 , x1] x [y0 , y1] (the tile part of the bbox) ; multisampling
+//(rgb565_z16 , BP_GENMODE bit 9) : a pixel w/ a covered sample , q.sm the samples
 fn rs_cover(p: u32, x0: i32, y0: i32, x1: i32, y1: i32) -> u32 {
 	let b = pw(p, PW_BIAS);
 	let bi = vec3<i32>(i32(b & 1u), i32((b >> 1u) & 1u), i32((b >> 2u) & 1u));
 	let dx = pwi3(p, PW_DX);
 	let dy = pwi3(p, PW_DY);
 	let e = pwi3(p, PW_E) + dx * (q.x - pwi(p, 0u)) + dy * (q.y - pwi(p, 1u));
+	let aa = (bp(0x43u) & 7u) == 2u && ((bp(0u) >> 9u) & 1u) != 0u;
 	var m = 0u;
+	q.sm = 0u;
 	for (var i = 0u; i < 4u; i++) {
 		let ix = i32(i & 1u);
 		let iy = i32(i >> 1u);
 		let px = q.x + ix;
 		let py = q.y + iy;
-		if (px >= x0 && px <= x1 && py >= y0 && py <= y1 && all(e + dx * ix + dy * iy >= bi)) {
+		if (px < x0 || px > x1 || py < y0 || py > y1) {
+			continue;
+		}
+		let ep = e + dx * ix + dy * iy;
+		if (aa) {
+			let c = rs_aa(ep, dx, dy, bi, px, py);
+			q.sm = q.sm | (c << (3u * i));
+			m = m | select(0u, 1u << i, c != 0u);
+		} else if (all(ep >= bi)) {
 			m = m | (1u << i);
 		}
 	}

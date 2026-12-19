@@ -130,7 +130,7 @@ static void t_copy()
 		bool big = k % 25 == 24;
 		bool xfb = big || (rnd() % 3) == 0;
 		u32 fmt = rnd() % 4;
-		bp(BP_PE_CTRL, fmt | (rnd() & 1) << 6);
+		bp(BP_PE_CTRL, fmt | (rnd() % 8) << 3 | (rnd() & 1) << 6);
 		//source rect : mostly inside , some hanging off the efb , sizes 1 .. 1024
 		u32 x0 = rnd() % 8 ? rnd() % 640 : rnd() & 0x3FF, y0 = rnd() % 8 ? rnd() % 528 : rnd() & 0x3FF;
 		u32 w = rnd() % 4 == 0 ? 1 + rnd() % 8 : 1 + rnd() % (rnd() % 4 ? 128 : 1024);
@@ -155,7 +155,7 @@ static void t_copy()
 		bp(BP_CLEAR_GB, rnd());
 		bp(BP_CLEAR_Z, rnd());
 		bp(BP_BLEND, (rnd() & 3) << 3);
-		bp(BP_ZMODE, (rnd() & 1) << 4);
+		bp(BP_ZMODE, (rnd() & 1) | (rnd() % 8) << 1 | (rnd() & 1) << 4);
 		u32 tf = rnd() % 16 == 0 ? rnd() & 15 : rnd() % 13;
 		u32 ctrl = (rnd() & 3) | (tf & 7) << 4 | (tf >> 3) << 3 | (rnd() & 3) << 7 | (rnd() & 1) << 9 | (rnd() & 1) << 10 | (rnd() % 3 == 0) << 11 | (rnd() & 3) << 12 | (u32)xfb << 14 | (rnd() & 3) << 15;
 		//destination : a row stride from tight (or narrower) to wide , sometimes running off the end of ram

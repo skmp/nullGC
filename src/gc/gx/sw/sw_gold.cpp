@@ -512,10 +512,19 @@ static u32 tex_use()
 	return f;
 }
 
+//rgb565_z16 (format 2) : sw renders 3 samples a pixel in the wii's layout , the fpga model doesn't (docs/fpga/MODEL.md) ,
+//its tiles won't match the model
+static bool g_f2_warn;
+
 void sw_gold_draw(const gx_snap* st, const gx_tri* t, u32 n)
 {
 	if (!g_rec)
 		return;
+	if (sw_fmt(st) == SW_PF_RGB565 && !g_f2_warn)
+	{
+		printf("gx golden : an rgb565_z16 draw (format 2) , the fpga model doesn't model it , expect mismatches\n");
+		g_f2_warn = true;
+	}
 	gx_rs rs;
 	gx_rs_setup(&rs, st);
 	if (gx_rs_empty(&rs))
@@ -772,11 +781,11 @@ void sw_gold_op(const gx_snap* st, u32 reg, bool post)
 			if (!g_rec)
 				return;
 			//ZDEAD : the copy clears z w/o reading it (copy_clear : from x & ~1 , a multiple of 4 columns , the rows
-			//it clears whole)
+			//it clears whole , z test always and update)
 			s32 zr[4];
-			bool zd = (ctrl >> 11) & 1 && (bp[BP_ZMODE] >> 4) & 1 && sw_fmt(st) != SW_PF_Z24;
+			bool zd = (ctrl >> 11) & 1 && (bp[BP_ZMODE] & 0x1F) == 0x1F && sw_fmt(st) != SW_PF_Z24;
 			s32 x0 = (s32)(bp[BP_COPY_SRC] & 0x3FE), y0 = (s32)((bp[BP_COPY_SRC] >> 10) & 0x3FF);
-			u32 fr = sw_clear_full(((bp[BP_COPY_SIZE] >> 10) & 0x3FF) + 1, (ctrl >> 1) & 1);
+			u32 fr = sw_clear_full(((bp[BP_COPY_SIZE] >> 10) & 0x3FF) + 1, (ctrl >> 1) & 1, y0 & 1);
 			s32 x1 = x0 + (s32)((bp[BP_COPY_SIZE] & 0x3FF) | 3), y1 = y0 + (s32)fr - 1;
 			zd = zd && fr;
 			zr[0] = x0 < SW_EFB_W - 1 ? x0 : SW_EFB_W - 1;
@@ -907,7 +916,16 @@ void sw_gold_op(const gx_snap* st, u32 reg, bool post)
 			check_tmem((bp[BP_PRELOAD_ODD] & 0x7FFF) << 5, n);
 	}
 	else
-		check_tmem(TEX_TLUT_BASE + ((v & 0x3FF) << 9), ((v >> 10) & 0x7FF) * 32);
+	{
+		//the tlut lines written (tex_tlut_load) , wrapping in the odd half
+		u32 n = (v >> 10) & 0x7FF, l0 = (v & 0x3FF) << 4;
+		n = n ? (((n - 1) & 0x3FF) + 1) * 16 : 0;
+		u32 n0 = n < TEX_TLUT_LINES - l0 ? n : TEX_TLUT_LINES - l0;
+		if (n0)
+			check_tmem(TEX_TLUT_BASE + l0 * 32, n0 * 32);
+		if (n > n0)
+			check_tmem(TEX_TLUT_BASE, (n - n0) * 32);
+	}
 }
 
 void sw_gold_sync()

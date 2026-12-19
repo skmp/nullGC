@@ -45,6 +45,15 @@ static void op(u32 r, u32 v)
 	gx_be_sw.op(&S, r);
 }
 
+//a copy w/ a clear : its z w/ the test always (the clear z passes the test , gx_efb_test)
+static void op_clr(u32 v)
+{
+	u32 zm = S.bp[BP_ZMODE];
+	bp(BP_ZMODE, zm | 7 << 1);
+	op(BP_COPY, v);
+	bp(BP_ZMODE, zm);
+}
+
 static gx_svtx V(f64 x, f64 y, f32 s, f32 t, f32 z)
 {
 	gx_svtx v;
@@ -200,7 +209,7 @@ static int t_golden()
 	bp(BP_CLEAR_AR, 0xFF00);
 	bp(BP_CLEAR_GB, 0x0080);
 	bp(BP_CLEAR_Z, 0xFFFFFF);
-	op(BP_COPY, 1 << 14 | 1 << 11);
+	op_clr(1 << 14 | 1 << 11);
 	//ram texture
 	rect(10, 10, 200, 150, 0.5f * 0xFFFFFF);
 	//tlut load , the segment sampled no tmem/ci map yet : hoisted
@@ -257,7 +266,7 @@ static int t_golden()
 	bp(BP_CLEAR_AR, 0xFF20);
 	bp(BP_CLEAR_GB, 0x3040);
 	bp(BP_CLEAR_Z, 0xFFFFFF);
-	op(BP_COPY, 1 << 14 | 1 << 11);
+	op_clr(1 << 14 | 1 << 11);
 	rect(5, 5, 50, 50, 0.5f * 0xFFFFFF);
 	//isp z functions : a band at z .1 | .3 | .6 , then a strip a function at z .3 over it (greater , equal , less
 	//pixels) , update on the odd ones
@@ -292,23 +301,23 @@ static int t_golden()
 	bp(BP_COPY_SIZE, 99 | 69 << 10);
 	bp(BP_COPY_DST, XFB >> 5);
 	bp(BP_COPY_STRIDE, 1280 >> 5);
-	op(BP_COPY, 1 << 14 | 1 << 11);
+	op_clr(1 << 14 | 1 << 11);
 	rect(30, 30, 150, 120, 0.8f * 0xFFFFFF);
 	//a clear is wider than its copy (a multiple of 4) : 2 - 31 reaches the next tile , 0 - 637 covers the last one
 	bp(BP_COPY_SRC, 2 | 64 << 10);
 	bp(BP_COPY_SIZE, 29 | 31 << 10);
 	bp(BP_CLEAR_Z, 0x123456);
-	op(BP_COPY, 1 << 14 | 1 << 11);
+	op_clr(1 << 14 | 1 << 11);
 	rect(560, 70, 630, 90, 0.8f * 0xFFFFFF);
 	bp(BP_COPY_SRC, 0 | 64 << 10);
 	bp(BP_COPY_SIZE, 637 | 31 << 10);
-	op(BP_COPY, 1 << 14 | 1 << 11);
+	op_clr(1 << 14 | 1 << 11);
 	//an odd h clears its last line only every other pixel pair : y 1 , 63 lines leave line 63 partly , tile row 1
 	//keeps its z store
 	rect(5, 40, 60, 60, 0.6f * 0xFFFFFF);
 	bp(BP_COPY_SRC, 0 | 1 << 10);
 	bp(BP_COPY_SIZE, 63 | 62 << 10);
-	op(BP_COPY, 1 << 14 | 1 << 11);
+	op_clr(1 << 14 | 1 << 11);
 	gx_be_sw.sync();
 	//reset , a draw after it
 	gx_be_sw.reset();

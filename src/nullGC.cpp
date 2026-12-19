@@ -41,8 +41,8 @@ static void usage()
 	printf("  --rtc SECONDS       rtc at reset , seconds since 2000-01-01 (default : host time)\n");
 	printf("  --sram file         load/save the sram there\n");
 	printf("  --ipl-font-off      no ipl rom fonts (the whole rom reads 0)\n");
+	printf("  --wii-fifo          pi/cp fifo regs w/ the wii's widths (29 bit , wrap flag bit 29) , default 26 / bit 26\n");
 	printf("  --gx-inline         run the gx fifo consumer on the cpu thread (deterministic)\n");
-	printf("  --gx-watermarks     cp fifo hi/lo watermark interrupts\n");
 	printf("  --gx-spin US        threaded gx : spin up to US us (<= 10000) before sleeping on a handoff (default : auto)\n");
 	printf("  --pe-finish-delay N cycles from a draw done the cpu syncs w/ to the pe finish (default %u , 0 none)\n", PE_FINISH_DELAY);
 	printf("  --gx-backend name   gx backend : sw (default) , null , webgpu , sw+webgpu (compare , webgpu builds)\n");
@@ -198,10 +198,10 @@ int main(int argc, char* argv[])
 			cfg->usbgecko = true;
 		else if (strcmp(a, "--ipl-font-off") == 0)
 			cfg->ipl_font_off = true;
+		else if (strcmp(a, "--wii-fifo") == 0)
+			cfg->wii_fifo = true;
 		else if (strcmp(a, "--gx-inline") == 0)
 			cfg->gx_inline = true;
-		else if (strcmp(a, "--gx-watermarks") == 0)
-			cfg->gx_watermarks = true;
 		else if (strcmp(a, "--gx-spin") == 0 && more && num_arg(argv[i + 1], &n) && n <= 10000)
 		{
 			cfg->gx_spin = (s32)n;

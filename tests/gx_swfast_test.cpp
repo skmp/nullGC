@@ -549,8 +549,10 @@ static void t_copy()
 		u32 sz = lines * stride;
 		if (sz > DST_MAX)
 			continue;
-		//the lines read (the filter's above / below) , cleared
+		//the lines read (the filter's above / below) , cleared ; rgb565_z16 : all of them (gx_efb.h)
 		u32 r0 = lclamp((s32)y - 1), r1 = lclamp((s32)(y + h));
+		if (S.bp[BP_PE_CTRL] == SW_PF_RGB565)
+			r0 = 0, r1 = SW_EFB_H - 1;
 		efb_rand(r0, r1);
 		efb_cp(efb0, sw_efb, r0, r1);
 		//both from the same ring

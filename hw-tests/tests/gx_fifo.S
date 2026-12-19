@@ -51,12 +51,13 @@
 	LI32 r27, GX_CP_REGS
 	LI32 r26, GX_PI_REGS
 	//pe status clear , both enabled : pending shows on the pi lines , the status bits read 0 (all masked in the pi)
+	//after the reset , it sets the pe enables to finish only (measured , docs/hw/GX_CP.md)
 	li r9, 0
 	stw r9, GX_PI_INTMR(r26)
+	GX_RESET
 	li r9, GX_ISR_TOKEN | GX_ISR_FINISH | GX_ISR_TOKEN_EN | GX_ISR_FINISH_EN
 	sth r9, GX_PE_ISR(r31)
 
-	GX_RESET
 	GX_FIFO_INIT FIFO, FIFO_SIZE
 
 	//bp 0x47 : token reg , no interrupt
@@ -66,10 +67,13 @@
 	GX_PE_LINES r9
 	CHECK 2, r9, 0
 
-	//bp 0x48 : token + interrupt , acked by 1
+	//bp 0x48 : the token interrupt , acked by 1 . the token reg keeps what 0x47 wrote (measured on a wii) , a draw
+	//done behind it shows when it got there
 	GX_TOKEN_INT 0x5678
-	GX_WAIT_TOKEN 0x5678
-	CHECK 3, r3, 0x5678
+	GX_DRAW_DONE
+	GX_WAIT_FINISH
+	lhz r9, GX_PE_TOKEN(r31)
+	CHECK 3, r9, 0x1234
 	GX_PE_LINES r9
 	CHECK 4, r9, GX_PI_INT_PE_TOKEN
 	li r9, GX_ISR_TOKEN | GX_ISR_TOKEN_EN | GX_ISR_FINISH_EN
@@ -132,6 +136,8 @@
 	GX_CP 0x50, (1 << 9) | (1 << 13)
 	GX_CP 0x60, 0
 	GX_CP 0x70, 1 | (4 << 1) | (1 << 13) | (5 << 14)
+	//a vat a write right before a draw lands after it (measured , docs/hw/GX_CP.md)
+	GX_NOP
 	GX_DRAW GX_TRIS, 0, 3
 	GX_F32 0.0
 	GX_F32 0.0
@@ -184,6 +190,7 @@
 	GX_CP 0x50, (2 << 9) | (2 << 11)
 	GX_CP 0x60, 0
 	GX_CP 0x72, (1 << 9) | (1 << 10) | (1 << 31)
+	GX_NOP
 	GX_DRAW GX_POINTS, 2, 5
 	.rept 5 * 4
 	GX_U8 0x10

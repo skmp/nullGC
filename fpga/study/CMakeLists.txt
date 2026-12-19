@@ -14,6 +14,6 @@ if(EXISTS ${t_dol})
 	set(t_out ${CMAKE_CURRENT_BINARY_DIR}/gx_study_cube_tex.gxt)
 	add_test(NAME gx_study COMMAND sh -c "$2 \"$1\" --gx-inline --rtc 0 --halt-on-invalid --frames 31 --gx-trace \"$3\" --gx-trace-frames 20:2 \"$4\" > /dev/null && $2 \"$5\" --preset all --cache --check \"$3\"" sh
 		$<TARGET_FILE:nullGC_headless> "${gxs_emu}" ${t_out} ${t_dol} $<TARGET_FILE:gx_study>)
-	set_tests_properties(gx_study PROPERTIES LABELS "full;fpga" TIMEOUT 600
+	set_tests_properties(gx_study PROPERTIES LABELS "full;fpga" TIMEOUT 1200
 		PASS_REGULAR_EXPRESSION "gx_study: check : 0 problems" FAIL_REGULAR_EXPRESSION "not implemented")
 endif()

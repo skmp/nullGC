@@ -103,10 +103,12 @@
 	.endm
 
 	//vcd + vat 0 : pos f32 xyz direct , clr0 rgba8888 direct (pn : + the pos/nrm matrix index byte)
+	//the nop : a vat a write right before a draw lands after it (measured , docs/hw/GX_CP.md)
 	.macro XF_FMT_PC pn
 	GX_CP 0x50, (\pn) | (1 << 9) | (1 << 13)
 	GX_CP 0x60, 0
 	GX_CP 0x70, 1 | (4 << 1) | (1 << 13) | (5 << 14)
+	GX_NOP
 	.endm
 
 	//xf state for vertex colors : 1 channel , material + alpha from the vertex , no lighting , no texgens ,

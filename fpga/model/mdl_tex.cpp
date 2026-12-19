@@ -72,6 +72,7 @@ void mdl_tex_setup(mdl_map* mp, const gx_snap* st, u32 n, const mdl* m)
 	mp->mag = (m0 >> 4) & 1;
 	mp->min = (m0 >> 5) & 7;
 	mp->diag = (m0 >> 8) & 1;
+	mp->field = st->bp[BP_FIELD_MODE] & 1;
 	mp->bias = (s32)(s8)((m0 >> 9) & 0xFF);
 	mp->minlod = m1 & 0xFF;
 	mp->maxlod = (m1 >> 8) & 0xFF;
@@ -92,20 +93,43 @@ void mdl_tex_setup(mdl_map* mp, const gx_snap* st, u32 n, const mdl* m)
 		mp->tlut = 0x80000 + ((tl & 0x3FF) << 9);
 		mp->tlut_fmt = (tl >> 10) & 3;
 	}
-	//level walk as img_make : ram levels follow each other (past the 1x1 one and past level max(top + 1 , 3) : at the
-	//base address) , preloaded rgba8 keeps the ar / gb split , other preloaded levels alternate even / odd
+	//level walk as img_make + tex_lvl_get . ram I4 .. RGBA8 (measured) : bw , bh = w , h in blocks , level l is
+	//((w - 1) >> l) + 1 texels w/ rows max(bw >> l , 1) blocks apart , sum over k < l of max(lsb(bw) >> k , 1)
+	//max(lsb(bh) >> k , 1) blocks from the base , at the base past top' + 1 and 3 (top' = log2(4 max(lsb(bw) , lsb(bh)))) .
+	//ram ci / cmpr : levels follow each other (at the base past top + 1 and 3) . preloaded rgba8 keeps the ar / gb split ,
+	//other preloaded levels alternate even / odd
 	u32 a = mp->tmem ? (i1 & 0x7FFF) << 5 : ((i3 & 0xFFFFFF) << 5) & MDL_PA_MASK, a0 = a;
 	u32 b = mp->tmem ? (i2 & 0x7FFF) << 5 : 0;
+	u32 wl = blk_wl(mp->fmt), hl = blk_hl(mp->fmt), bsz = mp->fmt == TF_RGBA8 ? 64 : 32;
+	u32 bw = (w + (1 << wl) - 1) >> wl, bh = (h + (1 << hl) - 1) >> hl, lw = bw & (0 - bw), lh = bh & (0 - bh);
+	bool chain = !mp->tmem && mp->fmt <= TF_RGBA8;
+	u32 top2 = ilog2(4 * (lw > lh ? lw : lh)), end = 0;
 	for (u32 l = 0; l < mp->nlev; l++)
 	{
 		mdl_lvl* v = &mp->l[l];
+		if (chain)
+		{
+			v->w = ((w - 1) >> l) + 1;
+			v->h = ((h - 1) >> l) + 1;
+			v->p = bw >> l ? bw >> l : 1;
+			v->a = (l > top2 + 1 && l > 3 ? a0 : a) & MDL_PA_MASK;
+			u32 nbx = (v->w + (1 << wl) - 1) >> wl, nby = (v->h + (1 << hl) - 1) >> hl;
+			u32 e = v->a - a0 + ((nby - 1) * v->p + nbx) * bsz;
+			v->ok = mdl_ram_ok(m, v->a, e - (v->a - a0));
+			end = e > end ? e : end;
+			a += (lw >> l ? lw >> l : 1) * (lh >> l ? lh >> l : 1) * bsz;
+			continue;
+		}
 		v->w = w >> l ? w >> l : 1;
 		v->h = h >> l ? h >> l : 1;
+		v->p = (v->w + (1 << wl) - 1) >> wl;
 		u32 sz = level_bytes(mp->fmt, v->w, v->h);
 		if (!mp->tmem)
 		{
-			v->a = (l > top + 1 && l > 3 ? a0 : a) & MDL_PA_MASK;
+			u32 e = (l > top + 1 && l > 3 ? 0 : a - a0) + sz;
+			v->a = (a0 + e - sz) & MDL_PA_MASK;
 			v->ok = mdl_ram_ok(m, v->a, sz);
+			end = e > end ? e : end;
 			a += sz;
 		}
 		else
@@ -126,6 +150,11 @@ void mdl_tex_setup(mdl_map* mp, const gx_snap* st, u32 n, const mdl* m)
 			}
 		}
 	}
+	//efb copies keep the lines of a ram map whose levels fit its cache regions (bits 15-17 : 3 32 kb , 4 128 kb , 5 512 kb ,
+	//even + odd , tex_int.h tex_cache_bytes)
+	u32 ce = (i1 >> 15) & 7, co = (i2 >> 15) & 7;
+	u32 cap = (ce >= 3 && ce <= 5 ? 0x8000u << (ce - 3) * 2 : 0) + (co >= 3 && co <= 5 ? 0x8000u << (co - 3) * 2 : 0);
+	mp->keep = !mp->tmem && end <= cap;
 }
 
 //line cache
@@ -138,9 +167,21 @@ void mdl_tc_drop(mdl* m, u32 kind, u32 lo, u32 hi)
 			continue;
 		bool tm = l.tag >> 31;
 		u32 a = (l.tag & 0x7FFFFFFF) << 5;
-		bool d = kind == 0 ? !tm : kind == 1   ? tm
-		                           : kind == 2 ? true
-		                                       : !tm && a < hi && lo < a + 32;
+		bool d;
+		if (kind == 0)
+			d = !tm;
+		else if (kind == 1)
+			d = tm;
+		else if (kind == 2)
+			d = true;
+		else if (kind == 4)
+			d = l.stale;
+		else
+		{
+			d = !tm && a < hi && lo < a + 32;
+			if (d && l.keep)
+				d = false, l.stale = true;
+		}
 		if (d)
 			l.tag = ~0u;
 	}
@@ -149,7 +190,7 @@ void mdl_tc_drop(mdl* m, u32 kind, u32 lo, u32 hi)
 }
 
 //the 32 bytes of a line , through the cache (fill on a miss) ; records the line in the current request
-static void line_rd(mdl* m, bool tm, u32 a, u8 out[32])
+static void line_rd(mdl* m, bool tm, u32 a, u8 out[32], bool keep = false)
 {
 	u32 tag = (tm ? 0x80000000u : 0) | a >> 5;
 	m->perf[P_TEX_LINES]++;
@@ -180,6 +221,7 @@ static void line_rd(mdl* m, bool tm, u32 a, u8 out[32])
 	{
 		hit = vic;
 		hit->tag = tag;
+		hit->stale = false;
 		//the tmem image is in ddr3 too (TMEM_BASE default)
 		if (tm)
 			memcpy(hit->d, m->tmem + (a & MDL_TMEM_MASK & ~31u), 32);
@@ -201,6 +243,7 @@ static void line_rd(mdl* m, bool tm, u32 a, u8 out[32])
 	else if (r && !seen && r->n < MDL_REQ_LINES)
 		r->line[r->n++] = tag;
 	hit->use = ++m->tc_use;
+	hit->keep = keep;
 	memcpy(out, hit->d, 32);
 }
 
@@ -244,17 +287,48 @@ static INLINE void c5a3(u8* o, u32 v)
 		put(o, x4((v >> 8) & 15), x4((v >> 4) & 15), x4(v & 15), x3((v >> 12) & 7));
 }
 
-//palette entry idx (palette ram : tmem at fill time ; tmem doesn't change inside a segment)
-static void ctlut(const mdl* m, u8* o, u32 fmt, u32 tlut, u32 idx)
+//palette entry idx of texel x , y (palette ram : tmem at fill time ; tmem doesn't change inside a segment) : the odd
+//half as 16384 lines of 32 bytes , line ((tlut line) | idx) & 0x3FFF , 16 bit word (x & 1) * 3 + (y & 1) * 12 (a tlut load
+//writes an entry 16 times) . tlut format 3 : a part of the entry by x , y as I4 (ci4) / I8 (ci8) / IA4 (ci14x2)
+static void ctlut(const mdl* m, u8* o, u32 cf, u32 fmt, u32 tlut, u32 idx, u32 x, u32 y)
 {
-	u32 a = (tlut + idx * 2) & MDL_TMEM_MASK;
-	u32 v = (u32)m->tmem[a] << 8 | m->tmem[(a + 1) & MDL_TMEM_MASK];
+	u32 a = 0x80000 + ((((tlut - 0x80000) >> 5) | idx) & 0x3FFF) * 32 + ((x & 1) * 3 + (y & 1) * 12) * 2;
+	u32 v = (u32)m->tmem[a] << 8 | m->tmem[a + 1];
 	if (fmt == 1)
 		c565(o, v);
 	else if (fmt == 2)
 		c5a3(o, v);
-	else
+	else if (fmt == 0)
 		put(o, v & 255, v & 255, v & 255, v >> 8);
+	else if (cf == TF_CI4)
+	{
+		u32 i = x4((v >> (12 - ((x & 1) * 2 + (y & 1)) * 4)) & 15);
+		put(o, i, i, i, i);
+	}
+	else
+	{
+		u32 b = (v >> ((x & 1) ? 0 : 8)) & 255;
+		if (cf == TF_CI8)
+			put(o, b, b, b, b);
+		else
+			put(o, x4(b & 15), x4(b & 15), x4(b & 15), x4(b >> 4));
+	}
+}
+
+//a preloaded line as 4 bit formats read it : in each 8 bytes , the high nibbles of bytes 0-7 then the low ones (the
+//preload types put ram nibbles there , mdl_cmd.cpp)
+static void line_4b(u8 d[32])
+{
+	u8 t[32];
+	for (u32 g = 0; g < 32; g += 8)
+		for (u32 k = 0; k < 8; k++)
+		{
+			u32 n0 = k * 2, n1 = k * 2 + 1;
+			u32 h = n0 < 8 ? d[g + n0] >> 4 : d[g + n0 - 8] & 15;
+			u32 l = n1 < 8 ? d[g + n1] >> 4 : d[g + n1 - 8] & 15;
+			t[g + k] = (u8)(h << 4 | l);
+		}
+	memcpy(d, t, 32);
 }
 
 static INLINE u32 hw16(const u8* d, u32 n)
@@ -275,7 +349,7 @@ static void fetch(mdl* m, const mdl_map* mp, u32 l, u32 x, u32 y, u8 o[4])
 	//x y 10 bits , 16 bit block index , 23 bit offset in the texture . a 2^n size needs a shift , no product
 	x = cutu(x, 10);
 	y = cutu(y, 10);
-	u32 bpr = (v->w + (1 << wl) - 1) >> wl;
+	u32 bpr = v->p;
 	u32 blk = cutu((bpr & (bpr - 1) ? (u32)mul(MU_TEX, y >> hl, -8, bpr, -9) : (y >> hl) * bpr) + (x >> wl), 16);
 	u32 bx = x & ((1 << wl) - 1), by = y & ((1 << hl) - 1);
 	u32 n = by << wl | bx;
@@ -283,13 +357,15 @@ static void fetch(mdl* m, const mdl_map* mp, u32 l, u32 x, u32 y, u8 o[4])
 	if (!mp->tmem)
 	{
 		u32 a = (v->a + blk * (f == TF_RGBA8 ? 64 : 32)) & MDL_PA_MASK;
-		line_rd(m, false, a, d);
+		line_rd(m, false, a, d, mp->keep);
 		if (f == TF_RGBA8)
-			line_rd(m, false, a + 32, d2);
+			line_rd(m, false, a + 32, d2, mp->keep);
 	}
 	else
 	{
 		line_rd(m, true, (v->a + blk * 32) & MDL_TMEM_MASK, d);
+		if (f == TF_I4 || f == TF_CI4 || f == TF_CMPR)
+			line_4b(d);
 		if (f == TF_RGBA8)
 			line_rd(m, true, (v->b + blk * 32) & MDL_TMEM_MASK, d2);
 	}
@@ -324,13 +400,13 @@ static void fetch(mdl* m, const mdl_map* mp, u32 l, u32 x, u32 y, u8 o[4])
 		break;
 	}
 	case TF_CI4:
-		ctlut(m, o, mp->tlut_fmt, mp->tlut, (d[n >> 1] >> ((n & 1) ? 0 : 4)) & 15);
+		ctlut(m, o, f, mp->tlut_fmt, mp->tlut, (d[n >> 1] >> ((n & 1) ? 0 : 4)) & 15, x, y);
 		break;
 	case TF_CI8:
-		ctlut(m, o, mp->tlut_fmt, mp->tlut, d[n]);
+		ctlut(m, o, f, mp->tlut_fmt, mp->tlut, d[n], x, y);
 		break;
 	case TF_CI14X2:
-		ctlut(m, o, mp->tlut_fmt, mp->tlut, hw16(d, n) & 0x3FFF);
+		ctlut(m, o, f, mp->tlut_fmt, mp->tlut, hw16(d, n) & 0x3FFF, x, y);
 		break;
 	case TF_CMPR: {
 		//sub block (tl tr bl br) of 8 bytes : 2 rgb565 colours , a row byte per texel row
@@ -364,11 +440,12 @@ static void fetch(mdl* m, const mdl_map* mp, u32 l, u32 x, u32 y, u8 o[4])
 
 //lod (tex.cpp quad_lod) , 1/32 , biased : the largest |ds| / |dt| , its leading one and the 5 bits under it (a priority
 //encoder and a shift , no multiplier) . differences 26 bits signed , rho saturated at 2^21 (past every level w/ any bias) ,
-//the biased lod saturated to -1 .. 320 , 10 bits signed (a 0 rho is as a 1 : under 0 w/ any bias)
-static INLINE u32 rho1(s32 a, s32 b)
+//the biased lod saturated to -1 .. 320 , 10 bits signed (a 0 rho is as a 1 : under 0 w/ any bias) . BP_FIELD_MODE
+//bit 0 : the second difference >> 1
+static INLINE u32 rho1(s32 a, s32 b, u32 sh = 0)
 {
 	s32 d = cuts(a - b, 26);
-	u32 r = (u32)(d < 0 ? ~d : d);
+	u32 r = (u32)(d < 0 ? ~d : d) >> sh;
 	return r >> 21 ? 1 << 21 : r;
 }
 
@@ -377,7 +454,7 @@ static s32 quad_lod(const mdl_map* mp, const s32 st[4][2])
 	u32 a = mp->diag ? 3 : 1, b = mp->diag ? 1 : 0, r = 0;
 	for (u32 k = 0; k < 2; k++)
 	{
-		u32 d0 = rho1(st[a][k], st[0][k]), d1 = rho1(st[2][k], st[b][k]);
+		u32 d0 = rho1(st[a][k], st[0][k]), d1 = rho1(st[2][k], st[b][k], mp->field);
 		r = d0 > r ? d0 : r;
 		r = d1 > r ? d1 : r;
 	}
