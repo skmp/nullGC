@@ -84,8 +84,10 @@ All of COMMANDS.md v0.1 that changes a bit:
 - segments, with any tile order;
 - every ISP class: BATCH, ordered, NOSHADE, and PEZ with the late-z drain;
 - the TEV;
-- every texture format (I4, I8, IA4, IA8, RGB565, RGB5A3, RGBA8, CI4, CI8, CI14X2, CMPR) and every TLUT format;
-- RAM and preloaded maps, every wrap / filter / mip mode, levels outside RAM;
+- every texture format (I4, I8, IA4, IA8, RGB565, RGB5A3, RGBA8, CI4, CI8, CI14X2, CMPR) and every TLUT format (3
+  included), TLUT lines and loads, the preload types' nibble order, as measured (docs/hw/GX_PIXEL.md "Texture memory");
+- RAM and preloaded maps, every wrap / filter / mip mode, the measured RAM mip chains of any size, levels outside RAM;
+- EFB copies keep the cache lines of maps that fit their cache regions (stale until TEX_INVAL);
 - every PE mode and EFB format, including Z16 compare;
 - every copy, including clears with pending tiles, ZDEAD and the aperture.
 

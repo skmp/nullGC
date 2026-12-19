@@ -1,14 +1,16 @@
 //textures : tmem , tmem loads (preload , tlut) , the texture cache , per renderer map state , sampling
 //
 //model
-//  tmem : 1mb (tex_int.h) . BP_PRELOAD copies ram into it , BP_TLUT_LOAD copies palettes into the odd half .
+//  tmem : 1mb (tex_int.h) . BP_PRELOAD copies ram into it (nibble order by type) , BP_TLUT_LOAD palettes into the odd
+//  half , one entry a 32 byte line .
 //  a map either reads its texels from ram through the texture cache (BP_TX_IMAGE1 bit 21 clear) or from
 //  what was preloaded (bit 21 set , tmem even/odd addresses from BP_TX_IMAGE1/2) . ci palettes always come
 //  from tmem (BP_TX_TLUT)
 //  cache : whole decoded textures (all the levels the map can reach) , keyed by source , format , size ,
-//  levels , palette . like the hw the cache is not coherent w/ cpu writes to ram : a ram texture stays
-//  as first read until BP_TEX_INVAL (any value drops every ram texture) or tex_ram_written (gx efb copy
-//  over it) . preloads and tlut loads (any tmem write) drop the tmem textures and the ci ones , so what
+//  levels , palette , cache regions . like the hw the cache is not coherent w/ ram writes : a ram texture stays as
+//  first read until BP_TEX_INVAL (any value drops every ram texture) , efb copies over it too when it fits its
+//  map's cache regions (tex_cache_bytes , measured : a wii keeps the cached texels) , else a copy drops it
+//  (tex_ram_written) . preloads and tlut loads (any tmem write) drop the tmem textures and the ci ones , so what
 //  comes from tmem is always its current contents (the webgpu backend reads tmem at sample time)
 //  unlike the hw it doesn't evict lines , only the whole cache past TEX_BUDGET (tex_int.h) , a game that
 //  forgets to invalidate sees stale texels until then (the hw would see them until the lines got evicted)
@@ -23,9 +25,8 @@
 //  0-1 mip : 0 none (level 0) , 1 nearest level (rounded) , 2 linear between floor(lod) and the next , 5 bit weight ,
 //  truncated (3 like 2 , not measured) . the lod is clamped to [min_lod , max_lod] (BP_TX_MODE1 , 1/16ths) for the
 //  levels only
-//  levels : level n is max(w>>n,1) x max(h>>n,1) , right after level n-1 in ram . the cache decodes up to
-//  ceil(max_lod) or the 1x1 level (preloaded) / level 10 (ram) , whichever comes first ; ram levels past the 1x1 one
-//  are 1x1 levels where a wii reads them (tex_nlev)
+//  levels : sizes , pitches and where they start as tex_lvl_get (measured for ram I4 .. RGBA8) . the cache decodes up to
+//  ceil(max_lod) or the 1x1 level (preloaded) / level 10 (ram) , whichever comes first (tex_nlev)
 //  texels : coords are level 0 texels w/ GX_TC_FRAC bits , level n uses them >> n ; nearest : floor ,
 //  linear : the 4 texels around (s-0.5 , t-0.5) , 6 bit weights , lerp in s then in t , each truncated to 8 bits .
 //  mirrored + mip linear : the next level's position halves after the mirroring (rounds the other way there)
@@ -53,6 +54,7 @@ enum
 	K_WH,
 	K_NLEV,
 	K_TLUT,//tlut tmem address | fmt << 20 , ci only
+	K_CACHE,//ram : tex_cache_bytes of the map's regions
 	K_N
 };
 
@@ -63,7 +65,7 @@ struct tex_img
 	u32 lo, hi;//ram bytes read , [lo , hi)
 	u32 nlev;
 	u32 lw[TEX_LEVELS], lh[TEX_LEVELS], lofs[TEX_LEVELS];//level sizes , texel offsets in px
-	u32 la[TEX_LEVELS], lb[TEX_LEVELS];//level source addresses (tex_src a , b)
+	u32 la[TEX_LEVELS], lb[TEX_LEVELS], lp[TEX_LEVELS];//level source addresses (tex_src a , b) , pitches in blocks
 	u32 bytes, cost;//px bytes , tex_img_cost
 	u8* px;//r g b a
 };
@@ -147,7 +149,8 @@ u32 tex_held()
 	return grave_bytes;
 }
 
-//drops images : kind 0 ram ones , 1 tmem or ci ones , 3 all , 4 ram ones over [lo , hi)
+//drops images : kind 0 ram ones , 1 tmem or ci ones , 3 all , 4 ram ones over [lo , hi) bigger than their cache
+//regions
 static void cache_drop(u32 kind, u32 lo = 0, u32 hi = 0)
 {
 	bool any = false;
@@ -167,7 +170,7 @@ static void cache_drop(u32 kind, u32 lo = 0, u32 hi = 0)
 				d = i->key[K_SRC] == 1 || tex_fmt_ci(i->key[K_FMT]);
 				break;
 			case 4:
-				d = i->key[K_SRC] == 0 && i->lo < hi && lo < i->hi;
+				d = i->key[K_SRC] == 0 && i->lo < hi && lo < i->hi && i->hi - i->lo > i->key[K_CACHE];
 				break;
 			default:
 				d = true;
@@ -206,26 +209,44 @@ void tex_term()
 	tex_release();
 }
 
-//ram -> tmem , n 32 byte lines , dst wraps at 1mb
-static void tmem_load(u32 dst, u32 pa, u32 n)
+//ram -> tmem , n 32 byte lines , dst wraps at 1mb , each line w/ the nibble order of preload type t (tex_pre_nib)
+static void tmem_load(u32 dst, u32 pa, u32 n, u32 t = 2)
 {
 	pa &= GX_PA_MASK;
 	bool ok = gx_ram_ok(pa, n * 32);
-	for (u32 i = 0; i < n * 8; i++)
-		tex_tmem[((dst >> 2) + i) & (TEX_TMEM_MASK >> 2)] = ok ? g_r32(pa + i * 4) : 0;
+	for (u32 l = 0; l < n; l++)
+	{
+		u32 r[8], d = ((dst >> 2) + l * 8) & (TEX_TMEM_MASK >> 2);
+		for (u32 i = 0; i < 8; i++)
+			r[i] = ok ? g_r32(pa + l * 32 + i * 4) : 0;
+		for (u32 i = 0; i < 8; i++)
+		{
+			u32 v = r[i];
+			if (t < 2)
+			{
+				v = 0;
+				for (u32 j = 0; j < 8; j++)
+				{
+					u32 q = tex_pre_nib(t, i * 8 + j);
+					v |= ((r[q >> 3] >> (28 - (q & 7) * 4)) & 15) << (28 - j * 4);
+				}
+			}
+			tex_tmem[d + i] = v;
+		}
+	}
 }
 
 //BP_PRELOAD_ADDR : ram >> 5 , BP_PRELOAD_EVEN/ODD : tmem >> 5 , BP_PRELOAD : bits 0-14 count ,
 //15-16 type . type 3 (rgba8) : each 64 bytes of ram go 32 to even , 32 to odd , count of those pairs ;
-//else count 32 byte lines to even
+//else count 32 byte lines to even . the type picks the nibble order in a line (tmem_load , measured)
 void tex_preload(const gx_snap* st)
 {
 	u32 pa = (st->bp[BP_PRELOAD_ADDR] & 0xFFFFFF) << 5;
 	u32 even = (st->bp[BP_PRELOAD_EVEN] & 0x7FFF) << 5;
 	u32 odd = (st->bp[BP_PRELOAD_ODD] & 0x7FFF) << 5;
 	u32 v = st->bp[BP_PRELOAD];
-	u32 n = v & 0x7FFF;
-	if (((v >> 15) & 3) == 3)
+	u32 n = v & 0x7FFF, t = (v >> 15) & 3;
+	if (t == 3)
 	{
 		for (u32 i = 0; i < n; i++)
 		{
@@ -234,16 +255,29 @@ void tex_preload(const gx_snap* st)
 		}
 	}
 	else
-		tmem_load(even, pa, n);
+		tmem_load(even, pa, n, t);
 	cache_drop(1);
 }
 
-//BP_TLUT_ADDR : ram >> 5 , BP_TLUT_LOAD : bits 0-9 tmem (0x80000 + v << 9) , 10-20 count of 16 entries
+//BP_TLUT_ADDR : ram >> 5 , BP_TLUT_LOAD : bits 0-9 r , 10-20 n (measured) : n 0 loads nothing , else ((n - 1) & 0x3FF) + 1
+//ram lines of 16 entries , entry e to tlut line (r * 16 + e) & 0x3FFF (tex_int.h) , 16 times
 void tex_tlut_load(const gx_snap* st)
 {
-	u32 pa = (st->bp[BP_TLUT_ADDR] & 0xFFFFFF) << 5;
+	u32 pa = ((st->bp[BP_TLUT_ADDR] & 0xFFFFFF) << 5) & GX_PA_MASK;
 	u32 v = st->bp[BP_TLUT_LOAD];
-	tmem_load(TEX_TLUT_BASE + ((v & 0x3FF) << 9), pa, (v >> 10) & 0x7FF);
+	u32 n = (v >> 10) & 0x7FF;
+	if (!n)
+		return;
+	n = ((n - 1) & 0x3FF) + 1;
+	bool ok = gx_ram_ok(pa, n * 32);
+	for (u32 e = 0; e < n * 16; e++)
+	{
+		u32 x = ok ? g_r32(pa + (e & ~1u) * 2) : 0;
+		x = e & 1 ? x & 0xFFFF : x >> 16;
+		u32* d = &tex_tmem[(TEX_TLUT_BASE + ((((v & 0x3FF) << 4) + e) & (TEX_TLUT_LINES - 1)) * 32) >> 2];
+		for (u32 i = 0; i < 8; i++)
+			d[i] = x << 16 | x;
+	}
 	cache_drop(1);
 }
 
@@ -252,6 +286,8 @@ void tex_invalidate(const gx_snap* st)
 	cache_drop(0);
 }
 
+//an efb copy doesn't touch the texture cache (measured , GX_PIXEL.md) : a cached texture keeps its old texels until
+//BP_TEX_INVAL , when it fits its cache regions (tex_cache_bytes)
 void tex_ram_written(u32 pa, u32 n)
 {
 	pa &= GX_PA_MASK;
@@ -277,10 +313,12 @@ static tex_img* img_make(const u32* k)
 	memcpy(im->key, k, sizeof(im->key));
 	im->nlev = k[K_NLEV];
 	u32 n = 0;
+	tex_lvl lv[TEX_LEVELS];
 	for (u32 l = 0; l < im->nlev; l++)
 	{
-		im->lw[l] = w >> l ? w >> l : 1;
-		im->lh[l] = h >> l ? h >> l : 1;
+		tex_lvl_get(fmt, w, h, l, k[K_SRC] != 0, &lv[l]);
+		im->lw[l] = lv[l].w;
+		im->lh[l] = lv[l].h;
 		im->lofs[l] = n;
 		n += im->lw[l] * im->lh[l];
 	}
@@ -301,17 +339,19 @@ static tex_img* img_make(const u32* k)
 	{
 		u32 sz = tex_level_bytes(fmt, im->lw[l], im->lh[l]);
 		tex_src v = s;
-		if (!s.tmem && tex_lvl_base(l, w, h))
-			v.a = k[K_A];
-		im->la[l] = v.a;
-		im->lb[l] = v.b;
-		tex_dec_level(fmt, &v, im->lw[l], im->lh[l], tf, tl, im->px + im->lofs[l] * 4);
 		if (!s.tmem)
 		{
-			s.a += sz;
-			end = v.a + sz > end ? v.a + sz : end;
+			//ram levels : tex_lvl_get's blocks from the base , its pitch
+			v.a = k[K_A] + lv[l].blk * (fmt == TF_RGBA8 ? 64 : 32);
+			end = v.a + tex_lvl_span(fmt, &lv[l]) > end ? v.a + tex_lvl_span(fmt, &lv[l]) : end;
 		}
-		else if (fmt == TF_RGBA8)
+		im->la[l] = v.a;
+		im->lb[l] = v.b;
+		im->lp[l] = lv[l].pitch;
+		tex_dec_level(fmt, &v, im->lw[l], im->lh[l], lv[l].pitch, tf, tl, im->px + im->lofs[l] * 4);
+		if (!s.tmem)
+			continue;
+		if (fmt == TF_RGBA8)
 		{
 			//preloaded mips : rgba8 levels keep the ar/gb split , both halves move on
 			s.a += sz / 2;
@@ -413,6 +453,7 @@ static void map_setup(tex_map* m, const gx_snap* st, u32 n)
 		k[K_A] = ((i3 & 0xFFFFFF) << 5) & GX_PA_MASK;
 		k[K_B] = 0;
 	}
+	k[K_CACHE] = k[K_SRC] ? 0 : tex_cache_bytes(i1, i2);
 	k[K_FMT] = fmt;
 	k[K_WH] = w | h << 16;
 	k[K_NLEV] = nlev;
@@ -707,11 +748,10 @@ bool tex_commit(tex_ctx* d)
 	return hit;
 }
 
-//source byte of texel (x , y) of a w wide level at base
-static u32 tap_addr(u32 fmt, bool tmem, u32 base, u32 w, u32 x, u32 y)
+//source byte of texel (x , y) of a level at base , bpr blocks a row
+static u32 tap_addr(u32 fmt, bool tmem, u32 base, u32 bpr, u32 x, u32 y)
 {
 	u32 wl = tex_blk_wl(fmt), hl = tex_blk_hl(fmt);
-	u32 bpr = (w + (1 << wl) - 1) >> wl;
 	u32 blk = (y >> hl) * bpr + (x >> wl);
 	u32 bx = x & ((1 << wl) - 1), by = y & ((1 << hl) - 1);
 	u32 o;
@@ -723,6 +763,9 @@ static u32 tap_addr(u32 fmt, bool tmem, u32 base, u32 w, u32 x, u32 y)
 		                                                                                             : 16;
 		o = ((by << wl | bx) * bpp) >> 3;
 	}
+	//preloaded 4 bit formats : the byte of the texel's nibble (tex_nib4)
+	if (tmem && tex_fmt_4b(fmt))
+		o = tex_nib4(fmt == TF_CMPR ? o * 2 : (by << wl | bx)) >> 1;
 	u32 a = base + blk * (fmt == TF_RGBA8 && !tmem ? 64 : 32) + o;
 	return tmem ? a & TEX_TMEM_MASK : a & GX_PA_MASK;
 }
@@ -733,7 +776,7 @@ static void level_taps(const tex_map* m, const tex_img* im, const lsel* ls, u32 
 	taps p;
 	level_pos(m, im, ls, k, st, &p);
 	for (u32 i = 0; i < (ls->lin ? 4u : 1u); i++)
-		o->a[o->n++] = tap_addr(im->key[K_FMT], im->key[K_SRC] != 0, im->la[p.l], im->lw[p.l], p.x[i & 1], p.y[i >> 1]);
+		o->a[o->n++] = tap_addr(im->key[K_FMT], im->key[K_SRC] != 0, im->la[p.l], im->lp[p.l], p.x[i & 1], p.y[i >> 1]);
 }
 
 void tex_taps_get(const tex_ctx* t, u32 map, const s32 st[4][2], u32 mask, tex_taps* out)
@@ -782,5 +825,5 @@ void tex_decode_rgba(u32 fmt, u32 pa, u32 w, u32 h, u32 tlut_fmt, u32 tlut_tmem,
 	s.tmem = false;
 	s.a = pa;
 	s.b = 0;
-	tex_dec_level(fmt, &s, w, h, tlut_fmt, tlut_tmem, out);
+	tex_dec_level(fmt, &s, w, h, 0, tlut_fmt, tlut_tmem, out);
 }

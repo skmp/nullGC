@@ -152,11 +152,55 @@ Repeat at n - 1 for sizes not a power of 2, and a + 1 = n, read past the texture
 ## Mip levels
 
     nearest : L = (lod + 16) >> 5 ; linear : L = lod >> 5 and L + 1 , weight lod & 31
-    top = the 1x1 level ; levels 0 .. top one after another
-    top < L <= 10 : a 1x1 level (texel 0 of one block) at
-        the end of level top + (L - top - 1) blocks     L <= max(top + 1 , 3)
-        the texture's base address                      else
-    L >= 11 : stale texture cache lines on the Wii ; level 10 (choice) . preloaded (tmem) textures stop at top (choice)
+
+RAM textures I4 .. RGBA8, any size (BW x BH the format's block, B its bytes):
+
+    bw = ceil(w / BW) , bh = ceil(h / BH)      level 0 in blocks ; lsb(v) = v & -v
+    level L : ((w - 1) >> L) + 1 x ((h - 1) >> L) + 1 texels , rows max(bw >> L , 1) blocks apart
+              (fewer than the level needs when it is wider : rows overlap)
+    start   : B * sum over k < L of max(lsb(bw) >> k , 1) max(lsb(bh) >> k , 1)
+              the base address when L > top + 1 and L > 3 , top = log2(4 max(lsb(bw) , lsb(bh)))
+    power of 2 sizes : the usual chain , levels past the 1x1 one 1x1 levels (texel 0 of one block)
+    L >= 11 : stale texture cache lines on the Wii ; level 10 (choice) . preloaded (tmem) textures stop at the 1x1 level (choice)
+
+CI and CMPR chains (choice: they differ on the Wii, not fitted) and preloaded textures: level L is max(w >> L, 1) x
+max(h >> L, 1) in whole blocks, levels one after another (preloaded: RGBA8 AR and GB halves move on together, other
+formats alternate even and odd), past top + 1 and 3 at the base, top = log2(max(w, h)).
+
+## Texture memory
+
+TMEM: 1 MB, the odd half (0x80000-0xFFFFF) is 16384 TLUT lines of 32 bytes.
+
+    TLUT load (BP 0x64 ram >> 5 , BP 0x65 = r | n << 10) :
+      n = 0 : nothing ; else ((n - 1) & 0x3FF) + 1 ram lines , 16 entries each
+      entry e -> line (16 r + e) & 0x3FFF , written 16 times (all 16 words of the line)
+    lookup (BP 0x98 + m = r | format << 10) : line (r << 4 | idx) & 0x3FFF      or-ed , not added ; CI14X2 14 bits
+      word (x & 1) 3 + (y & 1) 12 of the line , x y the texel                     (all equal after a TLUT load)
+    formats 0 1 2 : IA8 , RGB565 , RGB5A3
+    format 3 : a part of the entry by texel x , y
+      CI4    nibble (x & 1) 2 + (y & 1) from bit 15 , as I4
+      CI8    byte x & 1 (0 the high one) , as I8
+      CI14X2 that byte as IA4
+
+The word rule was seen after the fact (16 px where a texture's cache fill wrote TLUT lines, see the open list); a
+TLUT load makes it invisible.
+
+    preload (BP 0x60 ram >> 5 , 0x61 even >> 5 , 0x62 odd >> 5 , 0x63 = n | type << 15) :
+      type 3 : n 64 byte pairs , 32 bytes to even , 32 to odd ; types 0-2 : n 32 byte lines to even
+      in each 32 byte line , nibble s (0 the high nibble of byte 0) holds ram nibble P(s) :
+        type 2 , 3 : s
+        type 1     : s bits 0-3 rotated right by 1
+        type 0     : s bits (0 1 2 3 4 5) to bits (0 1 4 2 5 3)
+      4 bit formats (I4 ; CI4 , CMPR : choice) read the q-th nibble of their ram layout from nibble
+        (q & 0x30) | rotl4(q & 15)      in 8 bytes : the high nibbles of bytes 0-7 , then the low ones
+      the other formats read nibble q
+      RGBA8 reads block r from even and odd line r
+
+So 8, 16 and 32 bit textures read RAM order after a type 2 or 3 preload, 4 bit ones after a type 1.
+
+    EFB copy over a cached RAM texture : the cache keeps the old texels until BP 0x66 (texture and XFB copies)
+      nullGC : when the texture's levels fit its map's cache regions (BP 0x8C / 0x90 + m bits 15-17 : 3 32 KB ,
+      4 128 KB , 5 512 KB , even + odd) ; a bigger one is dropped (choice)
 
 ## Setup planes
 
@@ -290,6 +334,8 @@ BP 0x41 bit 11, the subtract bit in public lists, does nothing.
 - Infinities and NaN. Denormals, w = 0 at a vertex, q = 0 at a vertex and a q plane of 0 along a column match nullGC.
 - What the units do past the widths they need; p and q of slivers that need more than 26 bits (coverage matches, the texture coordinate does not, not modelled).
 - What bilinear reads past a texture's size (non power of 2 repeat / mirror: a deterministic residue that looks like texture cache aliasing); mip levels 11 and up.
+- The texture cache: where other sizes, formats and regions put their lines, associativity, replacement, mip levels in the cache. A preload or TLUT load over a cache region replaces cached lines (seen for one texture), a cache fill writes TLUT lines (seen once). A copy over a partly cached texture shows old and new texels. nullGC keeps whole textures.
+- CI and CMPR mip chains; preloaded mip chains; the preload count width, its wrap near 0x7FFE0 / 0xFFFE0, odd destinations of types 0-2, which class CI4 and CMPR read as; the bytes an RGBA8 map reads from odd lines a type 0-2 preload did not write.
 - The first draw after an indirect map moves can read the previous map's texel on the Wii (a cache or timing effect). The arithmetic of exponents up to 63 and the final wrap match.
 - Line and point offsets with range bias or cylindrical wrap; light denominators that are denormal or exactly 0.
 - The scissor limit's x side.

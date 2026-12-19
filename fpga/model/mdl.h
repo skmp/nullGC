@@ -175,7 +175,7 @@ struct mdl_tst
 //a texture map's decoded state (mdl_tex.cpp)
 struct mdl_lvl
 {
-	u32 w, h;
+	u32 w, h, p;//size , blocks a row
 	u32 a, b;//ram pa / tmem even , tmem odd (rgba8)
 	bool ok;//ram level inside ram
 };
@@ -187,6 +187,7 @@ struct mdl_map
 	u32 nlev;
 	mdl_lvl l[MDL_LEVELS];
 	u32 tlut, tlut_fmt;
+	bool keep;//ram : its levels' bytes fit the cache regions (BP_TX_IMAGE1 / 2 bits 15-17) , kept over efb copies
 };
 
 //the tev's decoded state (mdl_tev.cpp)
@@ -290,6 +291,7 @@ struct mdl_line
 {
 	u32 tag;//space << 31 | addr >> 5 , ~0 : empty
 	u64 use;
+	bool keep;//the last map that read it fits its cache regions : an efb copy over it keeps it
 	u8 d[32];
 };
 
@@ -414,7 +416,7 @@ void mdl_mults();//prints the products a triangle , a prim in a tile and a pixel
 //mdl_tex.cpp
 void mdl_tex_setup(mdl_map* mp, const gx_snap* st, u32 n, const mdl* m);
 void mdl_tex_sample(mdl* m, const mdl_map* mp, const s32 st[4][2], u32 mask, u8 out[4][4]);
-//cache drops : RAM lines , TMEM lines , all , ram lines over [lo , hi)
+//cache drops : RAM lines , TMEM lines , all , ram lines over [lo , hi) w/o keep (an efb copy)
 void mdl_tc_drop(mdl* m, u32 kind, u32 lo = 0, u32 hi = 0);
 //timing of one quad's requests , returns the clock the texels are all there
 double mdl_tex_time(mdl* m, double t_front, double* t_issue);
