@@ -36,8 +36,10 @@
 #define PI_RESET 0x24
 #define PI_REVISION 0x2C
 
-#define PI_FIFO_ADDR 0x03FFFFE0
-#define PI_FIFO_WRAP 0x04000000
+//fifo regs store 29 bit 32 byte aligned addresses , the wptr's wrap flag is bit 29 : set when the pipe wraps to base ,
+//sticky , cleared (not set) by a wptr write (measured , wii)
+#define PI_FIFO_ADDR 0x1FFFFFE0
+#define PI_FIFO_WRAP 0x20000000
 
 //PI_RESET bits , active low
 #define PI_RESET_SYS 1//0 = hot reset

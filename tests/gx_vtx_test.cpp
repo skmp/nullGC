@@ -176,15 +176,22 @@ static void t_nrm()
 	CHECK_F(vo[0].tan[0], -0.5f);
 	CHECK_F(vo[0].tan[1], 32767.0f / 16384.0f);
 	CHECK_F(vo[0].tan[2], -2.0f);
-	//u8 / u16 normals : unsigned , same fraction bits
+	//u8 / u16 normals : unsigned , the integer unscaled (measured , wii : u8 255 is 255.0 , u16 1 is 1.0)
 	fmt(GX_VA_DIRECT << 11, 0, NRM(0, GX_F_U8), 0, 0);
 	sb(0xC0);
 	sb(0x01);
-	sb(0x80);
+	sb(0xFF);
 	run(1);
-	CHECK_F(vo[0].nrm[0], 3.0f);
-	CHECK_F(vo[0].nrm[1], 1.0f / 64.0f);
-	CHECK_F(vo[0].nrm[2], 2.0f);
+	CHECK_F(vo[0].nrm[0], 192.0f);
+	CHECK_F(vo[0].nrm[1], 1.0f);
+	CHECK_F(vo[0].nrm[2], 255.0f);
+	fmt(GX_VA_DIRECT << 11, 0, NRM(1, GX_F_U16), 0, 0);
+	for (u32 i = 0; i < 9; i++)
+		sh(i == 4 ? 0xFFFF : i);
+	run(1);
+	CHECK_F(vo[0].nrm[1], 1.0f);
+	CHECK_F(vo[0].bin[1], 65535.0f);
+	CHECK_F(vo[0].tan[2], 8.0f);
 	//f32 nbt
 	fmt(GX_VA_DIRECT << 11, 0, NRM(1, GX_F_F32), 0, 0);
 	for (u32 i = 0; i < 9; i++)

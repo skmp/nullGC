@@ -356,6 +356,9 @@ void xf_assemble(u32 prim, const xf_vert* v, u32 n)
 			tri(&v[i], &v[i + 1], &v[i + 2]);
 			tri(&v[i], &v[i + 2], &v[i + 3]);
 		}
+		//a trailing 3 still draws its first triangle , 1 or 2 nothing (measured)
+		if (n % 4 == 3)
+			tri(&v[n - 3], &v[n - 2], &v[n - 1]);
 		break;
 	case GX_PRIM_TRIS:
 		for (u32 i = 0; i + 2 < n; i += 3)

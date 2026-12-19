@@ -445,7 +445,7 @@ void gx_prf_draw(u32 prim, u32 vat, u32 nvtx, u32 vsz, u32 ntri, u64 clk)
 	{
 	case GX_PRIM_QUADS:
 	case GX_PRIM_QUADS2:
-		nt = nvtx / 4 * 2;
+		nt = nvtx / 4 * 2 + (nvtx % 4 == 3);
 		break;
 	case GX_PRIM_TRIS:
 		nt = nvtx / 3;

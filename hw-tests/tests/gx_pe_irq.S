@@ -72,14 +72,15 @@ pe_handler:
 	stw r9, 4(r25)
 	stw r9, 8(r25)
 	stw r9, 12(r25)
-	//both pe interrupts enabled , status clear , the pi passes both
-	li r9, GX_ISR_TOKEN | GX_ISR_FINISH | GX_ISR_TOKEN_EN | GX_ISR_FINISH_EN
-	sth r9, GX_PE_ISR(r31)
+	//both pe interrupts enabled , status clear , the pi passes both ; after the reset , it sets the pe enables to
+	//finish only (measured , docs/hw/GX_CP.md)
 	li r9, GX_PI_INT_PE_TOKEN | GX_PI_INT_PE_FINISH
 	stw r9, GX_PI_INTMR(r26)
 	T_EXC_INSTALL 0x500, pe_handler
 
 	GX_RESET
+	li r9, GX_ISR_TOKEN | GX_ISR_FINISH | GX_ISR_TOKEN_EN | GX_ISR_FINISH_EN
+	sth r9, GX_PE_ISR(r31)
 	GX_FIFO_INIT FIFO, FIFO_SIZE
 
 	//token interrupt , ee off : the cpu polls the token reg (the sdk's draw sync wait) , the draw done right behind it

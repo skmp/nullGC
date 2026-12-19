@@ -26,7 +26,12 @@
 #define CP_F_RPTR 6
 #define CP_F_BP 7
 
-//sr bits
+//register write masks (measured , wii) : fifo reg halves , cr
+#define CP_F_LO_MASK 0xFFE0
+#define CP_F_HI_MASK 0x1FFF
+#define CP_CR_MASK 0x3F
+
+//sr bits , rd idle : the cp read pointer is on the write pointer , cmd idle : the cp is not inside a command
 #define CP_SR_OVF 1
 #define CP_SR_UNF 2
 #define CP_SR_RD_IDLE 4
@@ -43,6 +48,9 @@
 
 u32 cp_read(u32 off, u32 sz);
 void cp_write(u32 off, u32 v, u32 sz);
+
+//pi fifo reset (PI_FIFO_RESET) , after the consumer dropped what it was in (gx_fifo_abort)
+void cp_fifo_reset();
 
 bool cp_init();
 void cp_reset();
