@@ -54,6 +54,10 @@ enum
 };
 extern void (*pe_obs)(u32 ev, u32 v);
 
+//pi fifo reset (measured , wii) : PE_ISR enables -> finish only (reads 2) , status and both pi lines clear (finishes
+//still in their latency are dropped) , token 0
+void pe_fifo_reset();
+
 u32 pe_read(u32 off, u32 sz);
 void pe_write(u32 off, u32 v, u32 sz);
 

@@ -92,8 +92,9 @@ void vtx_plan_build(vtx_plan* p, const u32* key)
 		o->cnt = VAT_NRM_CNT(v[0]) ? 9 : 3;
 		o->csz = comp_bytes[o->fmt];
 		o->arr = GX_ARR_NRM;
-		o->scale = o->csz == 1 ? frac_scale(6) : o->csz == 2 ? frac_scale(14)
-		                                                     : 1;
+		//s8 / s16 : 6 / 14 fraction bits , u8 / u16 : the integer as is (measured)
+		o->scale = o->fmt == GX_F_S8 ? frac_scale(6) : o->fmt == GX_F_S16 ? frac_scale(14)
+		                                                                  : 1;
 		if (o->cnt == 9 && VAT_NRM_IDX3(v[0]) && m != GX_VA_DIRECT)
 			o->nidx = 3;
 	}
@@ -272,6 +273,12 @@ void vtx_load_generic(const vtx_plan* p, gx_stream* s, u32 n, gx_vtx* out)
 			if (o->mode != GX_VA_DIRECT)
 			{
 				u32 ix = rd_idx(s, o->mode);
+				//a position index of all ones (0xFF , 0xFFFF) skips the vertex (measured)
+				if (o->kind == VOP_POS && ix == (o->mode == GX_VA_INDEX8 ? 0xFFu : 0xFFFFu))
+				{
+					v->skip = 1;
+					vtx_stats.skipped++;
+				}
 				arr_stream(&a, o->arr, ix, 0, o->kind == VOP_CLR ? o->csz : o->cnt * o->csz);
 				d = &a;
 			}

@@ -10,6 +10,7 @@
 #include "gc/gx/gx.h"
 #include "gc/gx/gx_cp.h"
 #include "gc/gx/gx_fifo.h"
+#include "gc/gx/vtx/vtx.h"
 #include "gc/gx/backend.h"
 #include "gc/cp/cp.h"
 #include "gc/pi/pi.h"
@@ -23,7 +24,7 @@ static int fails;
 
 #define BASE 0x00400000
 
-//a command is only executed whole
+//a command is only executed whole , the cp fetches what is there (rptr on wptr , dist 0) and waits inside it
 static void t_partial(bool inl)
 {
 	gxt_mode(inl);
@@ -33,10 +34,10 @@ static void t_partial(bool inl)
 	//69 bytes : 2 bursts are not enough
 	gxt_xf(0x20, 16, w);
 	gx_sync();
-	CHECK_EQ(gxt_cp_dist(), 64);
-	CHECK_EQ(gxt_cp_rptr(), BASE);
+	CHECK_EQ(gxt_cp_dist(), 0);
+	CHECK_EQ(gxt_cp_rptr(), BASE + 64);
 	CHECK_EQ(gx_stats.xf_words, 0);
-	CHECK((gxt_cp_sr() & CP_SR_RD_IDLE) == 0);
+	CHECK_EQ(gxt_cp_sr() & (CP_SR_RD_IDLE | CP_SR_CMD_IDLE), CP_SR_RD_IDLE);
 	gxt_flush();
 	CHECK_EQ(gx_stats.xf_words, 16);
 	CHECK_EQ(gx_xf.mem[0x20], 0x11110000);
@@ -78,6 +79,8 @@ static void t_wrap(bool inl)
 	//vertices : pos f32 xyz direct (12 bytes , 256 isn't a multiple) , a draw 50x the ring
 	gxt_cp(CPR_VCD_LO, GX_VA_DIRECT << 9);
 	gxt_cp(CPR_VAT_A + 5, 1 | GX_F_F32 << 1);
+	//a byte between : the vat write lands before the draw (t_vat_lag)
+	gxt_u8(GXC_NOP);
 	CHECK_EQ(gx_stats.draws, 0);
 	gxt_draw(GX_PRIM_STRIP, 5, 1000);
 	for (u32 i = 0; i < 1000; i++)
@@ -109,9 +112,9 @@ static void t_draw_pending()
 	gxt_u8(0x3F);
 	gx_sync();
 	CHECK_EQ(gc_ctx()->gp_fill, 0);
-	CHECK_EQ(gxt_cp_dist(), 5);
+	CHECK_EQ(gxt_cp_dist(), 0);
 	CHECK_EQ(gx_stats.vertices, 0);
-	CHECK((gxt_cp_sr() & (CP_SR_RD_IDLE | CP_SR_CMD_IDLE)) == 0);
+	CHECK_EQ(gxt_cp_sr() & (CP_SR_RD_IDLE | CP_SR_CMD_IDLE), CP_SR_RD_IDLE);
 	gxt_u8(0x80);
 	gxt_u16(0);
 	gxt_f32(1.0f);
@@ -171,7 +174,8 @@ static void t_breakpoint(bool inl)
 	CHECK((gxt_cp_sr() & CP_SR_RD_IDLE) != 0);
 	CHECK((pi_irq_active() & PI_INT_CP) == 0);
 	CHECK((ReadMem32(0xCC003000) & PI_INT_CP) != 0);
-	CHECK_EQ(gxt_cp_rptr(), BASE + 65);
+	//the line w/ the command over the breakpoint was fetched
+	CHECK_EQ(gxt_cp_rptr(), BASE + 96);
 	//off : runs the rest , line down
 	gxt_cp_cr(CP_CR_RD_EN | CP_CR_LINK);
 	gxt_flush();
@@ -218,8 +222,8 @@ static void t_reconfig(bool inl)
 	gx_sync();
 	CHECK_EQ(gx_stats.bp_writes, 0);
 	CHECK_EQ(gxt_cp_dist(), 64);
-	//sr : read idle (reads off) w/ bytes queued
-	CHECK((gxt_cp_sr() & CP_SR_RD_IDLE) != 0);
+	//sr : rptr != wptr (not read idle) , not inside a command
+	CHECK_EQ(gxt_cp_sr() & (CP_SR_RD_IDLE | CP_SR_CMD_IDLE), CP_SR_CMD_IDLE);
 	gxt_cp_cr(CP_CR_LINK | CP_CR_RD_EN);
 	gx_sync();
 	CHECK_EQ(gx_stats.bp_writes, 10);
@@ -232,9 +236,11 @@ static void t_reconfig(bool inl)
 	CHECK_EQ(gxt_cp_wptr(), w);
 	CHECK_EQ(gxt_cp_dist(), 0);
 	CHECK_EQ(ReadMem32(0xCC003014), w + 32);
-	//the sdk way to run it : wptr/dist written w/ reads off , then reads on
+	//the sdk way to run it : wptr/dist written w/ reads off , then reads on (a wptr write leaves dist)
 	gxt_cp_cr(0);
 	WriteMem32(0xCC000034, ((w + 32) & 0xFFFF) << 16 | (w + 32) >> 16);
+	CHECK_EQ(gxt_cp_dist(), 0);
+	WriteMem32(0xCC000030, 32 << 16);
 	CHECK_EQ(gxt_cp_dist(), 32);
 	gxt_cp_cr(CP_CR_RD_EN);
 	gx_sync();
@@ -393,30 +399,387 @@ static void t_stress()
 	CHECK_EQ(gx_xf.mem[0x100 + (last % 7) * 16], last);
 }
 
-//--gx-watermarks : sr overflow/underflow levels against hi/lo , the cp irq w/ their cr enables
+static void cp_w32(u32 off, u32 v)
+{
+	WriteMem32(0xCC000000 + off, (v & 0xFFFF) << 16 | v >> 16);
+}
+static u32 cp_r32(u32 off)
+{
+	return ReadMem16(0xCC000000 + off) | (u32)ReadMem16(0xCC000002 + off) << 16;
+}
+static u32 intsr_cp()
+{
+	return ReadMem32(0xCC003000) & PI_INT_CP;
+}
+
+//sr overflow/underflow against hi/lo (strict , unsigned , sticky , set again at once by a clear while it still holds) ,
+//the cp irq a level of the bits & their cr enables , w/ reads off too (measured , wii , r3 cp regh / vf_reg)
 static void t_watermarks()
 {
-	gc_cfg.gx_watermarks = true;
 	gxt_mode(true);
-	WriteMem32(0xCC000028, 1024 << 16);
-	WriteMem32(0xCC00002C, 256 << 16);
-	gxt_cp_cr(CP_CR_LINK | CP_CR_OVF_INT);
-	for (u32 i = 0; i < 300; i++)
-		gxt_bp(BP_TOKEN, i);
+	cp_w32(0x28, 3 * 32);
+	cp_w32(0x2C, 32);
+	//dist 0 < lo : unf at once , w/o its enable no line
+	gxt_cp_cr(CP_CR_LINK);
+	CHECK_EQ(gxt_cp_sr(), CP_SR_UNF | CP_SR_RD_IDLE | CP_SR_CMD_IDLE);
+	CHECK_EQ(intsr_cp(), 0);
+	gxt_cp_cr(CP_CR_LINK | CP_CR_OVF_INT | CP_CR_UNF_INT);
+	CHECK_EQ(intsr_cp(), PI_INT_CP);
+	//the clear can't drop unf while dist < lo
+	WriteMem16(0xCC000004, CP_SR_OVF | CP_SR_UNF);
+	CHECK_EQ(gxt_cp_sr() & 3, CP_SR_UNF);
+	//dist == hi isn't over it , hi + 32 is
+	for (u32 i = 0; i < 3; i++)
+		gxt_bp(BP_TOKEN, i), gxt_flush();
+	CHECK_EQ(gxt_cp_dist(), 96);
+	CHECK_EQ(gxt_cp_sr() & 3, CP_SR_UNF);
+	WriteMem16(0xCC000004, CP_SR_UNF);
+	CHECK_EQ(gxt_cp_sr() & 3, 0);
+	CHECK_EQ(intsr_cp(), 0);
+	gxt_bp(BP_TOKEN, 3);
 	gxt_flush();
-	CHECK(gxt_cp_dist() > 1024);
-	CHECK((gxt_cp_sr() & (CP_SR_OVF | CP_SR_UNF)) == CP_SR_OVF);
-	CHECK((ReadMem32(0xCC003000) & PI_INT_CP) != 0);
-	//reads on : drained below lo
+	CHECK_EQ(gxt_cp_sr() & 3, CP_SR_OVF);
+	CHECK_EQ(intsr_cp(), PI_INT_CP);
+	//a level : the enable off drops the line , the bit stays
+	gxt_cp_cr(CP_CR_LINK | CP_CR_UNF_INT);
+	CHECK_EQ(intsr_cp(), 0);
+	CHECK_EQ(gxt_cp_sr() & 3, CP_SR_OVF);
+	//reads on : drained , dist 0 < lo , ovf sticky
 	gxt_cp_cr(CP_CR_LINK | CP_CR_RD_EN | CP_CR_UNF_INT);
 	gxt_flush();
 	CHECK_EQ(gxt_cp_dist(), 0);
-	CHECK((gxt_cp_sr() & (CP_SR_OVF | CP_SR_UNF)) == CP_SR_UNF);
-	CHECK((ReadMem32(0xCC003000) & PI_INT_CP) != 0);
-	WriteMem16(0xCC000004, CP_SR_UNF);
-	CHECK((gxt_cp_sr() & CP_SR_UNF) == 0);
-	CHECK((ReadMem32(0xCC003000) & PI_INT_CP) == 0);
-	gc_cfg.gx_watermarks = false;
+	CHECK_EQ(gxt_cp_sr(), CP_SR_OVF | CP_SR_UNF | CP_SR_RD_IDLE | CP_SR_CMD_IDLE);
+	CHECK_EQ(intsr_cp(), PI_INT_CP);
+	//a dist written out of step w/ the pointers : the gp takes what it fetches off it , 29 bit wrap (vf_reg c0 : dist 0
+	//w/ wptr 0xA0 ahead reads 0x1FFFFF60) , the wrapped dist is over hi
+	gxt_cp_cr(CP_CR_LINK);
+	WriteMem16(0xCC000004, CP_SR_OVF | CP_SR_UNF);
+	for (u32 i = 0; i < 5; i++)
+		gxt_bp(BP_TOKEN, 0x10 + i), gxt_flush();
+	CHECK_EQ(gxt_cp_dist(), 0xA0);
+	cp_w32(0x30, 0);
+	CHECK_EQ(gxt_cp_dist(), 0);
+	WriteMem16(0xCC000004, CP_SR_OVF | CP_SR_UNF);
+	CHECK_EQ(gxt_cp_sr() & (CP_SR_RD_IDLE | 3), CP_SR_UNF);
+	gxt_cp_cr(CP_CR_LINK | CP_CR_RD_EN | CP_CR_OVF_INT);
+	gx_sync();
+	CHECK_EQ(gxt_cp_dist(), 0x1FFFFF60);
+	CHECK_EQ(ReadMem16(0xCC00100E), 0x14);
+	CHECK_EQ(gxt_cp_sr(), CP_SR_OVF | CP_SR_UNF | CP_SR_RD_IDLE | CP_SR_CMD_IDLE);
+	CHECK_EQ(intsr_cp(), PI_INT_CP);
+	gxt_cp_cr(CP_CR_LINK | CP_CR_RD_EN);
+	CHECK_EQ(intsr_cp(), 0);
+}
+
+//cp register masks / readback (measured , wii) : fifo reg halves & 0xFFE0 / & 0x1FFF , cr & 0x3F , perf sel & 7 , the
+//token and 0x04-0x0C read 0 , dist a plain register , the wptr wraps only after the burst at end
+static void t_regs()
+{
+	gxt_mode(true);
+	gxt_cp_cr(0);
+	for (u32 o = 0x20; o < 0x40; o += 4)
+	{
+		WriteMem16(0xCC000000 + o, 0xFFFF);
+		WriteMem16(0xCC000002 + o, 0xFFFF);
+		CHECK_EQ(cp_r32(o), 0x1FFFFFE0);
+		WriteMem16(0xCC000000 + o, 0x1234);
+		WriteMem16(0xCC000002 + o, 0xE567);
+		CHECK_EQ(cp_r32(o), 0x05671220);
+	}
+	WriteMem16(0xCC000002, 0xFFC0 | CP_CR_LINK);
+	CHECK_EQ(ReadMem16(0xCC000002), CP_CR_LINK);
+	WriteMem16(0xCC000006, 0xFFFD);
+	CHECK_EQ(ReadMem16(0xCC000006), 5);
+	WriteMem16(0xCC00000E, 0x1234);
+	CHECK_EQ(ReadMem16(0xCC00000E), 0);
+	const u32 zero[4] = { 0x04, 0x08, 0x0A, 0x0C };
+	for (u32 o : zero)
+		CHECK_EQ(ReadMem16(0xCC000000 + o), 0);
+	//pointer writes leave dist , a dist write leaves the pointers
+	gxt_fifo(BASE, 0x400);
+	gxt_cp_cr(0);
+	cp_w32(0x30, 0x340);
+	cp_w32(0x34, BASE + 0x100);
+	cp_w32(0x38, BASE + 0x80);
+	CHECK_EQ(gxt_cp_dist(), 0x340);
+	cp_w32(0x30, 0x1FFFFFE0);
+	CHECK_EQ(gxt_cp_wptr(), BASE + 0x100);
+	CHECK_EQ(gxt_cp_rptr(), BASE + 0x80);
+	//linked bursts : + 32 , 29 bit wrap (r4 O5 : 0x1FFFFF80 + 4 bursts reads 0)
+	cp_w32(0x30, 0x1FFFFF80);
+	cp_w32(0x34, BASE + 0x400 - 64);
+	gxt_cp_cr(CP_CR_LINK);
+	for (u32 i = 0; i < 4; i++)
+		gxt_bp(BP_TOKEN, i), gxt_flush();
+	CHECK_EQ(gxt_cp_dist(), 0);
+	//end inclusive : the burst at end - 32 , the one at end , then base
+	CHECK_EQ(gxt_cp_wptr(), BASE + 0x40);
+	//a wptr past end runs on (29 bit)
+	gxt_cp_cr(0);
+	cp_w32(0x34, BASE + 0x1000);
+	gxt_cp_cr(CP_CR_LINK);
+	gxt_bp(BP_TOKEN, 9);
+	gxt_flush();
+	CHECK_EQ(gxt_cp_wptr(), BASE + 0x1020);
+}
+
+//pi fifo regs : 29 bit , 32 byte aligned , the wptr's wrap flag is bit 29 , set by the burst at end , sticky , a wptr
+//write clears it (measured , wii , r3 cp ring frames)
+static void t_pi_fifo()
+{
+	gxt_mode(true, BASE, 0x100);
+	WriteMem32(0xCC00300C, 0xFFFFFFFF);
+	CHECK_EQ(ReadMem32(0xCC00300C), 0x1FFFFFE0);
+	WriteMem32(0xCC00300C, BASE);
+	WriteMem32(0xCC003014, 0xE0000000 | BASE);
+	CHECK_EQ(ReadMem32(0xCC003014), BASE);
+	for (u32 i = 0; i < 9; i++)
+		gxt_bp(BP_TOKEN, i), gxt_flush();
+	CHECK_EQ(ReadMem32(0xCC003014), 0x20000000 | (BASE + 32));
+	for (u32 i = 0; i < 8; i++)
+		gxt_bp(BP_TOKEN, i), gxt_flush();
+	CHECK_EQ(ReadMem32(0xCC003014), 0x20000000 | (BASE + 32));
+	WriteMem32(0xCC003014, BASE + 64);
+	CHECK_EQ(ReadMem32(0xCC003014), BASE + 64);
+}
+
+//overflow w/ reads off (r4 O / R1 , measured) : nothing blocks , bursts overwrite unread slots , dist keeps adding up ;
+//reads on : the cp reads while rptr != wptr whatever dist says , executes what the slots hold now , 32 off dist each
+static void t_overflow(bool inl)
+{
+	gxt_mode(inl, BASE, 0x400);
+	cp_w32(0x28, 0x200);
+	gxt_cp_cr(CP_CR_LINK);
+	for (u32 i = 0; i < 40; i++)
+		gxt_bp(BP_TOKEN, 0xA000 + i), gxt_flush();
+	CHECK_EQ(gxt_cp_dist(), 40 * 32);
+	CHECK_EQ(gxt_cp_wptr(), BASE + 8 * 32);
+	CHECK_EQ(gxt_cp_rptr(), BASE);
+	CHECK_EQ(ReadMem32(0xCC003014), 0x20000000 | (BASE + 8 * 32));
+	CHECK_EQ(gxt_cp_sr() & (CP_SR_OVF | CP_SR_RD_IDLE), CP_SR_OVF);
+	gxt_cp_cr(CP_CR_LINK | CP_CR_RD_EN);
+	gx_sync();
+	//slots 0-7 hold bursts 32-39
+	CHECK_EQ(gx_stats.bp_writes, 8);
+	CHECK_EQ(ReadMem16(0xCC00100E), 0xA000 + 39);
+	CHECK_EQ(gxt_cp_dist(), 0x400);
+	CHECK_EQ(gxt_cp_rptr(), BASE + 8 * 32);
+	//a full lap : wptr back on rptr , the cp reads nothing (r4 R1b)
+	gxt_cp_cr(CP_CR_LINK);
+	for (u32 i = 0; i < 32; i++)
+		gxt_bp(BP_TOKEN, 0xB000 + i), gxt_flush();
+	CHECK_EQ(gxt_cp_wptr(), gxt_cp_rptr());
+	CHECK_EQ(gxt_cp_dist(), 0x800);
+	gxt_cp_cr(CP_CR_LINK | CP_CR_RD_EN);
+	gx_sync();
+	CHECK_EQ(gx_stats.bp_writes, 8);
+	CHECK_EQ(gxt_cp_dist(), 0x800);
+}
+
+//pi fifo reset (r4 P0 , measured) : cr 0x10 , hi 0x1FFFFFE0 , lo 0 , perf sel 0 , ovf/unf and the cp line clear , pe
+//isr 2 (finish enable) w/ its lines clear , token 0 ; pointers , dist , bp , the pi regs (wrap flag too) kept
+static void t_pi_reset(bool inl)
+{
+	gxt_mode(inl, BASE, 0x400);
+	gc_cfg.pe_finish_delay = 0;
+	cp_w32(0x28, 64);
+	cp_w32(0x2C, 0x300);
+	WriteMem16(0xCC000006, 5);
+	WriteMem16(0xCC00100A, PE_ISR_TOKEN_EN | PE_ISR_FINISH_EN);
+	gxt_bp(BP_TOKEN_INT, 0x1234);
+	gxt_bp(BP_DRAW_DONE, 1);
+	gxt_flush();
+	cp_w32(0x3C, BASE + 0x200);
+	gxt_cp_cr(CP_CR_LINK | CP_CR_OVF_INT | CP_CR_UNF_INT);
+	for (u32 i = 0; i < 40; i++)
+		gxt_bp(BP_TOKEN, i), gxt_flush();
+	u32 w = gxt_cp_wptr(), r = gxt_cp_rptr(), d = gxt_cp_dist(), pw = ReadMem32(0xCC003014);
+	CHECK_EQ(pw & 0x20000000, 0x20000000);
+	CHECK_EQ(gxt_cp_sr() & 3, CP_SR_OVF | CP_SR_UNF);
+	CHECK_EQ(ReadMem32(0xCC003000) & (PI_INT_CP | PI_INT_PE_TOKEN | PI_INT_PE_FINISH), PI_INT_CP | PI_INT_PE_TOKEN | PI_INT_PE_FINISH);
+	WriteMem32(0xCC003018, 1);
+	WriteMem32(0xCC003018, 0);
+	CHECK_EQ(ReadMem16(0xCC000002), CP_CR_LINK);
+	CHECK_EQ(cp_r32(0x28), 0x1FFFFFE0);
+	CHECK_EQ(cp_r32(0x2C), 0);
+	CHECK_EQ(ReadMem16(0xCC000006), 0);
+	CHECK_EQ(cp_r32(0x3C), BASE + 0x200);
+	CHECK_EQ(gxt_cp_sr(), (w == r ? CP_SR_RD_IDLE : 0) | CP_SR_CMD_IDLE);
+	CHECK_EQ(gxt_cp_wptr(), w);
+	CHECK_EQ(gxt_cp_rptr(), r);
+	CHECK_EQ(gxt_cp_dist(), d);
+	CHECK_EQ(ReadMem32(0xCC003014), pw);
+	CHECK_EQ(ReadMem16(0xCC00100A), PE_ISR_FINISH_EN);
+	CHECK_EQ(ReadMem16(0xCC00100E), 0);
+	CHECK_EQ(ReadMem32(0xCC003000) & (PI_INT_CP | PI_INT_PE_TOKEN | PI_INT_PE_FINISH), 0);
+	WriteMem16(0xCC00100A, 0);
+	gc_cfg.pe_finish_delay = PE_FINISH_DELAY;
+}
+
+//a vat a write right before a draw (no byte in between) lands after it : the draw decodes w/ the old vat , its size too
+//(r4 race , measured) ; a nop in between lets it land ; the vat array base is at once
+static void t_vat_lag(bool inl)
+{
+	gxt_mode(inl);
+	const u32 F32 = 1 | GX_F_F32 << 1, S16 = GX_F_S16 << 1;
+	gxt_cp(CPR_VCD_LO, GX_VA_DIRECT << 9);
+	gxt_cp(CPR_VAT_A + 2, F32);
+	gxt_flush();
+	//old : 12 byte vertices , new : 4 ; the token after the draw is only right if 2 x 12 bytes were taken
+	gxt_cp(CPR_VAT_A + 2, S16);
+	gxt_draw(GX_PRIM_POINTS, 2, 2);
+	for (u32 i = 0; i < 6; i++)
+		gxt_f32(1.0f);
+	gxt_bp(BP_TOKEN, 0x5151);
+	gxt_flush();
+	CHECK_EQ(ReadMem16(0xCC00100E), 0x5151);
+	CHECK_EQ(gx_stats.vertices, 2);
+	CHECK_EQ(gx_cpr.vat[2][0], S16);
+	CHECK_EQ(gx_vtx_size(2), 4);
+	//a nop in between : the new one
+	gxt_cp(CPR_VAT_A + 2, F32);
+	gxt_u8(GXC_NOP);
+	gxt_draw(GX_PRIM_POINTS, 2, 2);
+	for (u32 i = 0; i < 6; i++)
+		gxt_f32(1.0f);
+	gxt_bp(BP_TOKEN, 0x5252);
+	gxt_flush();
+	CHECK_EQ(ReadMem16(0xCC00100E), 0x5252);
+	//another vat , or a second draw : the new one
+	gxt_cp(CPR_VAT_A + 2, S16);
+	gxt_draw(GX_PRIM_POINTS, 3, 1);
+	gxt_u16(0x0101);
+	gxt_draw(GX_PRIM_POINTS, 2, 2);
+	gxt_u32(0x01000100);
+	gxt_u32(0x02000200);
+	gxt_bp(BP_TOKEN, 0x5353);
+	gxt_flush();
+	CHECK_EQ(ReadMem16(0xCC00100E), 0x5353);
+	CHECK_EQ(gx_stats.vertices, 2 + 2 + 1 + 2);
+}
+
+//triangles reaching the backend
+static u32 ntris;
+static void cnt_tris(const gx_snap* st, const gx_tri* t, u32 n)
+{
+	ntris += n;
+}
+
+//xf state for a draw to reach the backend : ortho identity , viewport 640x480 , 1 colour , no cull
+static void xf_scene(bool inl)
+{
+	gxt_mode(inl);
+	const f32 one[12] = { 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0 };
+	const f32 vp[6] = { 320, -240, 16777215.0f, 342 + 320, 342 + 240, 16777215.0f };
+	const f32 pr[6] = { 1, 0, 1, 0, 1, -0.5f };
+	u32 w[12];
+	memcpy(w, one, 48);
+	gxt_xf(0, 12, w);
+	memcpy(w, vp, 24);
+	gxt_xf(XF_VIEWPORT, 6, w);
+	memcpy(w, pr, 24);
+	gxt_xf(XF_PROJ, 6, w);
+	u32 r[] = { 1 };
+	gxt_xf(XF_PROJ_TYPE, 1, r);
+	gxt_xf(XF_NUM_COLORS, 1, r);
+	gxt_xf(XF_COLOR_CTRL0, 1, r);
+	gxt_xf(XF_ALPHA_CTRL0, 1, r);
+	r[0] = 0;
+	gxt_xf(XF_MATIDX_A, 1, r);
+	gxt_xf(XF_NUM_TEXGENS, 1, r);
+	gxt_xf(XF_DUALTEX, 1, r);
+	gxt_bp(BP_GENMODE, 0);
+	gxt_bp(BP_LINE_PT, 6 | 6 << 8);
+}
+
+//a draw's triangles
+static u32 tris_of(void (*emit)())
+{
+	gxt_flush();
+	ntris = 0;
+	gx_backend b = *gx_be, *old = gx_be;
+	b.draw = cnt_tris;
+	gx_be = &b;
+	emit();
+	gxt_flush();
+	gx_be = old;
+	return ntris;
+}
+
+static void quad7()
+{
+	gxt_draw(GX_PRIM_QUADS, 0, 7);
+	for (u32 i = 0; i < 7; i++)
+	{
+		gxt_f32(i & 1 ? 0.5f : -0.5f);
+		gxt_f32(i & 2 ? 0.5f : -0.1f * (f32)i);
+		gxt_f32(0);
+	}
+}
+static void quad2_6()
+{
+	gxt_draw(GX_PRIM_QUADS2, 0, 6);
+	for (u32 i = 0; i < 6; i++)
+	{
+		gxt_f32(i & 1 ? 0.5f : -0.5f);
+		gxt_f32(i & 2 ? 0.5f : -0.1f * (f32)i);
+		gxt_f32(0);
+	}
+}
+//points , indexed pos (index16 , index8) : all ones skips the vertex , the colour index 0xFFFF reads its element
+static void pts_idx16()
+{
+	gxt_draw(GX_PRIM_POINTS, 1, 5);
+	u16 ix[5] = { 0, 0xFFFF, 1, 0xFFFF, 2 };
+	for (u32 i = 0; i < 5; i++)
+		gxt_u16(ix[i]), gxt_u16(0xFFFF);
+}
+static void pts_idx8()
+{
+	gxt_draw(GX_PRIM_POINTS, 2, 4);
+	u8 ix[4] = { 0xFF, 3, 0xFE, 0xFF };
+	for (u32 i = 0; i < 4; i++)
+		gxt_u8(ix[i]), gxt_u16(0xFFFF);
+}
+
+//quads leftovers (r3 cp h20 , measured) , position index all ones (r3 cp vf_skip) , the 8 bit array stride (hidx)
+static void t_prims(bool inl)
+{
+	xf_scene(inl);
+	gxt_cp(CPR_VCD_LO, GX_VA_DIRECT << 9);
+	gxt_cp(CPR_VAT_A, 1 | GX_F_F32 << 1);
+	//7 : a quad (2) + its first triangle ; 6 : a quad
+	CHECK_EQ(tris_of(quad7), 3);
+	CHECK_EQ(tris_of(quad2_6), 2);
+	//pos f32 xyz , stride written 0x10C (12) ; colour rgba8 , stride 4 , element 0xFFFF read
+	const u32 PA = 0x500000, CA = 0x520000;
+	for (u32 i = 0; i < 256; i++)
+	{
+		f32 p[3] = { -0.5f + i / 512.0f, 0.25f, 0 };
+		for (u32 k = 0; k < 3; k++)
+		{
+			u32 b;
+			memcpy(&b, &p[k], 4);
+			g_w32(PA + i * 12 + k * 4, b);
+		}
+	}
+	g_w32(CA + 0xFFFF * 4, 0x5A6B7CFF);
+	gxt_cp(CPR_ARRAY_BASE + GX_ARR_POS, PA);
+	gxt_cp(CPR_ARRAY_STRIDE + GX_ARR_POS, 0x10C);
+	gxt_cp(CPR_ARRAY_BASE + GX_ARR_CLR0, CA);
+	gxt_cp(CPR_ARRAY_STRIDE + GX_ARR_CLR0, 4);
+	gxt_cp(CPR_VCD_LO, GX_VA_INDEX16 << 9 | GX_VA_INDEX16 << 13);
+	gxt_cp(CPR_VAT_A + 1, 1 | GX_F_F32 << 1 | 1 << 13 | GX_C_RGBA8888 << 14);
+	gxt_cp(CPR_VAT_A + 2, 1 | GX_F_F32 << 1 | 1 << 13 | GX_C_RGBA8888 << 14);
+	gxt_flush();
+	CHECK_EQ(gx_cpr.array_stride[GX_ARR_POS], 12);
+	u32 s0 = vtx_stats.skipped;
+	//2 triangles a point
+	CHECK_EQ(tris_of(pts_idx16), 3 * 2);
+	CHECK_EQ(vtx_stats.skipped, s0 + 2);
+	gxt_cp(CPR_VCD_LO, GX_VA_INDEX8 << 9 | GX_VA_INDEX16 << 13);
+	CHECK_EQ(tris_of(pts_idx8), 2 * 2);
+	CHECK_EQ(vtx_stats.skipped, s0 + 4);
 }
 
 //efb aperture : peek/poke reach the backend , byte lanes
@@ -509,6 +872,7 @@ static void t_abort(bool inl)
 	gxt_mode(inl);
 	gxt_cp(CPR_VCD_LO, GX_VA_DIRECT << 9);
 	gxt_cp(CPR_VAT_A, 1 | GX_F_F32 << 1);
+	gxt_u8(GXC_NOP);
 	gxt_draw(GX_PRIM_TRIS, 0, 3);
 	for (u32 i = 0; i < 3; i++)
 		gxt_f32(1.0f);
@@ -603,11 +967,17 @@ static int gx_fifo_tests()
 		t_finish_delay(inl);
 		t_peek_flush(inl);
 		t_abort(inl);
+		t_overflow(inl);
+		t_pi_reset(inl);
+		t_vat_lag(inl);
+		t_prims(inl);
 	}
 	t_draw_pending();
 	t_vtx_size();
 	t_stress();
 	t_watermarks();
+	t_regs();
+	t_pi_fifo();
 	t_efb();
 	gc_cfg.gx_inline = false;
 	gc_reset(0x80003100);

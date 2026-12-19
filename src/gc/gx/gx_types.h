@@ -22,7 +22,8 @@ struct gx_vtx
 	u8 clr[2][4];//r , g , b , a , 0-255 (rgb formats : a = 255)
 	u8 pnmtx;//pos/nrm matrix index (0-63 , in rows of XF_POS_MTX)
 	u8 texmtx[8];//texcoord matrix index (0-63)
-	u8 pad[3];
+	u8 skip;//position index all ones : the vertex is skipped (the cp drops it before the xf)
+	u8 pad[2];
 };
 
 //screen space vertex , what the xf hands to the rasterizer

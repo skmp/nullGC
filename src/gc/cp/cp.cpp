@@ -29,12 +29,15 @@ static u16 cp_r16(u32 off)
 		return gx_cp_sr();
 	case CP_CR:
 		return cp.cr;
+	//0x04-0x0C and the token read 0 (measured , wii)
 	case CP_CLEAR:
+	case 0x08:
+	case 0x0A:
+	case 0x0C:
+	case CP_TOKEN:
 		return 0;
 	case CP_PERF_SEL:
 		return cp.perf_sel;
-	case CP_TOKEN:
-		return cp.token;
 	}
 	mmio_unknown(MMIO_CP, off, 2, false, 0);
 	return 0;
@@ -55,10 +58,11 @@ static void cp_w16(u32 off, u16 v)
 			cur = gx_cp_rptr();
 		else if (i == CP_F_DIST)
 			cur = gx_cp_dist();
+		//every fifo reg (measured , wii) : low half & 0xFFE0 , high half & 0x1FFF , 29 bit 32 byte aligned
 		if (off & 2)
-			cur = (cur & 0xFFFF) | ((u32)v << 16);
+			cur = (cur & 0xFFFF) | ((u32)(v & CP_F_HI_MASK) << 16);
 		else
-			cur = (cur & 0xFFFF0000) | v;
+			cur = (cur & 0xFFFF0000) | (v & CP_F_LO_MASK);
 		gx_park();
 		cp.fifo[i] = cur;
 		gx_cfg_changed((i == CP_F_WPTR || i == CP_F_RPTR || i == CP_F_DIST) ? i : ~0u);
@@ -76,7 +80,7 @@ static void cp_w16(u32 off, u16 v)
 		return;
 	case CP_CR:
 		gx_park();
-		cp.cr = v;
+		cp.cr = v & CP_CR_MASK;
 		gx_cfg_changed(~0u);
 		gx_unpark();
 		return;
@@ -84,7 +88,7 @@ static void cp_w16(u32 off, u16 v)
 		gx_cp_clear(v);
 		return;
 	case CP_PERF_SEL:
-		cp.perf_sel = v;
+		cp.perf_sel = v & 7;
 		return;
 	case CP_TOKEN:
 		cp.token = v;
@@ -106,6 +110,20 @@ void cp_write(u32 off, u32 v, u32 sz)
 bool cp_init()
 {
 	return true;
+}
+
+//pi fifo reset (PI 0x18 , measured , wii) : cr 0x10 (link only) , hi 0x1FFFFFE0 , lo 0 , perf sel 0 , the overflow /
+//underflow bits and the cp line clear ; base/end/pointers/dist/bp kept
+void cp_fifo_reset()
+{
+	gx_park();
+	cp.cr = CP_CR_LINK;
+	cp.fifo[CP_F_HIWM] = (u32)CP_F_HI_MASK << 16 | CP_F_LO_MASK;
+	cp.fifo[CP_F_LOWM] = 0;
+	cp.perf_sel = 0;
+	gx_cfg_changed(~0u);
+	gx_unpark();
+	gx_cp_clear(CP_SR_OVF | CP_SR_UNF);
 }
 
 void cp_reset()

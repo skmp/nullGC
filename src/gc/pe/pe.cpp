@@ -148,6 +148,16 @@ void pe_write(u32 off, u32 v, u32 sz)
 	mmio_wr16(off, v, sz, pe_r16, pe_w16);
 }
 
+void pe_fifo_reset()
+{
+	sched_cancel(pe.fin_ev);
+	pe.fin_ev = 0;
+	pe.fin_seen = __atomic_load_n(&pe.fin_req, __ATOMIC_ACQUIRE);
+	__atomic_store_n(&pe.isr, (u16)PE_ISR_FINISH_EN, __ATOMIC_RELEASE);
+	__atomic_store_n(&pe.token, (u16)0, __ATOMIC_RELEASE);
+	pe_irq_update();
+}
+
 bool pe_init()
 {
 	return true;
