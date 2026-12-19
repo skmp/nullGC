@@ -776,7 +776,7 @@ void sw_gold_op(const gx_snap* st, u32 reg, bool post)
 			s32 zr[4];
 			bool zd = (ctrl >> 11) & 1 && (bp[BP_ZMODE] & 0x1F) == 0x1F && sw_fmt(st) != SW_PF_Z24;
 			s32 x0 = (s32)(bp[BP_COPY_SRC] & 0x3FE), y0 = (s32)((bp[BP_COPY_SRC] >> 10) & 0x3FF);
-			u32 fr = sw_clear_full(((bp[BP_COPY_SIZE] >> 10) & 0x3FF) + 1, (ctrl >> 1) & 1);
+			u32 fr = sw_clear_full(((bp[BP_COPY_SIZE] >> 10) & 0x3FF) + 1, (ctrl >> 1) & 1, y0 & 1);
 			s32 x1 = x0 + (s32)((bp[BP_COPY_SIZE] & 0x3FF) | 3), y1 = y0 + (s32)fr - 1;
 			zd = zd && fr;
 			zr[0] = x0 < SW_EFB_W - 1 ? x0 : SW_EFB_W - 1;

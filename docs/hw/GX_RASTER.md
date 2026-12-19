@@ -230,7 +230,7 @@ The fog has one factor for a whole 2x2 quad. Numbers are 12 bit mantissas and pr
 
 In this order:
 
-1. Vertical filter on r, g, b: `((p (c0 + c1) + t (c2 + c3 + c4) + n (c5 + c6)) >> 6) & 511`, then at most 255. Without the clamp bits the lines above and below are the EFB's, outside the rectangle.
+1. Vertical filter on r, g, b: `((p (c0 + c1) + t (c2 + c3 + c4) + n (c5 + c6)) >> 6) & 511`, then at most 255. Without the clamp bits the lines above and below are the EFB's, outside the rectangle. An odd height reads some stale lines (below).
 2. Gamma, for texture copies too. Selection 3 is 2.2, the same as 2.
 3. y, u, v.
 4. The source grid, through the ring (below).
@@ -242,7 +242,19 @@ In this order:
 
 **Odd rectangles.** A copy from an odd x reads from x & ~1, and column min(w, 16) - 1 of the grid is not stored (it takes the ring's). Odd y is not modeled (see "Unknown").
 
+**Odd heights with a vertical filter.** The filter reads lines as if from a line buffer that is not refilled. Let ts be the first row of the last 16 line tile ((h - 1) & ~15), t = h - ts its lines, n = (t + 1) / 2, and j the column counted from x & ~1:
+
+- With the bottom clamp, row ts reads line y + ts - 2 above, not y + ts - 1. Not when the top clamp is set too and ts = 0.
+- With the top clamp and ts = 0, the last row reads itself below, in every column.
+- Otherwise, when n is even, the last row reads below from line y + ts - 2 (bottom clamp) or y + ts - 1 (no bottom clamp), at column x + j + 4. This applies to the columns with j & 15 in 0, 1, 4, 5, 8, 9 and (j & ~1) + 5 < w (the width rounded up to even for XFB). Exception: in texture copies with n = 8, pair 0 of a 16 pixel strip (j & 15 < 2) reads the stale line only when ts = 0, or ts = 16 in strip 0. XFB copies read it for every n. The other columns and odd n read the usual lines.
+
+XFB copies do this before y u v, the same as texture copies.
+
+**Write order.** A texture copy writes its blocks in strips 16 pixels wide, from left to right. Each strip goes through its block rows from top to bottom, and each block row of a strip from left to right. With a stride smaller than a block row, the rows overlap and the last write stays. Measured with 4 pixel wide blocks (RGBA8, RGB565); nullGC uses 16 pixel strips for 8 pixel wide blocks too.
+
 A clear (bit 11) starts at x & ~1, and its width is rounded **up to a multiple of 4**. An even height clears the rectangle's lines. An odd height clears in tiles of 16 lines from y, all whole but the last. In the last one (t lines, n = (t + 1) / 2 rows of 2 lines), with the bottom clamp (bit 1) rows 0 to n - 3 are whole and rows n - 2 and n - 1 only clear the pixel pairs p (counted from x & ~1) with p + n + 1 even; without it rows 0 to n - 2 are whole and row n - 1 clears the pairs with p + n even. The second line of row n - 1 is the line below the rectangle. z is cleared the same way. The top clamp, the filter and the copy kind don't matter. In RGBA6 the stored values are the clear color's top 6 bits.
+
+A clear from an odd y with an even height h (n = h / 2, pairs p as above) never clears line y and line y + h - 1. With h >= 18 it clears lines y + 1 to y + h - 2. With h <= 16 and no bottom clamp, it clears lines y + 1 to y + h - 2 whole, and on lines y + h - 1 and y + h the pairs with p + n even. With h <= 16 and the bottom clamp, it clears lines y + 1 to y + h - 4 whole, and on lines y + h - 3 and y + h - 2 the pairs with p + n + 1 even. For h = 2 those are lines y - 1 and y. nullGC clears z with the same shape (z was not read back).
 
 Bits 4-6 of BP 0x52 are the texture format. In the first four (I4, I8, IA4, IA8) bit 3 stores red instead of y. Bits 15 and 16 do nothing. Texture copies with field mode bits blocked the Wii's graphics processor (nullGC ignores the bits).
 
@@ -272,6 +284,9 @@ Bits 4-6 of BP 0x52 are the texture format. In the first four (I4, I8, IA4, IA8)
 | clears from an odd x, odd heights, held out | the EFB after them 0 of 4,055,040 px (was 2,910) |
 | copies from an odd x | odd x scenes (p7, even y): 322 of 21,844 picture bytes (was 2,746); held out: XFB exact, texture copies 188 of 123,048 picture and 214 of 13,960 other bytes (were 74,617 and 12,153) |
 | copies of odd height with a vertical filter | **not known**: 4,241 of 172,417 picture bytes (was 20,746), and 1,833 of 55,569 from an odd x too (was 45,940) |
+| copies of odd height with a vertical filter, the stale lines (r3, held out: hr3 9301 parts 0-2, and 9302 part 0 from the verifier) | 9301: 7 of 183,597 picture bytes and 18 of 30,559 others (were 5,535 and 462). 9302: 301 of 51,696 and 165 of 7,443 (were 1,467 and 325). nullGC now equals the rule on every byte of these categories; what is left is the rule's own residual (278 + 164 of it are an XFB copy from an odd x in field mode 3) |
+| texture copies with a stride smaller than a block row (r3 ovl2 8102 and 8103, held out) | 0 of 11,776 bytes (was 2,812) |
+| clears from an odd y, even h (r3 oy 3202 f0 f1, oy 3203 f0, clr 3103 and 3104 RGBA6, held out) | the readback copies 0 of 5,898,240 r g b a values (were 35,686 in oy, 11,936 pixels; 7,380 in clr) |
 | indirect, held out | 0 of 2,703,296 px |
 
 The software renderer, its generic path, 4 threads and the WebGPU backend give the same 86,425,120 values on these scenes.
@@ -308,9 +323,11 @@ Not measured, so nullGC's behavior is a choice:
 - LOAD_XF of 5 words at 6 or 7, matrix loads that run past 0x100, LOAD_INDX into the matrix memory.
 - a vertex without color 0 when the VCD and XF 0x1008 disagree, the alpha it reads, normals in lighting, binormals and tangents, color 1 alone; whether the vertices of a draw cut off by a FIFO reset write the ring.
 - copies from an odd y. The fitted rule (one line lower in the first tile row, the last row of it not stored) failed its held-out set: texture copies with the identity filter follow it (0 of 32,959 picture bytes), with a vertical filter tile row L - 2 differs (855 of 134,351), and XFB copies don't follow it at all (19,021 of 51,636). nullGC has no odd y rule. Odd y with an odd height blocked the Wii's graphics processor six times.
-- odd heights with a vertical filter. The Wii reads a stale line: the previous filter with the bottom clamp takes line row - 2 in the first row of the last 16 line tile, the next filter some pixel pairs of the last row from x + 4 of a line above the last tile. It looks like a line buffer that is not refilled. nullGC reads the lines the rule names.
+- odd heights with a vertical filter, past the rule above: in texture copies with n = 8 and ts >= 32, pair 0 of a last strip 8 to 10 px wide is sometimes stale (not by ts, width or x). A few bytes of other held-out copies are also unexplained (9301 part 2: 5 + 18 bytes; 9302 part 0: 14 bytes of texture copies, 10 from an odd x).
+- the filter's line -1 (y = 0 without the top clamp) and line 528 (y + h = 528 without the bottom clamp). Line -1 comes from a line buffer. Pixel j >= 4 reads the copy's own last line at x + j - 4, and pixel j < 4 reads the previous copy's last line at its last 4 columns. But within each group of 4, the two pixel pairs come swapped in 25-50% of the copies, by a rule that is not known. Line 528 is not EFB data and is different between two identical copies. nullGC reads the nearest EFB line for both.
+- the write order of texture copies with 8 pixel wide blocks, and of XFB copies whose stride is smaller than a line.
 - texture copies from an odd x: some copies of 13 or 24 px width shift tile rows 1 and later by 4 px (seen with x at 3 and 13-15 mod 16). XFB copies from an odd x follow the rule.
-- whether the clear of RGBA6 clears alpha (only r g b and z were read back), and clears with an odd y.
+- whether the clear of RGBA6 clears alpha (only r g b and z were read back). Clears from an odd y with an odd height (they block the Wii's graphics processor), with w = 1, and in z (nullGC uses the color's shape).
 - the field mask's effect on early z: nullGC tests masked lines and does not update them. Field mask 0 writes no line.
 - what bilinear reads past the size of a texture that is not a power of 2 (it changes from one session to the next), and the second texel of repeat at n - 1 there. nullGC takes texel 0 and n - 1. The other 4,312 and 4,453 px of the held-out sets repeat exactly when the same stream is sent again; their whole 2x2 footprint comes from another texture of the scene, as if the texture cache aliased. Not modeled.
 - mip levels 11 and up (the Wii reads stale texture cache lines), and levels past the 1x1 one of preloaded textures.
