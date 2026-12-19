@@ -80,12 +80,12 @@ A second unit works on **12 bit** mantissas: normals, light directions, all of l
 
 A matrix row is `add(add(x m0, y m1), add(z m2, m3))`. The window position is `add(mul(mul(X, rcp(W)), scale), offset)`. A whole window coordinate right of the offset therefore comes out 1/12 pixel low.
 
-Matrix memory (0x000-0x0FF, position and texture matrices) takes a LOAD_XF in word pairs: pair k of an n word load at a goes to (a & ~3) + 2k and the next word, an odd last word is dropped. A single word is lost, an unaligned start lands at the start of its row, and aligned even loads (every SDK load) are exact. Waiting, padding or later draws never make a lost word appear. Normal matrices (0x400) and lights (0x600) take single words. Measured on loads that stay below 0x100; 5 word loads at 6 and 7 don't fit (the hardware acts as if written to row 2), loads running past 0x100 and LOAD_INDX are written word by word in nullGC.
+Matrix memory (0x000-0x0FF, position and texture matrices) takes a LOAD_XF in word pairs: pair k of an n word load at a goes to (a & ~3) + 2k and the next word, an odd last word is dropped. A single word is lost, an unaligned start lands at the start of its row, and aligned even loads (every SDK load) are exact. Waiting, padding or later draws never make a lost word appear, and normal matrices (0x400) and lights (0x600) take single words (these two from the measurer only; the round 4 verifier did not re-check them). Measured on loads that stay below 0x100; 5 word loads at 6 and 7 don't fit (the hardware acts as if written to row 2), loads running past 0x100 and LOAD_INDX are written word by word in nullGC.
 
 A vertex without an attribute (by the CP VCD, XF 0x1008 agreeing) gets a stale value:
 
 - color 0: the transform unit keeps a ring of 16 color 0 values. Every vertex that carries color 0 writes ring[wp] and advances wp (mod 16), drawn or not (zero area pads count). A vertex without color 0 reads ring[wp], the 16th colored vertex back, and does not advance wp. The FIFO reset (PI 0x3018) sets wp to 0 and keeps the entries. r g b measured, alpha from the ring is our choice.
-- normal, texcoord: the last value loaded for it (measured as texgen sources). For lighting it's our choice: a lit vertex without a normal gave full diffuse on the Wii, which the last normal doesn't explain.
+- normal, texcoord: the last value loaded for it, as texgen sources (measured, r3 h15). Lighting uses the last normal too: the round 3 note said a lit vertex without a normal gave full diffuse (material colour c0a080), which the measurer could not explain with a normal ring, but those frames (p34 seed 11, nrmc / nrma) re-rendered with the last normal match the Wii on every pixel (0 of 10,240 px; a 0 normal, nullGC's old behaviour, gives the ambient only and misses 5,120 px). Not held out on another seed.
 - color 1 alone reads a stale constant that changes between sessions; nullGC gives 0. Binormal and tangent were not measured (0).
 
 Positions snap to **1/12 pixel**: `su = floor(12 window)`, clamped to 0..16383, before the scissor offset is subtracted. z is floored and clamped to 24 bits.
@@ -181,7 +181,7 @@ Given the s17.7 texel coordinates of a 2x2 quad:
 Only RGBA8 and CMPR textures in RAM were measured for the filter. Every format was decoded 1:1 (RAM and preloaded), with the TLUTs, the preload types and the mip chains of GX_PIXEL.md "Texture memory".
 
 - TLUT memory is the odd half of TMEM as 16384 lines of one entry each; a TLUT load is seen by the next draw without BP 0x66. Preloads and TLUT loads write the same TMEM lines the texture cache uses (the cache tags stay valid, BP 0x66 restores them).
-- An EFB copy (texture or XFB) does not touch the texture cache: a texture cached before the copy shows its old texels until BP 0x66. nullGC keeps whole textures cached, so it does this for textures that fit their map's cache regions and drops bigger ones at a copy (a choice: opengx's FBO demo copies over 256x256 and 640x480 textures in 32 KB regions every frame and samples them without BP 0x66).
+- An EFB copy (texture or XFB) does not touch the texture cache: a texture cached before the copy shows its old texels until BP 0x66. This was measured for fully sampled 64x64 RGBA8 and I8 textures at one address; on the hardware the old texels also go when other textures evict their lines (not modeled). nullGC keeps whole textures cached, so it keeps the old texels for textures that fit their map's cache regions, until BP 0x66 or the next XFB copy **(choice: a bound on the staleness in place of eviction)**, and drops bigger ones at the copy (a choice: opengx's FBO demo copies over 256x256 and 640x480 textures in 32 KB regions every frame and samples them without BP 0x66).
 
 ## TEV
 
@@ -248,7 +248,7 @@ In this order:
 - With the top clamp and ts = 0, the last row reads itself below, in every column.
 - Otherwise, when n is even, the last row reads below from line y + ts - 2 (bottom clamp) or y + ts - 1 (no bottom clamp), at column x + j + 4. This applies to the columns with j & 15 in 0, 1, 4, 5, 8, 9 and (j & ~1) + 5 < w (the width rounded up to even for XFB). Exception: in texture copies with n = 8, pair 0 of a 16 pixel strip (j & 15 < 2) reads the stale line only when ts = 0, or ts = 16 in strip 0. XFB copies read it for every n. The other columns and odd n read the usual lines.
 
-XFB copies do this before y u v, the same as texture copies.
+XFB copies do this before y u v, the same as texture copies. This is the colour copy rule (EFB formats 0 and 1). Z copies and format 2 copies read the usual lines **(choice, not measured)**; see Unknown.
 
 **Write order.** A texture copy writes its blocks in strips 16 pixels wide, from left to right. Each strip goes through its block rows from top to bottom, and each block row of a strip from left to right. With a stride smaller than a block row, the rows overlap and the last write stays. Measured with 4 pixel wide blocks (RGBA8, RGB565); nullGC uses 16 pixel strips for 8 pixel wide blocks too.
 
@@ -321,9 +321,11 @@ Not measured, so nullGC's behavior is a choice:
 - XF 0x1005 with w <= 0 (never measured, a suspect for the wedges below; nullGC windows those vertices too) and bit 2.
 - the colour of lines clipped at the guard band, near or far plane: up to +-2 per channel along part of their length, with any 0x1005 (also 0).
 - LOAD_XF of 5 words at 6 or 7, matrix loads that run past 0x100, LOAD_INDX into the matrix memory.
-- a vertex without color 0 when the VCD and XF 0x1008 disagree, the alpha it reads, normals in lighting, binormals and tangents, color 1 alone; whether the vertices of a draw cut off by a FIFO reset write the ring.
+- a vertex without color 0 when the VCD and XF 0x1008 disagree, the alpha it reads, binormals and tangents, color 1 alone; whether the vertices of a draw cut off by a FIFO reset write the ring.
 - whether a vertex skipped by an all ones position index (GX_CP.md) writes the color 0 ring or sets the last normal / texcoord. nullGC drops it before the transform unit, so it does neither.
 - copies from an odd y. The fitted rule (one line lower in the first tile row, the last row of it not stored) failed its held-out set: texture copies with the identity filter follow it (0 of 32,959 picture bytes), with a vertical filter tile row L - 2 differs (855 of 134,351), and XFB copies don't follow it at all (19,021 of 51,636). nullGC has no odd y rule. Odd y with an odd height blocked the Wii's graphics processor six times.
+- z copies with an odd height and a vertical filter: nullGC reads the usual lines, not the stale ones (not measured; the z copy takes the colour path, so the stale lines may apply). Format 2 copies: the same (GX_PIXEL.md).
+- a lit vertex without a normal on another seed (the last normal rule above was checked on one seed's frames only).
 - odd heights with a vertical filter, past the rule above: in texture copies with n = 8 and ts >= 32, pair 0 of a last strip 8 to 10 px wide is sometimes stale (not by ts, width or x). A few bytes of other held-out copies are also unexplained (9301 part 2: 5 + 18 bytes; 9302 part 0: 14 bytes of texture copies, 10 from an odd x).
 - the filter's line -1 (y = 0 without the top clamp) and line 528 (y + h = 528 without the bottom clamp). Line -1 comes from a line buffer. Pixel j >= 4 reads the copy's own last line at x + j - 4, and pixel j < 4 reads the previous copy's last line at its last 4 columns. But within each group of 4, the two pixel pairs come swapped in 25-50% of the copies, by a rule that is not known. Line 528 is not EFB data and is different between two identical copies. nullGC reads the nearest EFB line for both.
 - the write order of texture copies with 8 pixel wide blocks, and of XFB copies whose stride is smaller than a line.

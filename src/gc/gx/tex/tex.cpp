@@ -9,8 +9,8 @@
 //  cache : whole decoded textures (all the levels the map can reach) , keyed by source , format , size ,
 //  levels , palette , cache regions . like the hw the cache is not coherent w/ ram writes : a ram texture stays as
 //  first read until BP_TEX_INVAL (any value drops every ram texture) , efb copies over it too when it fits its
-//  map's cache regions (tex_cache_bytes , measured : a wii keeps the cached texels) , else a copy drops it
-//  (tex_ram_written) . preloads and tlut loads (any tmem write) drop the tmem textures and the ci ones , so what
+//  map's cache regions (tex_cache_bytes , measured : a wii keeps the cached texels) up to the next xfb copy (choice ,
+//  the hw keeps them until other textures evict the lines) , else a copy drops it (tex_ram_written) . preloads and tlut loads (any tmem write) drop the tmem textures and the ci ones , so what
 //  comes from tmem is always its current contents (the webgpu backend reads tmem at sample time)
 //  unlike the hw it doesn't evict lines , only the whole cache past TEX_BUDGET (tex_int.h) , a game that
 //  forgets to invalidate sees stale texels until then (the hw would see them until the lines got evicted)
@@ -67,6 +67,7 @@ struct tex_img
 	u32 lw[TEX_LEVELS], lh[TEX_LEVELS], lofs[TEX_LEVELS];//level sizes , texel offsets in px
 	u32 la[TEX_LEVELS], lb[TEX_LEVELS], lp[TEX_LEVELS];//level source addresses (tex_src a , b) , pitches in blocks
 	u32 bytes, cost;//px bytes , tex_img_cost
+	bool kept;//an efb copy wrote its bytes and it stayed (stale) , dropped at the next xfb copy
 	u8* px;//r g b a
 };
 
@@ -151,7 +152,7 @@ u32 tex_held()
 }
 
 //drops images : kind 0 ram ones , 1 tmem or ci ones , 3 all , 4 ram ones over [lo , hi) bigger than their cache
-//regions
+//regions (the others over it are marked kept) , 5 the kept ones
 static void cache_drop(u32 kind, u32 lo = 0, u32 hi = 0)
 {
 	bool any = false;
@@ -171,7 +172,12 @@ static void cache_drop(u32 kind, u32 lo = 0, u32 hi = 0)
 				d = i->key[K_SRC] == 1 || tex_fmt_ci(i->key[K_FMT]);
 				break;
 			case 4:
-				d = i->key[K_SRC] == 0 && i->lo < hi && lo < i->hi && i->hi - i->lo > i->key[K_CACHE];
+				d = i->key[K_SRC] == 0 && i->lo < hi && lo < i->hi;
+				if (d && i->hi - i->lo <= i->key[K_CACHE])
+					d = false, i->kept = true;
+				break;
+			case 5:
+				d = i->kept;
 				break;
 			default:
 				d = true;
@@ -288,11 +294,17 @@ void tex_invalidate(const gx_snap* st)
 }
 
 //an efb copy doesn't touch the texture cache (measured , GX_PIXEL.md) : a cached texture keeps its old texels until
-//BP_TEX_INVAL , when it fits its cache regions (tex_cache_bytes)
+//BP_TEX_INVAL , when it fits its cache regions (tex_cache_bytes) . the wii's lines go when other textures evict them ,
+//not modeled : nullGC keeps them to the next xfb copy (choice , tex_xfb_copied)
 void tex_ram_written(u32 pa, u32 n)
 {
 	pa &= GX_PA_MASK;
 	cache_drop(4, pa, pa + n);
+}
+
+void tex_xfb_copied()
+{
+	cache_drop(5);
 }
 
 static u32 key_hash(const u32* k)

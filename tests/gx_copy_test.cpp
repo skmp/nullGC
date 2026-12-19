@@ -1,6 +1,7 @@
 //gx sw renderer , efb copies as a wii made them (r3 captures , docs/hw/GX_RASTER.md) : the clear from an odd y , the
 //write order of texture blocks w/ a stride narrower than a row , odd heights w/ a vertical filter (the stale line
-//buffer) . expected values : the wii's bytes (fnv-1a) or the clear's rows as the wii left them
+//buffer , not for z copies and format 2) . expected values : the wii's bytes (fnv-1a) or the clear's rows as the wii
+//left them
 #include "unit.h"
 #include "gx_util.h"
 #include "gc/gc.h"
@@ -212,6 +213,37 @@ static void t_stale()
 	CHECK_EQ(nc, 15);
 }
 
+//odd h w/ a vertical filter : the stale lines are a color copy's (formats 0/1) . z copies and format 2 read the usual
+//lines (choice , not measured) : rows 0-2 of an h 3 copy are those of the h 4 one , w/o the clamps
+static bool odd_same(u32 fmt)
+{
+	st_default(fmt);
+	pattern(fmt == SW_PF_Z24 ? SW_PF_RGB8 : fmt);
+	for (u32 i = 0; i < SW_EFB_PIX; i++)
+		SW_EFB_Z[i] = (i * 2654435761u) >> 8;
+	bp(BP_COPY_FILTER0, 8 | 8 << 6 | 16 << 12 | 16 << 18);
+	bp(BP_COPY_FILTER1, 16 | 8 << 6 | 8 << 12);
+	//rgba8 (6) , 32 x h from (64 , 100) : 8 blocks of 4x4 , 64 bytes (ar rows of 8 , gb rows of 8)
+	copy(64, 100, 32, 3, DST, 512, 6 << 4);
+	copy(64, 100, 32, 4, DST + 0x1000, 512, 6 << 4);
+	bool same = true;
+	for (u32 b = 0; b < 8; b++)
+		for (u32 i = 0; i < 24; i++)
+			for (u32 g = 0; g < 2; g++)
+			{
+				u32 o = b * 64 + g * 32 + i;
+				same = same && g_r8(DST + o) == g_r8(DST + 0x1000 + o);
+			}
+	return same;
+}
+
+static void t_odd_exempt()
+{
+	CHECK(!odd_same(SW_PF_RGB8));
+	CHECK(odd_same(SW_PF_Z24));
+	CHECK(odd_same(SW_PF_RGB565));
+}
+
 static int gx_copy_tests()
 {
 	fails = 0;
@@ -224,6 +256,7 @@ static int gx_copy_tests()
 	t_oyclr();
 	t_ovl();
 	t_stale();
+	t_odd_exempt();
 	gc_reset(0x80003100);
 	return fails;
 }

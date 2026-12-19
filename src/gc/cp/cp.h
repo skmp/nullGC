@@ -26,9 +26,9 @@
 #define CP_F_RPTR 6
 #define CP_F_BP 7
 
-//register write masks (measured , wii) : fifo reg halves , cr
+//register write masks (measured , wii) : fifo reg halves (the high half as wide as PI_FIFO_ADDR , pi.h) , cr
 #define CP_F_LO_MASK 0xFFE0
-#define CP_F_HI_MASK 0x1FFF
+#define CP_F_HI_MASK (PI_FIFO_ADDR >> 16)
 #define CP_CR_MASK 0x3F
 
 //sr bits , rd idle : the cp read pointer is on the write pointer , cmd idle : the cp is not inside a command

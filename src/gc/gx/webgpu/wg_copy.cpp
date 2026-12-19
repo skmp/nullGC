@@ -175,6 +175,7 @@ static void copy_xfb(const gx_snap* st, u32 ctrl, u32* prm)
 	prm[CP_S] = s;
 	prm[CP_FM] = fm;
 	run(p_xfb, prm, dst, stride, gw * 2, n, (gw / 2 + 63) / 64, false);
+	wg_tc_xfb_copied();
 }
 
 static void copy_tex(const gx_snap* st, u32 ctrl, u32* prm)

@@ -1,6 +1,7 @@
 #pragma once
 #include "types.h"
 #include "pi_state.h"
+#include "gc/gc_config.h"
 
 //pi : interrupt controller (INTSR/INTMR) , cpu fifo regs (the gather pipe writes there) , reset , revision
 //0xCC003000 , 32 bit regs
@@ -36,10 +37,12 @@
 #define PI_RESET 0x24
 #define PI_REVISION 0x2C
 
-//fifo regs store 29 bit 32 byte aligned addresses , the wptr's wrap flag is bit 29 : set when the pipe wraps to base ,
-//sticky , cleared (not set) by a wptr write (measured , wii)
-#define PI_FIFO_ADDR 0x1FFFFFE0
-#define PI_FIFO_WRAP 0x20000000
+//fifo regs (pi and cp) store 32 byte aligned addresses , the wptr's wrap flag is set when the pipe wraps to base ,
+//sticky . --wii-fifo the wii's (measured) : 29 bit , the flag bit 29 , a wptr write clears it (can't set it) ; else
+//the gamecube's (the 2006 layout , not measured on a gamecube , choice) : 26 bit , the flag bit 26 , written w/ the
+//wptr
+#define PI_FIFO_ADDR (gc_cfg.wii_fifo ? 0x1FFFFFE0u : 0x03FFFFE0u)
+#define PI_FIFO_WRAP (gc_cfg.wii_fifo ? 0x20000000u : 0x04000000u)
 
 //PI_RESET bits , active low
 #define PI_RESET_SYS 1//0 = hot reset

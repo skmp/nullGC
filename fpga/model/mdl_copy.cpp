@@ -476,6 +476,9 @@ void mdl_copy(mdl* m, const gx_snap* st)
 	c.odd = c.x0 & 1;
 	c.x0 &= ~1;
 	c.x1 -= c.odd;
+	//an xfb copy drops the lines a texture copy kept (sw : tex_xfb_copied)
+	if (xfb)
+		mdl_tc_drop(m, 4);
 	u32 wr = xfb ? copy_xfb(&c, st, ctrl) : copy_tex(&c, st, ctrl);
 	c.x0 += c.odd;
 	c.x1 += c.odd;

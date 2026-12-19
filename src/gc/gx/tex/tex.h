@@ -23,6 +23,8 @@ void tex_invalidate(const gx_snap* st);//BP_TEX_INVAL
 //guest ram [pa , pa+n) was written by the gx (efb copy to texture) : the cache keeps the images over it that fit their
 //cache regions (as a wii , tex_int.h tex_cache_bytes) , drops the others
 void tex_ram_written(u32 pa, u32 n);
+//an xfb copy : drops the images tex_ram_written kept (stale for the rest of the frame at most , choice)
+void tex_xfb_copied();
 
 //decoded map state for one renderer
 struct tex_ctx;

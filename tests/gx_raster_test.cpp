@@ -366,13 +366,13 @@ static void t_z()
 
 //bounding box (a wii's pe 0x10-0x16) : x & ~1 .. x | 1 , y the same ; bp 0x43 bit 6 counts covered pixels , clear
 //only ones past the alpha + z tests ; field mask and update masks don't matter
-static void bbox(u16 v[4], u32 early, u32 kill, u32 zm, u32 field, f64 x0, f64 y0, f64 x1, f64 y1)
+static void bbox(u16 v[4], u32 early, u32 kill, u32 zm, u32 field, f64 x0, f64 y0, f64 x1, f64 y1, u32 fmt = 0)
 {
 	st_default();
 	kill_below = kill;
 	sw_shade_hook = shade;
 	zfill(0x800000);
-	bp(BP_PE_CTRL, early << 6);
+	bp(BP_PE_CTRL, fmt | early << 6);
 	bp(BP_ZMODE, zm);
 	bp(BP_FIELD_MASK, field);
 	bp(BP_BLEND, 0);
@@ -407,6 +407,14 @@ static void t_bbox()
 		rect(20, 30, 21, 31, 0xFFFFFF80, 0x100);
 		gx_be_sw.bbox_get(v);
 		CHECK(v[0] == 4 && v[1] == 21 && v[2] == 2 && v[3] == 31);
+	}
+	//rgb565_z16 (format 2) counts the same pixels (choice , not measured : its pe path , sw_pe.cpp)
+	for (u32 early = 0; early < 2; early++)
+	{
+		bbox(v, early, 0, 0, 3, 5, 3, 10, 7, 2);
+		CHECK(v[0] == 4 && v[1] == 9 && v[2] == 2 && v[3] == 7);
+		bbox(v, early, 255, 0, 3, 5, 3, 10, 7, 2);
+		CHECK(early ? v[0] == 4 && v[3] == 7 : v[0] == 0x3FF && v[1] == 0);
 	}
 	//a draw w/ nothing counted keeps the reset
 	bbox(v, 0, 255, 0, 3, 5, 3, 10, 7);

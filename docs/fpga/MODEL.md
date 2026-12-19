@@ -46,14 +46,14 @@ separately a clock for when it would have them. The timing never changes a bit.
 |---|---|---|---|
 | command processor, tile sequencer | `mdl_cmd.cpp` | 4, 5, 9, 11 | commands, NW and address-byte checks, error codes 0x01-0x06; per-tile state (CPEND/CMASK/CVAL/ZPEND/ZVAL); tile load with load skip, tile store of only the changed parts, ZDEAD; state slots (LRU, pinned while an open batch uses them); TMEM loads; invalidates; EFB_RESET; the aperture |
 | plane evaluation | `mdl_pl.cpp`, `mdl_num.h` | 6.2, 6.6, 6.8 | the ISP's row walker (three edges and z, 32 lanes), the TSP's attribute unit (z, colours, texture coordinates of a quad), the divide. Products only where a prim starts in a tile and in the divide, adders elsewhere. A divide with an operand over 27 bits takes a second pass and one more clock. `mdl_num.h` counts the products and checks that operands fit their ports |
-| setup unit | `mdl_su.cpp` | 6.8 | `gx_prim_setup` in port-sized products. Not in the command stream (the ARM does the setup), only fuzzed and counted |
+| setup unit | `mdl_su.cpp` | 6.8 | `gx_prim_setup` in port-sized products, with the bounding rect 1 px wider on every side when multisampling is on (the samples reach past the pixel). Not in the command stream (the ARM does the setup), only fuzzed and counted |
 | ISP | `mdl_isp.cpp` | 6.2-6.4 | coverage (the row walker, tile x bbox), field mask, z in the ISP for ISPZ prims, the late-z drain, the batch tag buffer (hidden surface removal inside a batch), the batch flush rules, the cutter, the span queue with pixel credits |
 | TSP | `mdl_tsp.cpp` | 6.6 | span to quads, attributes of all 4 pixels (`mdl_att_quad`), texture requests |
 | texture unit | `mdl_tex.cpp` | 10 | map state from the TEX group, quad LOD, filter and level choice, wrap, texel to (32-byte line, byte), a set-associative line cache that holds the data, per-texel decode of every format, palettes from TMEM; the queue timing |
 | TEV | `mdl_tev.cpp` | 6.9 | indirect offsets, 16 stages, z texture, alpha test. Every stage with a texture samples |
 | fog factor | `mdl_fog.cpp` | 6.9 | one factor a quad, the 256 x 16 reciprocal ROM, 10 bit signed exponents |
 | PE | `mdl_tsp.cpp` | 6.6 | late z for PEZ prims, fog blend, blend / logic, destination alpha, dither, format encode, WMASK merge into the tile buffer |
-| copy unit | `mdl_copy.cpp` | 7.3, 9.2 | EFB to XFB / texture from the SDRAM tiles with pending clears applied; vertical filter (the stale lines of odd heights), gamma, y u v, the source grid through the 2 KB ring, box filter, y scale, field mode, odd x, every copy format, texture blocks in 16 pixel strips; drops the texture cache lines it wrote; clears, odd y too (whole tiles become pending state, partial tiles are written in SDRAM) |
+| copy unit | `mdl_copy.cpp` | 7.3, 9.2 | EFB to XFB / texture from the SDRAM tiles with pending clears applied; vertical filter (the stale lines of odd heights), gamma, y u v, the source grid through the 2 KB ring, box filter, y scale, field mode, odd x, every copy format, texture blocks in 16 pixel strips; drops the texture cache lines it wrote unless the map that read them fits its cache regions (those stay, stale, until TEX_INVAL or the next XFB copy, as sw); clears, odd y too (whole tiles become pending state, partial tiles are written in SDRAM) |
 | harness | `gx_model.cpp` | - | reads the vectors (`fpga/common/gold_read`), drives the model, compares, prints |
 | fuzz | `mdl_fuzz.cpp` | - | section 3.3 |
 
@@ -87,9 +87,11 @@ All of COMMANDS.md v0.1 that changes a bit:
 - every texture format (I4, I8, IA4, IA8, RGB565, RGB5A3, RGBA8, CI4, CI8, CI14X2, CMPR) and every TLUT format (3
   included), TLUT lines and loads, the preload types' nibble order, as measured (docs/hw/GX_PIXEL.md "Texture memory");
 - RAM and preloaded maps, every wrap / filter / mip mode, the measured RAM mip chains of any size, levels outside RAM;
-- EFB copies keep the cache lines of maps that fit their cache regions (stale until TEX_INVAL);
-- every PE mode and EFB format, including Z16 compare;
-- every copy, including clears with pending tiles, ZDEAD and the aperture.
+- EFB copies keep the cache lines of maps that fit their cache regions (stale until TEX_INVAL or the next XFB copy);
+- every PE mode, EFB formats 0, 1 and z24 (3); format 2 only as the 565 colour and the top 16 bits of z of the note
+  below, which is not the Wii's layout;
+- every copy from formats 0, 1 and z24 and z copies, including clears with pending tiles, ZDEAD and the aperture;
+  format 2 copies as in the note below.
 
 Also implemented, but not reached by any vector: the error paths 0x01-0x06 and JUMP (treated as a no-op,
 because the vectors carry no ring).
@@ -181,8 +183,9 @@ Each width was also made one bit smaller, one at a time (54 changes, 2000 rounds
 - The PE bounding box (BP 0x55/0x56, read at PE 0x10-0x16, `src/gc/gx/gx_bbox.h`) is not in the model and has no golden record. The field mode lod (BP 0x68 bit 0) is in the texture fuzz.
 - EFB format 2 (RGB565_Z16) is not modelled the way the Wii stores it (docs/hw/GX_PIXEL.md, EFB formats): 3
   samples a pixel in a layout across tiles, the compressed z formats, multisampling, the 7 tap copy filter and the
-  line pair clear. The model keeps one 565 color and the top 16 bits of z a pixel. The PE and copy fuzz leave format
-  2 out. Z copies (the z words through the color path) and the z test of a clear are modelled; a clear whose z
+  line pair clear. The model keeps one 565 color and the top 16 bits of z a pixel (`z & 0xFFFF00`, the measured z
+  format 0 case only). The PE and copy fuzz leave format 2 out, and `--gx-golden` warns once when it records a format 2
+  draw (its tiles won't match the model). Z copies (the z words through the color path) and the z test of a clear are modelled; a clear whose z
   function is not "always" writes its tiles directly instead of lazily.
 
 ## 4. Timing model

@@ -103,7 +103,8 @@ static void pi_w32(u32 off, u32 v)
 		return;
 	case PI_FIFO_WPTR:
 		gx_park();
-		pi.fifo_wptr = v & PI_FIFO_ADDR;
+		//the wii's flag can't be written (measured) , the gamecube's can (the 2006 layout , choice)
+		pi.fifo_wptr = v & (gc_cfg.wii_fifo ? PI_FIFO_ADDR : PI_FIFO_ADDR | PI_FIFO_WRAP);
 		gx_unpark();
 		return;
 	case PI_FIFO_RESET:

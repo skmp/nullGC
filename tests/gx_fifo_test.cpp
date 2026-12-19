@@ -491,6 +491,40 @@ static void t_watermarks()
 	CHECK_EQ(intsr_cp(), 0);
 }
 
+//a gx thread behind the cpu (a slow backend op) : threaded ovf is what inline mode sees , not the lag . hi 64 , every
+//burst drained at once by inline mode never goes over it
+static void slow_op(const gx_snap* st, u32 reg)
+{
+	plat_sleep_us(200);
+}
+static void t_wm_lag(bool inl)
+{
+	gxt_mode(inl, BASE, 0x1000);
+	gx_backend b = *gx_be, *old = gx_be;
+	b.op = slow_op;
+	gx_be = &b;
+	cp_w32(0x28, 64);
+	gxt_cp_cr(CP_CR_LINK | CP_CR_RD_EN | CP_CR_OVF_INT);
+	for (u32 i = 0; i < 64; i++)
+	{
+		gxt_bp(BP_TEX_INVAL, 0);
+		while (gc_ctx()->gp_fill)
+			gxt_u8(GXC_NOP);
+	}
+	gxt_flush();
+	CHECK_EQ(gxt_cp_sr() & CP_SR_OVF, 0);
+	CHECK_EQ(intsr_cp(), 0);
+	//over hi w/ reads off : the same in both modes
+	gxt_cp_cr(CP_CR_LINK | CP_CR_OVF_INT);
+	for (u32 i = 0; i < 3; i++)
+		gxt_bp(BP_TOKEN, i), gxt_flush();
+	CHECK_EQ(gxt_cp_sr() & CP_SR_OVF, CP_SR_OVF);
+	CHECK_EQ(intsr_cp(), PI_INT_CP);
+	gxt_cp_cr(CP_CR_LINK | CP_CR_RD_EN);
+	gxt_flush();
+	gx_be = old;
+}
+
 //cp register masks / readback (measured , wii) : fifo reg halves & 0xFFE0 / & 0x1FFF , cr & 0x3F , perf sel & 7 , the
 //token and 0x04-0x0C read 0 , dist a plain register , the wptr wraps only after the burst at end
 static void t_regs()
@@ -563,6 +597,31 @@ static void t_pi_fifo()
 	CHECK_EQ(ReadMem32(0xCC003014), BASE + 64);
 }
 
+//the gamecube layout (default , not measured , pi.h) : 26 bit , the wrap flag bit 26 (written w/ the wptr) ; the cp
+//regs as wide
+static void t_gc_fifo()
+{
+	gc_cfg.wii_fifo = false;
+	gxt_mode(true, BASE, 0x100);
+	WriteMem32(0xCC00300C, 0xFFFFFFFF);
+	CHECK_EQ(ReadMem32(0xCC00300C), 0x03FFFFE0);
+	WriteMem32(0xCC00300C, BASE);
+	WriteMem32(0xCC003014, 0xFC000000 | BASE);
+	CHECK_EQ(ReadMem32(0xCC003014), 0x04000000 | BASE);
+	WriteMem32(0xCC003014, BASE);
+	for (u32 i = 0; i < 9; i++)
+		gxt_bp(BP_TOKEN, i), gxt_flush();
+	CHECK_EQ(ReadMem32(0xCC003014), 0x04000000 | (BASE + 32));
+	gxt_cp_cr(0);
+	WriteMem16(0xCC000028, 0xFFFF);
+	WriteMem16(0xCC00002A, 0xFFFF);
+	CHECK_EQ(cp_r32(0x28), 0x03FFFFE0);
+	WriteMem32(0xCC003018, 1);
+	WriteMem32(0xCC003018, 0);
+	CHECK_EQ(cp_r32(0x28), 0x03FFFFE0);
+	gc_cfg.wii_fifo = true;
+}
+
 //overflow w/ reads off (r4 O / R1 , measured) : nothing blocks , bursts overwrite unread slots , dist keeps adding up ;
 //reads on : the cp reads while rptr != wptr whatever dist says , executes what the slots hold now , 32 off dist each
 static void t_overflow(bool inl)
@@ -597,10 +656,14 @@ static void t_overflow(bool inl)
 }
 
 //pi fifo reset (r4 P0 , measured) : cr 0x10 , hi 0x1FFFFFE0 , lo 0 , perf sel 0 , ovf/unf and the cp line clear , pe
-//isr 2 (finish enable) w/ its lines clear , token 0 ; pointers , dist , bp , the pi regs (wrap flag too) kept
+//isr 2 (finish enable) w/ its lines clear , token 0 , pe 0x0C 6 -> 4 ; pointers , dist , bp , the pi regs (wrap flag too) kept
 static void t_pi_reset(bool inl)
 {
 	gxt_mode(inl, BASE, 0x400);
+	//what the wii read before the probe kernel (r3 item 132 , r4 P0 prep) : pe 0x00 0x10 , 0x02 0xF038 , 0x0C 6
+	CHECK_EQ(ReadMem16(0xCC001000), 0x10);
+	CHECK_EQ(ReadMem16(0xCC001002), 0xF038);
+	CHECK_EQ(ReadMem16(0xCC00100C), 6);
 	gc_cfg.pe_finish_delay = 0;
 	cp_w32(0x28, 64);
 	cp_w32(0x2C, 0x300);
@@ -630,9 +693,11 @@ static void t_pi_reset(bool inl)
 	CHECK_EQ(gxt_cp_dist(), d);
 	CHECK_EQ(ReadMem32(0xCC003014), pw);
 	CHECK_EQ(ReadMem16(0xCC00100A), PE_ISR_FINISH_EN);
+	CHECK_EQ(ReadMem16(0xCC00100C), 4);
 	CHECK_EQ(ReadMem16(0xCC00100E), 0);
 	CHECK_EQ(ReadMem32(0xCC003000) & (PI_INT_CP | PI_INT_PE_TOKEN | PI_INT_PE_FINISH), 0);
 	WriteMem16(0xCC00100A, 0);
+	CHECK_EQ(ReadMem16(0xCC00100C), 6);
 	gc_cfg.pe_finish_delay = PE_FINISH_DELAY;
 }
 
@@ -1015,6 +1080,8 @@ static void t_finish_delay(bool inl)
 static int gx_fifo_tests()
 {
 	fails = 0;
+	//the vectors are the wii's (29 bit fifo regs)
+	gc_cfg.wii_fifo = true;
 	for (u32 m = 0; m < 2; m++)
 	{
 		bool inl = m == 0;
@@ -1030,6 +1097,7 @@ static int gx_fifo_tests()
 		t_pi_reset(inl);
 		t_vat_lag(inl);
 		t_prims(inl);
+		t_wm_lag(inl);
 	}
 	t_draw_pending();
 	t_vtx_size();
@@ -1037,7 +1105,9 @@ static int gx_fifo_tests()
 	t_watermarks();
 	t_regs();
 	t_pi_fifo();
+	t_gc_fifo();
 	t_efb();
+	gc_cfg.wii_fifo = false;
 	gc_cfg.gx_inline = false;
 	gc_reset(0x80003100);
 	return fails;

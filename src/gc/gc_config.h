@@ -39,6 +39,9 @@ struct gc_config
 	bool gx_sw_generic;//--gx-sw-generic : the sw renderer w/o its fast paths (same bits , for comparing them)
 	u32 gx_sw_threads;//--gx-sw-threads n : sw renderer raster threads (deferred , tile parallel) , 0/1 serial ; the frontend's default : host cpus - the cpu (and gx) thread , <= 8
 
+	//pi / cp
+	bool wii_fifo;//--wii-fifo : the fifo regs w/ the wii's widths (29 bit , wrap flag bit 29) , default the gamecube's (pi.h)
+
 	//di
 	const char* disc_file;//--disc image : gcm image
 

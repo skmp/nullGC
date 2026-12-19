@@ -103,6 +103,8 @@ static u16 pe_r16(u32 off)
 		return __atomic_load_n(&pe.isr, __ATOMIC_ACQUIRE) & (PE_ISR_TOKEN_EN | PE_ISR_FINISH_EN);
 	case PE_TOKEN:
 		return __atomic_load_n(&pe.token, __ATOMIC_ACQUIRE);
+	case PE_R0C:
+		return pe.r0c;
 	}
 	mmio_unknown(MMIO_PE, off, 2, false, 0);
 	return 0;
@@ -124,6 +126,9 @@ static void pe_w16(u32 off, u16 v)
 	case PE_ISR: {
 		if (pe_obs)
 			pe_obs(PE_OBS_WR_ISR, v);
+		//0x0C is 6 again before the probe kernel's first read after its own reset (r4 P0 prep) : by its cp init , this
+		//write or its stream , not told apart (choice : this write)
+		pe.r0c = 6;
 		//enables written , a status bit acked by 1 , only that one
 		u16 o = __atomic_load_n(&pe.isr, __ATOMIC_ACQUIRE);
 		u16 n;
@@ -159,6 +164,7 @@ void pe_fifo_reset()
 	pe.fin_seen = __atomic_load_n(&pe.fin_req, __ATOMIC_ACQUIRE);
 	__atomic_store_n(&pe.isr, (u16)PE_ISR_FINISH_EN, __ATOMIC_RELEASE);
 	__atomic_store_n(&pe.token, (u16)0, __ATOMIC_RELEASE);
+	pe.r0c = 4;
 	gx_bbox_gp_reset();
 	pe_irq_update();
 }
@@ -168,10 +174,15 @@ bool pe_init()
 	return true;
 }
 
+//0x00 / 0x02 read 0x10 / 0xF038 , 0x0C 6 on the wii before the probe kernel wrote anything (measured , r3) : power on
+//values or what the loader left , not known (choice : nullGC boots w/ them)
 void pe_reset()
 {
 	sched_cancel(pe.fin_ev);
 	memset(&pe, 0, sizeof(pe));
+	pe.cfg[0] = 0x10;
+	pe.cfg[1] = 0xF038;
+	pe.r0c = 6;
 }
 
 void pe_term()

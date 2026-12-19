@@ -512,10 +512,19 @@ static u32 tex_use()
 	return f;
 }
 
+//rgb565_z16 (format 2) : sw renders 3 samples a pixel in the wii's layout , the fpga model doesn't (docs/fpga/MODEL.md) ,
+//its tiles won't match the model
+static bool g_f2_warn;
+
 void sw_gold_draw(const gx_snap* st, const gx_tri* t, u32 n)
 {
 	if (!g_rec)
 		return;
+	if (sw_fmt(st) == SW_PF_RGB565 && !g_f2_warn)
+	{
+		printf("gx golden : an rgb565_z16 draw (format 2) , the fpga model doesn't model it , expect mismatches\n");
+		g_f2_warn = true;
+	}
 	gx_rs rs;
 	gx_rs_setup(&rs, st);
 	if (gx_rs_empty(&rs))

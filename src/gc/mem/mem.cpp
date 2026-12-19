@@ -47,7 +47,7 @@ void gp_burst()
 			EMUWARN("gather pipe burst to 0x%08X , not ram", wptr);
 
 		//end is the last burst slot (inclusive , as on hw) , wrapping sets the wrap flag . only the burst at end
-		//wraps , a wptr past it goes on (29 bit , measured)
+		//wraps , a wptr past it goes on (measured , PI_FIFO_ADDR wide)
 		if (wptr == p->fifo_end)
 			p->fifo_wptr = p->fifo_base | PI_FIFO_WRAP;
 		else

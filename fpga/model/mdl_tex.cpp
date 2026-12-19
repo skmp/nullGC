@@ -167,9 +167,21 @@ void mdl_tc_drop(mdl* m, u32 kind, u32 lo, u32 hi)
 			continue;
 		bool tm = l.tag >> 31;
 		u32 a = (l.tag & 0x7FFFFFFF) << 5;
-		bool d = kind == 0 ? !tm : kind == 1   ? tm
-		                           : kind == 2 ? true
-		                                       : !tm && !l.keep && a < hi && lo < a + 32;
+		bool d;
+		if (kind == 0)
+			d = !tm;
+		else if (kind == 1)
+			d = tm;
+		else if (kind == 2)
+			d = true;
+		else if (kind == 4)
+			d = l.stale;
+		else
+		{
+			d = !tm && a < hi && lo < a + 32;
+			if (d && l.keep)
+				d = false, l.stale = true;
+		}
 		if (d)
 			l.tag = ~0u;
 	}
@@ -209,6 +221,7 @@ static void line_rd(mdl* m, bool tm, u32 a, u8 out[32], bool keep = false)
 	{
 		hit = vic;
 		hit->tag = tag;
+		hit->stale = false;
 		//the tmem image is in ddr3 too (TMEM_BASE default)
 		if (tm)
 			memcpy(hit->d, m->tmem + (a & MDL_TMEM_MASK & ~31u), 32);

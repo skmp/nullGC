@@ -5,7 +5,7 @@
 //  a ram slot holds the raw bytes of every level a map can reach (tex/tex.cpp's image) , keyed like the sw
 //  cache (address , format , size , levels) and dropped by the same rules : BP_TEX_INVAL drops every slot ,
 //  an efb copy over a slot's bytes drops it only when they don't fit the map's cache regions (tex_cache_bytes ,
-//  a wii keeps the cached texels) , any tmem write (preload , tlut load) drops the ci ones (sw decodes palettes into its images and drops them then , here they are read from
+//  a wii keeps the cached texels) , else at the next xfb copy , any tmem write (preload , tlut load) drops the ci ones (sw decodes palettes into its images and drops them then , here they are read from
 //  tmem at sample time , the drop keeps the ram reread)
 //  tmem maps (preloaded) are not cached , the shader reads the tmem image (sw drops its tmem images on
 //  every tmem write , same texels)
@@ -54,6 +54,7 @@ struct tc_slot
 	u32 lo, hi;//ram bytes , [lo , hi)
 	u32 ofs, bytes;//in tc
 	u32 bad;//levels outside ram
+	bool kept;//an efb copy wrote its bytes and it stayed , dropped at the next xfb copy (as sw)
 	u8* raw;
 };
 
@@ -71,12 +72,13 @@ struct tc_ghost
 	u32 key[G_N];
 	u32 lo, hi;
 	u32 cost;
+	bool kept;
 };
 static tc_ghost* ghash[G_HASH];
 static u32 gbytes;
 
 //drops shadow keys as tex/tex.cpp cache_drop : kind 0 ram ones , 1 tmem or ci ones , 3 all , 4 ram ones over
-//[lo , hi) bigger than their cache regions
+//[lo , hi) bigger than their cache regions (the others over it marked kept) , 5 the kept ones
 static void gdrop(u32 kind, u32 lo = 0, u32 hi = 0)
 {
 	for (u32 h = 0; h < G_HASH; h++)
@@ -86,7 +88,12 @@ static void gdrop(u32 kind, u32 lo = 0, u32 hi = 0)
 		{
 			tc_ghost* g = *pp;
 			bool ram = g->key[0] == 0;
-			bool d = kind == 3 || (kind == 0 && ram) || (kind == 1 && (!ram || tex_fmt_ci(g->key[3]))) || (kind == 4 && ram && g->lo < hi && lo < g->hi && g->hi - g->lo > g->key[7]);
+			bool d = kind == 3 || (kind == 0 && ram) || (kind == 1 && (!ram || tex_fmt_ci(g->key[3]))) || (kind == 5 && g->kept);
+			if (kind == 4 && ram && g->lo < hi && lo < g->hi)
+			{
+				d = g->hi - g->lo > g->key[7];
+				g->kept = !d;
+			}
 			if (d)
 			{
 				*pp = g->next;
@@ -105,7 +112,8 @@ static void slot_free(tc_slot* s)
 	free(s);
 }
 
-//drops slots : kind 0 all , 1 ci ones , 2 the ones over [lo , hi) bigger than their cache regions
+//drops slots : kind 0 all , 1 ci ones , 2 the ones over [lo , hi) bigger than their cache regions (the others over
+//it marked kept) , 3 the kept ones
 static void drop(u32 kind, u32 lo = 0, u32 hi = 0)
 {
 	for (u32 h = 0; h < TS_HASH; h++)
@@ -114,7 +122,12 @@ static void drop(u32 kind, u32 lo = 0, u32 hi = 0)
 		while (*pp)
 		{
 			tc_slot* s = *pp;
-			bool d = kind == 0 || (kind == 1 && tex_fmt_ci(s->key[K_FMT])) || (kind == 2 && s->lo < hi && lo < s->hi && s->hi - s->lo > s->key[K_CACHE]);
+			bool d = kind == 0 || (kind == 1 && tex_fmt_ci(s->key[K_FMT])) || (kind == 3 && s->kept);
+			if (kind == 2 && s->lo < hi && lo < s->hi)
+			{
+				d = s->hi - s->lo > s->key[K_CACHE];
+				s->kept = !d;
+			}
 			if (d)
 			{
 				*pp = s->next;
@@ -256,12 +269,19 @@ void wg_tex_op(const gx_snap* st, u32 reg)
 	}
 }
 
-//an efb copy keeps the slots over it that fit their cache regions (stale until BP_TEX_INVAL , as a wii)
+//an efb copy keeps the slots over it that fit their cache regions (stale until BP_TEX_INVAL , as a wii , or the next
+//xfb copy , as sw)
 void wg_tc_ram_written(u32 pa, u32 n)
 {
 	pa &= GX_PA_MASK;
 	drop(2, pa, pa + n);
 	gdrop(4, pa, pa + n);
+}
+
+void wg_tc_xfb_copied()
+{
+	drop(3);
+	gdrop(5);
 }
 
 //level l of a ram map : its bytes [*a , *b) from the base (tex_lvl_get)

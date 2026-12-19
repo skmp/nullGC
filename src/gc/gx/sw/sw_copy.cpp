@@ -875,6 +875,7 @@ static void xfb_row(s32 y, u32 pw, u8 (*o)[4])
 
 static void copy_xfb(const gx_snap* st, u32 ctrl)
 {
+	tex_xfb_copied();
 	const u32* bp = st->bp;
 	u32 dst = (bp[BP_COPY_DST] << 5) & GX_PA_MASK;
 	u32 stride = (bp[BP_COPY_STRIDE] & 0x3FF) << 5;

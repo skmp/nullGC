@@ -6,7 +6,7 @@
 //    edge/diagonal lod , field mode , mips , npot chains) and random quads (minification to magnification ,
 //    coordinates far out) against tex_sample
 //  cache : stale until BP_TEX_INVAL , efb copy writes drop the overlapping slots that don't fit their cache
-//    regions only , tlut loads change ci
+//    regions only (the others at the next xfb copy) , tlut loads change ci
 //    textures , a full tc compacts w/o losing stale bytes , tmem writes are seen live (a tlut load over a
 //    preloaded texture , a preload over a palette) , more live textures than the old 32mb tc , the sw
 //    budget drop (stale ram reread at the same miss)
@@ -349,6 +349,12 @@ static void t_cache()
 	state();
 	one(0, "cache fit copy");
 	CHECK_EQ(ob[0], first);
+	//kept up to the next xfb copy (choice : the wii's lines stay until evicted)
+	tex_xfb_copied();
+	wg_tc_xfb_copied();
+	state();
+	one(0, "cache fit xfb");
+	CHECK(ob[0] != first);
 	op(BP_TEX_INVAL);
 	map(0, 0, 0, TF_RGBA8, 16, 16, TEX, 0);
 	state();

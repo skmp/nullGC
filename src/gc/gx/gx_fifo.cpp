@@ -25,8 +25,8 @@
 #define GXS_DRAW 8//a draw is half way (vertices missing)
 #define GXS_STALL 16//a command (or vertex) is fetched up to wptr but not all there
 
-//the fifo regs : 29 bit , 32 byte aligned (measured , wii) , dist is kept unmasked (it wraps w/ the u32) and read masked
-#define FIFO_ADDR 0x1FFFFFE0
+//the fifo regs : 32 byte aligned , 29 bit (measured , wii) or 26 (pi.h) , dist is kept unmasked (it wraps w/ the u32) and read masked
+#define FIFO_ADDR PI_FIFO_ADDR
 //the consumer publishes rptr/dist at least every this many bytes
 #define PUBLISH_BYTES 1024
 //rings smaller than this never block the producer (a command could be bigger than the room left)
@@ -119,11 +119,13 @@ static INLINE bool in_ring(u32 a)
 }
 
 //watermarks (measured , wii) : ovf while dist > hi , unf while dist < lo (unsigned , strict) , sticky : set here ,
-//cleared only by CP_CLEAR (set again at once if it still holds) , both sides call it when dist moves
-static void wm_update(u32 d)
+//cleared only by CP_CLEAR (set again at once if it still holds) , both sides call it when dist moves . ovf : false
+//when dist only went down w/o a wrap (the consumer's fetches) , a dist that high was checked when it went up , and
+//the threaded consumer's way down depends on the host's timing
+static void wm_update(u32 d, bool ovf = true)
 {
 	u32 b = 0;
-	if (d > sh.hiwm)
+	if (ovf && d > sh.hiwm)
 		b |= GXS_OVF;
 	if (d < sh.lowm)
 		b |= GXS_UNF;
@@ -167,9 +169,11 @@ static void publish()
 	if (pend)
 	{
 		st(&sh.rptr, fp);
-		u32 d = __atomic_sub_fetch(&sh.dist, pend, __ATOMIC_SEQ_CST);
+		u32 d0 = __atomic_fetch_sub(&sh.dist, pend, __ATOMIC_SEQ_CST);
+		bool wrap = (d0 & FIFO_ADDR) < pend;
+		u32 d = d0 - pend;
 		pend = 0;
-		wm_update(d & FIFO_ADDR);
+		wm_update(d & FIFO_ADDR, wrap);
 	}
 	//idle waits are woken by the consumer loop , once
 	if (!gx_inline && ld_sc(&sh.cpu_waiting) == CPUW_ROOM)
@@ -494,6 +498,8 @@ void gx_fifo_reserve()
 	warn_ovf = true;
 }
 
+static void idle_wait();
+
 void gx_fifo_written()
 {
 	if (!(sh.cr & CP_CR_LINK))
@@ -505,7 +511,14 @@ void gx_fifo_written()
 		warn_ring = true;
 		return;
 	}
-	//only the burst at end wraps (end inclusive) , dist + 32 whatever it was (29 bit , wraps , measured)
+	//threaded : a burst that would go over hi waits for the consumer first , so ovf sees what inline mode sees (dist
+	//after the drain at the last burst + 32) , not how far behind the gx thread is
+	if (!gx_inline && gx_running && ((ld(&sh.dist) + GP_BURST) & FIFO_ADDR) > sh.hiwm && can_run())
+	{
+		idle_wait();
+		plat_mutex_unlock(gx_mtx);
+	}
+	//only the burst at end wraps (end inclusive) , dist + 32 whatever it was (FIFO_ADDR wide , wraps , measured)
 	u32 w = sh.wptr;
 	w = w == sh.end ? sh.base : (w + GP_BURST) & FIFO_ADDR;
 	st_sc(&sh.wptr, w);

@@ -2,6 +2,7 @@
 #include "gc/gc_context.h"
 #include "gc/mmio.h"
 #include "gc/gx/gx.h"
+#include "gc/pi/pi.h"
 
 #define cp (gc_ctx()->cp)
 
@@ -59,7 +60,7 @@ static void cp_w16(u32 off, u16 v)
 			cur = gx_cp_rptr();
 		else if (i == CP_F_DIST)
 			cur = gx_cp_dist();
-		//every fifo reg (measured , wii) : low half & 0xFFE0 , high half & 0x1FFF , 29 bit 32 byte aligned
+		//every fifo reg (measured , wii) : low half & 0xFFE0 , high half & 0x1FFF (29 bit) , 32 byte aligned (pi.h)
 		if (off & 2)
 			cur = (cur & 0xFFFF) | ((u32)(v & CP_F_HI_MASK) << 16);
 		else
@@ -110,7 +111,7 @@ bool cp_init()
 	return true;
 }
 
-//pi fifo reset (PI 0x18 , measured , wii) : cr 0x10 (link only) , hi 0x1FFFFFE0 , lo 0 , perf sel 0 , the overflow /
+//pi fifo reset (PI 0x18 , measured , wii) : cr 0x10 (link only) , hi all ones (0x1FFFFFE0) , lo 0 , perf sel 0 , the overflow /
 //underflow bits and the cp line clear ; base/end/pointers/dist/bp kept
 void cp_fifo_reset()
 {

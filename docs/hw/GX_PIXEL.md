@@ -206,8 +206,11 @@ TLUT load makes it invisible.
 So 8, 16 and 32 bit textures read RAM order after a type 2 or 3 preload, 4 bit ones after a type 1.
 
     EFB copy over a cached RAM texture : the cache keeps the old texels until BP 0x66 (texture and XFB copies)
+      measured for fully sampled 64x64 RGBA8 / I8 textures at one address ; the lines also go when other
+      textures evict them (not modeled)
       nullGC : when the texture's levels fit its map's cache regions (BP 0x8C / 0x90 + m bits 15-17 : 3 32 KB ,
-      4 128 KB , 5 512 KB , even + odd) ; a bigger one is dropped (choice)
+      4 128 KB , 5 512 KB , even + odd) , until BP 0x66 or the next XFB copy (choice , in place of eviction) ;
+      a bigger one is dropped (choice)
 
 ## Setup planes
 
@@ -357,9 +360,10 @@ BP 0x41 bit 11, the subtract bit in public lists, does nothing.
       counted : BP 0x43 bit 6 set : every covered pixel (z off , z failing and alpha killed too)
                 bit 6 clear : the pixels passing the alpha test and the z test
       the field mask and the update masks don't matter ; CP 0x10 .. 0x16 read 0
-    GP reset (PI 0x18 bit 0) : token 0 , l t 0x3FE , r b 0 ; PE 0x00 .. 0x08 , the TEV registers and the EFB kept
+    GP reset (PI 0x18 bit 0) : token 0 , l t 0x3FE , r b 0 , PE 0x0A 2 , PE 0x0C 4 ; PE 0x00 .. 0x08 , the TEV
+      registers and the EFB colour kept (the EFB z : kept in r3 seed 7 , not checked in r4)
 
-Measured on the Wii in two rounds (`r3/tev`, `r3/pe`, `r3/raster` bb*, `r3/su/verify` vbb*, `r3/cp`): each rule was frozen on a fit seed and scored on held out seeds and a verifier seed. The z words were 0 wrong of 22528 on the verifier seed with the ZK corners (0, 1, 0x7FFFFF, 0x800000, 0xFFFFFE, 0xFFFFFF), the bounding box 0 of 126 + 40 held out readings and 0 of 63 verifier ones, the tokens 4 of 4 corner sequences. nullGC's z words, tokens, box and field mode were wrong before.
+Measured on the Wii in two rounds (`r3/tev`, `r3/pe`, `r3/raster` bb*, `r3/su/verify` vbb*, `r3/cp`; directories of the measurement data set, kept outside this repository with the captures): each rule was frozen on a fit seed and scored on held out seeds and a verifier seed. The z words were 0 wrong of 22528 on the verifier seed with the ZK corners (0, 1, 0x7FFFFF, 0x800000, 0xFFFFFE, 0xFFFFFF), the bounding box 0 of 126 + 40 held out readings and 0 of 63 verifier ones, the tokens 4 of 4 corner sequences. nullGC's z words, tokens, box and field mode were wrong before.
 
 ## EFB formats
 
@@ -409,11 +413,12 @@ Not measured, a choice in nullGC: the z of each sample of a multisampled pixel (
 - Line and point offsets with range bias or cylindrical wrap; light denominators that are denormal or exactly 0.
 - The scissor limit's x side.
 - y scale above 256, copies from an odd y, odd heights with a vertical filter past the rule (a few bytes), the filter's line -1 (a line buffer, pair order unknown) and line 528 (undefined), texture copies from an odd x (partly), the ring's contents at power on.
-- In EFB format 2: the line above line 0 for a vertical filter without the top clamp, lines 264 and up, the z of the samples of a multisampled edge pixel, the colour of edge pixels on a gradient, sample positions outside 1/12 .. 11/12, and the sample pattern with multisampling off; copies with an odd height and clears from an odd y. A peek in format 2 hangs the Wii. See EFB formats.
+- In EFB format 2: the line above line 0 for a vertical filter without the top clamp, lines 264 and up, the z of the samples of a multisampled edge pixel, the colour of edge pixels on a gradient, sample positions outside 1/12 .. 11/12, and the sample pattern with multisampling off; copies with an odd height (nullGC reads the usual lines, not the stale lines of formats 0/1, **choice**) and clears from an odd y. A peek in format 2 hangs the Wii. See EFB formats.
+- Z copies with an odd height and a vertical filter: nullGC reads the usual lines (choice; the z copy takes the colour path, so the stale lines of GX_RASTER.md may apply).
 - A bump source in TEV stage 0 puts quads in other places on the Wii. nullGC does not.
 - Z peeks of 8 and 16 bits (nullGC takes them from the 32 bit word), z peeks in format 2 (they hang the Wii). The z peek format and the token on a GameCube.
 - The bounding box in format 2 (nullGC: a pixel counts when one of its samples is covered, or passes with the late test).
 - Field mode with diagonal lod (nullGC halves the same difference), lines and points.
 - Bounding box: a region of the late test with draw order effects (3 of 126 fit readings), the field mask with a late z test, the value at power on (nullGC: the reset's), the PE 0x18 .. 0x2E counters (nullGC reads 0).
 - TEV PREV / C0 read before a stage writes them, past flat tiles (nullGC: the register's value).
-- What the GP reset does to the PE interrupt enables and the rest of the BP state.
+- What the GP reset does to the rest of the BP state (GX_CP.md, PI FIFO reset).

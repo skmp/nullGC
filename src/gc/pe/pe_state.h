@@ -9,6 +9,7 @@ struct pe_state
 	u16 cfg[5];//0x00-0x08 : z config , alpha config , dst alpha , alpha mode , alpha read
 	u16 isr;//0x0A , PE_ISR_*
 	u16 token;//0x0E
+	u16 r0c;//0x0C , meaning unknown : 6 at reset , 4 after the pi fifo reset (measured , wii) , 6 at a PE_ISR write (choice)
 	u32 fin_req;//draw dones done by the gx , __atomic
 	u32 fin_seen;//fin_req at the last pe_sync
 	u64 fin_due;//cycle the last one taken shows up

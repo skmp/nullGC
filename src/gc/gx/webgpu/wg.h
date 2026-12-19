@@ -114,6 +114,7 @@ void wg_tex_term();
 void wg_tex_state(const gx_snap* st, u32* aux);
 void wg_tex_op(const gx_snap* st, u32 reg);//BP_PRELOAD , BP_TLUT_LOAD , BP_TEX_INVAL
 void wg_tc_ram_written(u32 pa, u32 n);//an efb copy wrote guest ram
+void wg_tc_xfb_copied();//an xfb copy : drops the slots wg_tc_ram_written kept
 //copy : BP_COPY (draws flushed) , results in guest ram (wg_out_to_ram) + tc before it returns
 bool wg_copy_init();
 void wg_copy_term();

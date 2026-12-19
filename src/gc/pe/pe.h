@@ -8,6 +8,7 @@
 
 #define PE_CFG 0x00
 #define PE_ISR 0x0A
+#define PE_R0C 0x0C//read only (writes not probed) , pe_state.r0c
 #define PE_TOKEN 0x0E
 #define PE_BBOX 0x10//0x10-0x16 : left right top bottom
 #define PE_PERF 0x18
@@ -60,7 +61,7 @@ enum
 extern void (*pe_obs)(u32 ev, u32 v);
 
 //pi fifo reset (measured , wii) : PE_ISR enables -> finish only (reads 2) , status and both pi lines clear (finishes
-//still in their latency are dropped) , token 0 , bounding box 0x3FE / 0 ; the config regs and the efb stay
+//still in their latency are dropped) , token 0 , 0x0C 4 , bounding box 0x3FE / 0 ; the config regs and the efb stay
 void pe_fifo_reset();
 
 u32 pe_read(u32 off, u32 sz);
